@@ -31,7 +31,7 @@ pub fn explain(trace: &Trace, stall: &Stall) -> Verdict {
     let ix = Index::new(trace, stall.to.saturating_add(AFTERMATH));
     let Some(victim) = ix.by_tid.get(&stall.victim).copied().filter(|_| stall.victim != 0) else { return nobody };
     let b = Blame::new(&ix, victim, stall.from, stall.to);
-    judge(&ix, &b, stall, victim, nobody)
+    judge(&ix, &b, victim, nobody)
 }
 
 fn culprit(ix: &Index, b: &Blame, who: Actor, me: Prog) -> Culprit {
@@ -67,7 +67,7 @@ fn label(ix: &Index, who: Actor) -> String {
     }
 }
 
-fn judge(ix: &Index, b: &Blame, stall: &Stall, victim: Th, nobody: Verdict) -> Verdict {
+fn judge(ix: &Index, b: &Blame, victim: Th, nobody: Verdict) -> Verdict {
     let took = nobody.took as f64;
     let me = ix.prog(victim);
     let mut shares: Vec<(Actor, f64)> = vec![];

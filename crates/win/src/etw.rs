@@ -21,6 +21,8 @@ pub fn names(real: bool) -> [String; 2] {
 
 /// Ring + delay session stay under 32 MB together.
 const RING_KB: u32 = 32 * 1024 - 256;
+/// Practically never: nobody is there to feel a freeze. (0 would mean Windows' default of one second.)
+pub const AWAY_FLUSH_S: u32 = 3600;
 const FLAGS: u32 = EVENT_TRACE_FLAG_CSWITCH
     | EVENT_TRACE_FLAG_DISPATCHER
     | EVENT_TRACE_FLAG_DISK_IO
@@ -145,7 +147,7 @@ impl Session {
             p.BufferSize = 16;
             p.MinimumBuffers = 4;
             p.MaximumBuffers = 8;
-            p.FlushTimer = 3600; // we flush ourselves, and only while somebody uses the computer
+            p.FlushTimer = AWAY_FLUSH_S;
         })
         .map_err(|rc| format!("StartTraceW(real-time) failed: {}", why(rc)))?;
         let rc = unsafe { EnableTraceEx2(h, &WIN32K, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_INFORMATION as u8, UI_UNRESPONSIVENESS, 0, 0, null()) };
@@ -156,8 +158,18 @@ impl Session {
         }
     }
 
+    /// Hands over what is in the buffers now.
     pub fn flush(&self) {
         control(&self.name, &mut props(), EVENT_TRACE_CONTROL_FLUSH);
+    }
+
+    /// Lets Windows hand over the delay reports every so many seconds. Costs us nothing while there are none.
+    pub fn flush_every(&self, seconds: u32) {
+        let mut x = props();
+        x.p.LogFileMode = EVENT_TRACE_REAL_TIME_MODE; // without it an UPDATE ends the delivery
+        x.p.FlushTimer = seconds;
+        control(&self.name, &mut x, EVENT_TRACE_CONTROL_UPDATE);
+        self.flush(); // a recorder that is in the middle of a long wait notices the new time now
     }
 
     /// Writes the ring to `file` (a full path that does not exist yet). The recording goes on.
@@ -167,6 +179,7 @@ impl Session {
         let mut last = 0;
         for (code, how) in [(EVENT_TRACE_CONTROL_FLUSH, "FLUSH"), (EVENT_TRACE_CONTROL_UPDATE, "UPDATE")] {
             let mut x = props();
+            x.p.EnableFlags = FLAGS; // an UPDATE without them would switch the recording off
             x.p.LogFileNameOffset = (size_of::<EVENT_TRACE_PROPERTIES>() + 2 * x.name.len()) as u32;
             for (to, c) in x.file.iter_mut().zip(wide(file)) {
                 *to = c;

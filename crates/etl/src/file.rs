@@ -10,6 +10,10 @@ const BUF: usize = 72;
 const MAX_BUFFER: usize = 16 << 20;
 /// Real recordings pack to about a quarter; a claim beyond this is damage, not data.
 const MAX_RATIO: usize = 32;
+/// Time never runs backwards inside a buffer (none of 1.2 million events in real recordings).
+/// An event this many ticks older than the start of its buffer is a leftover from the
+/// buffer's last use, in space that was taken but not filled when the buffer was saved.
+const LEFTOVER: u64 = 1_000_000;
 /// `Event::hook` of events that are not kernel events.
 pub const NO_HOOK: u16 = 0xffff;
 /// `Event::tid` when the header does not say.
@@ -292,6 +296,7 @@ impl<'a> File<'a> {
             data: Cow<'a, [u8]>,
             at: usize,
             cpu: u16,
+            first: u64,
         }
         // Buffers are opened when their time has come, so only overlapping ones are in memory.
         let (mut open, mut free): (Vec<Open<'a>>, Vec<usize>) = (vec![], vec![]);
@@ -302,7 +307,7 @@ impl<'a> File<'a> {
                 if heap.peek().is_some_and(|Reverse((t, _))| *t < b.first) {
                     break;
                 }
-                let o = Open { data: self.load(b), at: BUF, cpu: b.cpu };
+                let o = Open { data: self.load(b), at: BUF, cpu: b.cpu, first: b.first };
                 let slot = free.pop().unwrap_or(open.len());
                 heap.push(Reverse((b.first, slot)));
                 if slot < open.len() {
@@ -336,7 +341,12 @@ impl<'a> File<'a> {
                     heap.push(Reverse((e.ts, slot)));
                     break;
                 }
-                f(e, still);
+                if e.hook != NO_HOOK && e.ts.saturating_add(LEFTOVER) < o.first {
+                    self.damaged += 1;
+                    self.skipped += (next - o.at) as u64;
+                } else {
+                    f(e, still);
+                }
                 o.at = next;
             }
         }

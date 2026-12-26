@@ -179,7 +179,7 @@ fn world(seed: u64, cause: &str) -> Case {
     let bad = "culprit.exe";
     let p = s.process(bad, false);
     let one_process = r.chance(50);
-    let mut more = |s: &mut Sim, k: u64| if one_process || k == 0 { p } else { s.process(bad, false) };
+    let more = |s: &mut Sim, k: u64| if one_process || k == 0 { p } else { s.process(bad, false) };
     let mut truth = bad;
     let jitter = |r: &mut Rng| r.range(0, 5) * MS;
     match cause {
@@ -287,6 +287,9 @@ fn play(worlds: u64, seed: u64, only: Option<&str>, spoil: impl Fn(&mut Trace)) 
     for cause in CAUSES.iter().filter(|c| only.map_or(true, |o| **c == o)) {
         for w in 0..worlds {
             let mut c = world(seed + w * 7919, cause);
+            if std::env::var("SHOW").is_ok() && c.stalls.is_empty() {
+                println!("no stall: {cause}, seed {}", seed + w * 7919);
+            }
             spoil(&mut c.trace);
             for (from, to) in &c.stalls {
                 let v = check(&explain(&c.trace, &Stall { victim: c.victim, from: *from, to: *to }));

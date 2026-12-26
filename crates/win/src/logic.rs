@@ -132,6 +132,9 @@ pub struct Facts {
     pub awake_ms: Option<u64>,
 }
 
+/// No input for this long: nobody is there, or nobody who minds.
+pub const AWAY_MS: u64 = 5 * 60_000;
+
 /// Did a person feel this? Err says why not.
 pub fn felt(f: &Found, facts: &Facts, freq: u64) -> Result<(), &'static str> {
     let ms = f.ms(freq);
@@ -141,7 +144,7 @@ pub fn felt(f: &Found, facts: &Facts, freq: u64) -> Result<(), &'static str> {
     if facts.awake_ms.is_some_and(|a| a < ms + 10_000) {
         return Err("the computer just woke up");
     }
-    if facts.input_ago_ms > ms + 60_000 {
+    if facts.input_ago_ms > ms + AWAY_MS {
         return Err("nobody was using the computer");
     }
     if f.desktop() {
@@ -442,9 +445,9 @@ mod tests {
         assert!(felt(&back, &front, F).is_ok());
         assert!(felt(&found(1, 0, 300), &Facts { age_ms: Some(4000), ..front }, F).is_err());
         assert!(felt(&found(1, 0, 300), &Facts { debugged: true, ..front }, F).is_err());
-        assert!(felt(&found(1, 0, 300), &Facts { input_ago_ms: 90_000, ..front }, F).is_err());
+        assert!(felt(&found(1, 0, 300), &Facts { input_ago_ms: AWAY_MS + 301, ..front }, F).is_err());
         assert!(felt(&found(1, 0, 300), &Facts { awake_ms: Some(2000), ..front }, F).is_err());
-        assert!(felt(&found(1, 0, 90_000), &Facts { input_ago_ms: 91_000, ..front }, F).is_ok());
+        assert!(felt(&found(1, 0, 90_000), &Facts { input_ago_ms: AWAY_MS + 60_000, ..front }, F).is_ok());
     }
 
     #[test]

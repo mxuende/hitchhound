@@ -34,6 +34,18 @@ const BEAT_MS: u64 = 100;
 /// No input for this long: stop the heartbeat. Longer than the 5 s after which Windows calls a window hung.
 const QUIET_MS: u64 = 6_000;
 
+/// How closely we watch. Only `Busy` has a timer of ours.
+#[derive(Clone, Copy, PartialEq)]
+enum State {
+    /// Somebody uses the computer: ten heartbeats a second.
+    Busy,
+    /// No input for a few seconds, perhaps reading or watching a film: no heartbeat, but Windows still
+    /// hands over its freeze reports once a second. We sleep until there is one.
+    Quiet,
+    /// No input for `AWAY_MS`, or paused: nothing at all until the next input.
+    Away,
+}
+
 pub struct Cfg {
     pub sessions: [String; 2],
     pub log: Option<Mutex<File>>,
@@ -216,7 +228,7 @@ struct Watch {
     hub: Hub,
     hwnd: isize,
     sessions: Option<Sessions>,
-    active: bool,
+    state: State,
     last: u64,
     beats: u64,
     /// The last few owners of the front window, newest at the end.
@@ -231,7 +243,7 @@ impl Watch {
     fn new(hub: Hub, hwnd: isize, sessions: Option<Sessions>) -> Watch {
         let mut limits = Limits::default();
         limits.off = hub.cfg.no_limit;
-        Watch { hub, hwnd, sessions, active: false, last: 0, beats: 0, fronts: vec![], done: vec![], limits, leftovers: vec![] }
+        Watch { hub, hwnd, sessions, state: State::Away, last: 0, beats: 0, fronts: vec![], done: vec![], limits, leftovers: vec![] }
     }
 
     fn run(mut self) {
@@ -242,28 +254,43 @@ impl Watch {
         let handles = [s.quit.0, s.wake.0, s.bell.0, timer.0];
         trim();
         loop {
-            let n = if self.active { 4 } else { 3 };
-            match unsafe { WaitForMultipleObjects(n, handles.as_ptr(), 0, INFINITE) } {
+            let before = self.state;
+            match unsafe { WaitForMultipleObjects(4, handles.as_ptr(), 0, INFINITE) } {
                 1 => {
                     self.follow_pause();
-                    if self.sessions.is_some() && !self.active {
-                        self.active = true;
-                        self.last = awake_clock_ms();
-                        let due = -(BEAT_MS as i64) * 10_000;
-                        unsafe { SetWaitableTimer(timer.0, &due, BEAT_MS as i32, None, null(), 0) };
-                    } else if self.sessions.is_none() {
-                        self.active = false;
-                    }
+                    self.state = if self.sessions.is_some() { State::Busy } else { State::Away };
                 }
                 2 => self.consider(),
-                3 => self.beat(),
+                3 if self.state == State::Busy => self.beat(),
+                3 => self.state = State::Away,
                 _ => break,
             }
-            if !self.active {
-                unsafe { CancelWaitableTimer(timer.0) };
+            if self.state != before {
+                self.enter(timer.0);
             }
-            s.active.store(self.active, Relaxed);
         }
+    }
+
+    fn enter(&mut self, timer: HANDLE) {
+        let wait = |ms: u64, again: u64| unsafe { SetWaitableTimer(timer, &(-(ms as i64) * 10_000), again as i32, None, null(), 0) };
+        let flush = |s: u32| self.sessions.iter().filter_map(|x| x.delays.as_ref()).for_each(|d| d.flush_every(s));
+        match self.state {
+            State::Busy => {
+                self.beats = 0;
+                flush(1);
+                wait(BEAT_MS, BEAT_MS);
+            }
+            State::Quiet => {
+                wait(AWAY_MS - QUIET_MS, 0);
+                unsafe { PostMessageW(self.hwnd as HWND, WM_ARM, 0, 0) };
+            }
+            State::Away => {
+                unsafe { CancelWaitableTimer(timer) };
+                flush(etw::AWAY_FLUSH_S);
+            }
+        }
+        self.hub.s.active.store(self.state == State::Busy, Relaxed);
+        self.last = awake_clock_ms();
     }
 
     fn follow_pause(&mut self) {
@@ -307,8 +334,7 @@ impl Watch {
         self.flush();
         let hung = self.look_for_hung();
         if !hung && !self.hub.cfg.always && input_ago_ms() > QUIET_MS {
-            self.active = false;
-            unsafe { PostMessageW(self.hwnd as HWND, WM_ARM, 0, 0) };
+            self.state = State::Quiet;
         }
     }
 

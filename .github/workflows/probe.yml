@@ -1,0 +1,162 @@
+# Can GitHub's Windows machines record what we need? Four questions, answered in the job summary:
+# 1. Does a private kernel recording into memory start here?
+# 2. Does a snapshot contain context switches and wake-ups, and does Windows' own tool count the same?
+# 3. How many events per second are there, and how many seconds fit into 32 MB?
+# 4. How many processors, and which Windows?
+name: probe
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/probe.yml
+      - crates/win/**
+      - crates/etl/**
+
+permissions:
+  contents: read
+
+# Minutes are limited: a newer push replaces a run that is still going.
+concurrency:
+  group: probe
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Question 4, processors and Windows version
+        run: |
+          windows=$(powershell -NoProfile -Command '$v = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion"; "$((Get-CimInstance Win32_OperatingSystem).Caption) $($v.DisplayVersion), build $($v.CurrentBuild).$($v.UBR), $([math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)) GB memory"' | tr -d '\r')
+          processor=$(powershell -NoProfile -Command '(Get-CimInstance Win32_Processor | Select-Object -First 1).Name' | tr -d '\r')
+          echo "$windows; $NUMBER_OF_PROCESSORS processors ($processor)"
+          {
+            echo "## Recording on GitHub's Windows machine"
+            echo "**4. Machine:** $NUMBER_OF_PROCESSORS processors ($processor), $windows"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build
+        run: |
+          rustc --version
+          cargo build --release --locked --manifest-path crates/win/Cargo.toml
+          cargo build --release --locked --manifest-path crates/etl/Cargo.toml --example etlinfo
+          mkdir -p probe
+          cp target/release/lagcam.exe target/release/examples/etlinfo.exe probe/
+
+      - name: Question 1, a private kernel recording into memory
+        working-directory: probe
+        run: |
+          if ! ./lagcam.exe check > check.txt 2>&1; then
+            cat check.txt
+            echo "::error title=No kernel recording here::$(tr -d '\r' < check.txt | tail -1)"
+            { echo "**1. Kernel recording into memory: NO.**"; echo '```'; tail -5 check.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          cat check.txt
+          # A short snapshot, and while it is being recorded Windows' own description of the session.
+          ./lagcam.exe record --seconds 4 --out snapshot.etl > record.txt 2>&1 &
+          recording=$!
+          sleep 2
+          logman query -ets | tr -d '\r' > sessions.txt || true
+          name=$(grep -oE '^.*Test Recorder' sessions.txt | head -1 || true)
+          if [ -n "$name" ]; then logman query "$name" -ets | tr -d '\r' | tee session.txt; else echo "::warning::Windows does not list our session"; cat sessions.txt; fi
+          wait $recording || { cat record.txt; echo "::error title=The snapshot failed::$(tail -1 record.txt)"; exit 1; }
+          cat record.txt
+          {
+            echo "**1. Kernel recording into memory: yes.** \`lagcam check\` says: $(head -1 check.txt | tr -d '\r')"
+            echo
+            echo "<details><summary>The session as Windows describes it</summary>"
+            echo; echo '```'; cat session.txt 2>/dev/null || echo "not listed"; echo '```'; echo "</details>"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Question 2, context switches and wake-ups, counted twice
+        working-directory: probe
+        run: |
+          ./etlinfo.exe snapshot.etl --all | tr -d '\r' > ours.txt
+          grep 'Windows Kernel/' ours.txt
+          ours() { awk -v e="Windows Kernel/$1" '{ n = $0; sub(/^ *[0-9]+ +[0-9]+ bytes +/, "", n); if (n == e) s += $1 } END { print s + 0 }' ours.txt; }
+          # Windows' own reader. Older and newer versions print the table in different code pages.
+          timeout 150 tracerpt snapshot.etl -summary theirs.txt -y > tracerpt.txt 2>&1 || { cat tracerpt.txt; echo "::warning::tracerpt ended with an error"; }
+          touch theirs.txt
+          tr -d '\000\r' < theirs.txt | tee theirs-plain.txt | head -80
+          # Rows of the kernel's thread provider; the event has a name or, if unknown, its number.
+          theirs() { grep -i '3d6fa8d1-fe05-11d0-9dda-00c04fd7ba7c' theirs-plain.txt | tr -d ',|' | awk -v n="$1" -v o="$2" '{ for (i = 2; i <= NF; i++) if (tolower($i) == n || $i == o) { s += $1; break } } END { print s + 0 }'; }
+          s1=$(ours Thread/CSwitch); w1=$(ours Dispatcher/ReadyThread)
+          s2=$(theirs cswitch 36); w2=$(theirs readythread 50)
+          bad=""
+          [ "$s1" -gt 1000 ] || bad="only $s1 context switches in the snapshot"
+          [ "$w1" -gt 100 ] || bad="$bad; only $w1 wake-ups in the snapshot"
+          same() { awk -v a="$1" -v b="$2" 'BEGIN { d = a - b; if (d < 0) d = -d; exit !(b > 0 && d <= b / 100) }'; }
+          if same "$s1" "$s2" && same "$w1" "$w2"; then verdict="the same, within 1%"; else verdict="**not the same**"; bad="$bad; tracerpt counts $s2 switches and $w2 wake-ups, we count $s1 and $w1"; fi
+          {
+            echo "**2. Context switches and wake-ups in a snapshot of 4 seconds:** $verdict"
+            echo
+            echo "| | our reader | Windows' tracerpt |"
+            echo "|---|---:|---:|"
+            echo "| context switches | $s1 | $s2 |"
+            echo "| wake-ups (ReadyThread) | $w1 | $w2 |"
+            echo
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if command -v xperf > /dev/null; then timeout 60 xperf -i snapshot.etl -a tracestats 2>&1 | head -60 || true; else echo "xperf is not installed here"; fi
+          if [ -n "$bad" ]; then echo "::error title=The snapshot is not what we need::${bad#; }"; exit 1; fi
+
+      - name: Question 3, how much history fits into 32 MB
+        working-directory: probe
+        run: |
+          {
+            echo "**3. What 32 MB hold**"
+            echo
+            echo "| computer is | events per second | context switches per second | memory per second | history | lost events |"
+            echo "|---|---:|---:|---:|---:|---:|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          measure() {
+            ./lagcam.exe record --seconds 20 --out "$1.etl" | tr -d '\r' | grep '^{' | tee "$1.json"
+            ./lagcam.exe explain "$1.etl" | tr -d '\r' | tee "$1-what.json"
+            # The reader counts what is inside the events; Windows puts a header of 16 bytes before each.
+            ./etlinfo.exe "$1.etl" --all | tr -d '\r' | awk '$3 == "bytes" { n += $1; b += $2 + 16 * $1 } END { print n + 0, b + 0 }' > "$1-sum.txt"
+            read -r events bytes < "$1-sum.txt"
+            jq -rn --slurpfile r "$1.json" --slurpfile w "$1-what.json" --arg what "$1" --argjson events "$events" --argjson bytes "$bytes" '
+              $r[0] as $r | $w[0] as $w | ($w.seconds) as $s
+              | ($r.buffers * $r.buffer_kb * 1024) as $ring
+              # Recorded 20 seconds; if less came out, the ring went round and we see directly what fits.
+              | (if $s < 19 then "\($s * 10 | round / 10) s, measured" else "about \($ring * $s / $bytes | round) s, calculated" end) as $history
+              | "| \($what) | \($events / $s | round) | \($w.switches / $s | round) | \($bytes / $s / 1048576 * 100 | round / 100) MB | \($history) | \($r.lost) |"' \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+            rm -f "$1.etl"
+          }
+          measure idle
+          # Busy as in real life: a compiler with many short-lived programs and a lot of files.
+          (while true; do rm -rf load; cargo build --locked --manifest-path ../crates/win/Cargo.toml --target-dir load; done > load.txt 2>&1) &
+          load=$!
+          sleep 3
+          measure busy
+          kill $load
+          grep -c Finished load.txt || echo "::warning::the compiler never finished; see load.txt in the artifact"
+
+      - name: Keep the short snapshot
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: snapshot-windows
+          path: |
+            probe/snapshot.etl
+            probe/snapshot.etl.names
+            probe/*.txt
+            probe/*.json
+          retention-days: 7
+          if-no-files-found: warn

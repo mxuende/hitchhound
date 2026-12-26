@@ -148,10 +148,67 @@ fn disk_times_agree_with_microsofts_trace_processor() {
             }
         }
         eprintln!("read {read} us, write {write} us, flush {flush} us; coreclr.dll: threads {tids:?}, processes {pids:?}");
-        for (ours, theirs) in [(read, 643_237u64), (write, 386_783), (flush, 103_425)] {
-            assert!(ours.abs_diff(theirs) * 200 < theirs, "{ours} us, Microsoft has {theirs} us");
-        }
+        assert_eq!((read, write, flush), (643_237, 386_783, 103_425));
         assert_eq!((tids.len(), tids.contains(&7104)), (6, true));
         assert_eq!(pids, HashSet::from([5616]));
     }
+}
+
+/// Every event Microsoft's reader printed in full must be in our trace with the same time,
+/// thread, size, duration and file.
+/// "EVENT 38.402: Windows Kernel/Memory/HardFault PID=3988; TID=3992; ...; ElapsedTimeMSec=6.660; ..."
+#[test]
+fn single_events_agree_with_microsofts_reader() {
+    let mut compared: HashMap<String, u32> = HashMap::new();
+    let mut named = 0;
+    for p in samples("single_events_agree_with_microsofts_reader") {
+        let Ok(base) = std::fs::read_to_string(p.with_file_name("baseline.txt")) else { continue };
+        let r = read_with(&std::fs::read(&p).unwrap(), &Known::default()).unwrap();
+        // All of our events by what they are and when, to the microsecond.
+        let name = |f: Option<Str>| f.map_or("", |f| r.trace.strings[f as usize].as_str());
+        let mut ours: HashMap<(&str, u64), Vec<(Tid, u32, Ns, &str)>> = HashMap::new();
+        let mut started: HashMap<u64, (Ns, Tid, u32, bool, Option<Str>)> = HashMap::new();
+        for e in &r.trace.events {
+            let us = (e.t + 500) / 1000;
+            let mut add = |k, v| ours.entry((k, us)).or_default().push(v);
+            match e.kind {
+                Kind::IoStart { id, tid, bytes, write, file, .. } => {
+                    started.insert(id, (e.t, tid, bytes, write, file));
+                    add(if write { "DiskIO/WriteInit" } else { "DiskIO/ReadInit" }, (tid, 0, 0, ""));
+                }
+                Kind::IoDone { id, .. } => {
+                    let (t, tid, bytes, write, file) = started[&id];
+                    let kind = if bytes == 0 { "DiskIO/FlushBuffers" } else if write { "DiskIO/Write" } else { "DiskIO/Read" };
+                    add(kind, (tid, bytes, e.t - t, name(file)));
+                }
+                Kind::HardFault { tid, took, file } => add("Memory/HardFault", (tid, 0, took, name(file))),
+                _ => {}
+            }
+        }
+        for l in base.lines().filter_map(|l| l.strip_prefix("EVENT ")) {
+            let Some((ms, rest)) = l.split_once(": Windows Kernel/") else { continue };
+            let Some((kind, rest)) = rest.split_once(' ') else { continue };
+            if !["DiskIO/Read", "DiskIO/Write", "DiskIO/ReadInit", "DiskIO/WriteInit", "DiskIO/FlushBuffers", "Memory/HardFault"].contains(&kind) {
+                continue;
+            }
+            let field = |k: &str| rest.split("; ").find_map(|f| f.strip_prefix(k)?.strip_prefix('='));
+            let us = (ms.replace(',', "").parse::<f64>().unwrap() * 1000.0).round() as u64;
+            let tid: Tid = field("TID").unwrap().parse().unwrap();
+            let bytes: u32 = field("TransferSize").map_or(0, |b| b.replace(',', "").parse().unwrap());
+            let took: f64 = field("ElapsedTimeMSec").map_or(0.0, |b| b.replace(',', "").parse().unwrap());
+            // "C:\\Windows\\System32\\..." -> the middle, which is the same in "\\Device\\HarddiskVolume2\\Windows\\..."
+            let file = field("FileName").unwrap_or("").trim_end_matches("...");
+            let file = file.split_once(':').map_or(file, |f| f.1);
+            // For a flush their reader shows part of the duration as the thread. For a start it
+            // shows the thread that passed the request on, we want the one that asked for it.
+            let other_tid = kind == "DiskIO/FlushBuffers" || kind.ends_with("Init");
+            let hit = (us.saturating_sub(1)..=us + 1).filter_map(|t| ours.get(&(kind, t))).flatten().find(|o| {
+                (o.0 == tid || other_tid) && o.1 == bytes && (o.2 as f64 / 1e6 - took).abs() < 0.0021 && o.3.contains(file)
+            });
+            assert!(hit.is_some(), "{p:?}: not in our trace: {l}\nours at that time: {:?}", ours.get(&(kind, us)));
+            named += !file.is_empty() as u32;
+            *compared.entry(kind.to_string()).or_default() += 1;
+        }
+    }
+    eprintln!("events compared: {compared:?}, with a file name: {named}");
 }
