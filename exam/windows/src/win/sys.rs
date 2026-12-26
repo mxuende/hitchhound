@@ -1,0 +1,283 @@
+//! Thin wrappers around the Windows functions the arena needs.
+
+use std::ptr::{null, null_mut};
+use std::sync::OnceLock;
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Storage::FileSystem::*;
+use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows_sys::Win32::System::Pipes::*;
+use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::System::IO::OVERLAPPED;
+
+pub fn qpc() -> i64 {
+    let mut t = 0;
+    unsafe { QueryPerformanceCounter(&mut t) };
+    t
+}
+
+pub fn freq() -> i64 {
+    static F: OnceLock<i64> = OnceLock::new();
+    *F.get_or_init(|| {
+        let mut f = 0;
+        unsafe { QueryPerformanceFrequency(&mut f) };
+        f.max(1)
+    })
+}
+
+pub fn ms(ticks: i64) -> f64 {
+    ticks as f64 * 1000.0 / freq() as f64
+}
+
+pub fn ticks(ms: f64) -> i64 {
+    (ms * freq() as f64 / 1000.0) as i64
+}
+
+pub fn sleep_ms(n: u32) {
+    unsafe { Sleep(n) }
+}
+
+/// Sleeps (never spins) until the clock shows `t`.
+pub fn sleep_until(t: i64) {
+    loop {
+        let left = ms(t - qpc());
+        if left <= 0.0 {
+            return;
+        }
+        sleep_ms(left.ceil().min(1e9) as u32);
+    }
+}
+
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+pub fn last_error(what: &str) -> String {
+    format!("{what}: {}", std::io::Error::last_os_error())
+}
+
+/// Keeps the processor busy until the clock shows `t`.
+pub fn spin_until(t: i64) {
+    while qpc() < t {
+        rounds(2_000);
+    }
+}
+
+/// A fixed amount of calculation, in units of about one undisturbed millisecond.
+pub fn work(milliseconds: f64) {
+    static PER_MS: OnceLock<f64> = OnceLock::new();
+    let per_ms = *PER_MS.get_or_init(|| {
+        let best = (0..9)
+            .map(|_| {
+                let t = qpc();
+                rounds(200_000);
+                ms(qpc() - t)
+            })
+            .fold(f64::MAX, f64::min);
+        200_000.0 / best.max(0.001)
+    });
+    rounds((per_ms * milliseconds) as u64);
+}
+
+fn rounds(n: u64) {
+    let mut x = 88172645463325252u64;
+    for _ in 0..n {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+    }
+    std::hint::black_box(x);
+}
+
+/// A handle that closes itself. Zero and INVALID_HANDLE_VALUE both mean "none".
+pub struct Handle(pub HANDLE);
+unsafe impl Send for Handle {}
+unsafe impl Sync for Handle {}
+
+impl Handle {
+    pub fn new(h: HANDLE, what: &str) -> Result<Handle, String> {
+        if h.is_null() || h == INVALID_HANDLE_VALUE {
+            Err(last_error(what))
+        } else {
+            Ok(Handle(h))
+        }
+    }
+}
+impl Drop for Handle {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// A named lock (mutex) shared between programs.
+pub fn mutex(name: &str) -> Result<Handle, String> {
+    let n = wide(&format!("Local\\{name}"));
+    Handle::new(unsafe { CreateMutexW(null(), 0, n.as_ptr()) }, "CreateMutex")
+}
+
+pub fn lock(m: &Handle) {
+    unsafe { WaitForSingleObject(m.0, 10_000) };
+}
+
+pub fn unlock(m: &Handle) {
+    unsafe { ReleaseMutex(m.0) };
+}
+
+pub enum Open {
+    Shared,
+    /// Nobody else may open the file while this handle lives.
+    Alone,
+    /// Past the file cache, straight to the disk.
+    Direct,
+}
+
+pub fn open(path: &str, how: Open) -> Result<Handle, String> {
+    let (share, flags) = match how {
+        Open::Shared => (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_ATTRIBUTE_NORMAL),
+        Open::Alone => (0, FILE_ATTRIBUTE_NORMAL),
+        Open::Direct => (FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH),
+    };
+    let p = wide(path);
+    let h = unsafe { CreateFileW(p.as_ptr(), GENERIC_READ | GENERIC_WRITE, share, null(), OPEN_ALWAYS, flags, null_mut()) };
+    Handle::new(h, path)
+}
+
+/// Memory at an address the disk accepts for direct reads and writes.
+pub struct Block {
+    ptr: *mut u8,
+    len: usize,
+}
+unsafe impl Send for Block {}
+impl Block {
+    pub fn new(len: usize) -> Option<Block> {
+        use windows_sys::Win32::System::Memory::*;
+        let ptr = unsafe { VirtualAlloc(null(), len, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) } as *mut u8;
+        (!ptr.is_null()).then_some(Block { ptr, len })
+    }
+    pub fn bytes(&mut self) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
+    }
+}
+impl Drop for Block {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Memory::*;
+        unsafe { VirtualFree(self.ptr.cast(), 0, MEM_RELEASE) };
+    }
+}
+
+fn at(offset: u64) -> OVERLAPPED {
+    let mut o: OVERLAPPED = unsafe { std::mem::zeroed() };
+    o.Anonymous.Anonymous.Offset = offset as u32;
+    o.Anonymous.Anonymous.OffsetHigh = (offset >> 32) as u32;
+    o
+}
+
+pub fn read_at(f: &Handle, offset: u64, buf: &mut [u8]) -> bool {
+    let (mut o, mut n) = (at(offset), 0);
+    unsafe { ReadFile(f.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n, &mut o) != 0 }
+}
+
+pub fn write_at(f: &Handle, offset: u64, buf: &[u8]) -> bool {
+    let (mut o, mut n) = (at(offset), 0);
+    unsafe { WriteFile(f.0, buf.as_ptr().cast(), buf.len() as u32, &mut n, &mut o) != 0 }
+}
+
+/// Locks the first kilobyte of a file; waits, inside Windows, until it is free.
+pub fn lock_file(f: &Handle) -> bool {
+    let mut o = at(0);
+    unsafe { LockFileEx(f.0, LOCKFILE_EXCLUSIVE_LOCK, 0, 1024, 0, &mut o) != 0 }
+}
+
+pub fn unlock_file(f: &Handle) {
+    let mut o = at(0);
+    unsafe { UnlockFileEx(f.0, 0, 1024, 0, &mut o) };
+}
+
+/// One request: eight bytes in, eight bytes out.
+fn exchange(h: &Handle, read: bool, buf: &mut [u8; 8]) -> bool {
+    let mut n = 0;
+    let ok = unsafe {
+        if read {
+            ReadFile(h.0, buf.as_mut_ptr().cast(), 8, &mut n, null_mut())
+        } else {
+            WriteFile(h.0, buf.as_ptr().cast(), 8, &mut n, null_mut())
+        }
+    };
+    ok != 0 && n == 8
+}
+
+/// Answers requests on a named pipe forever, one thread per caller, `answer` called with the number
+/// that was sent. Returns once the first instance waits for callers.
+pub fn serve(name: &str, answer: impl Fn(u64) + Send + Sync + 'static) -> Result<(), String> {
+    let path = wide(&format!(r"\\.\pipe\{name}"));
+    let answer = std::sync::Arc::new(answer);
+    let create = move || {
+        let mode = PIPE_TYPE_BYTE | PIPE_WAIT;
+        let h = unsafe {
+            CreateNamedPipeW(path.as_ptr(), PIPE_ACCESS_DUPLEX, mode, PIPE_UNLIMITED_INSTANCES, 4096, 4096, 0, null())
+        };
+        Handle::new(h, "CreateNamedPipe")
+    };
+    let first = create()?;
+    std::thread::spawn(move || {
+        let mut next = Some(first);
+        while let Some(h) = next.take() {
+            let joined = unsafe { ConnectNamedPipe(h.0, null_mut()) } != 0 || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
+            if joined {
+                let answer = answer.clone();
+                std::thread::spawn(move || {
+                    let mut b = [0u8; 8];
+                    while exchange(&h, true, &mut b) {
+                        answer(u64::from_le_bytes(b));
+                        if !exchange(&h, false, &mut b) {
+                            return;
+                        }
+                    }
+                });
+            }
+            next = create().ok();
+        }
+    });
+    Ok(())
+}
+
+/// The calling side of `serve`.
+pub struct Caller(Handle);
+
+impl Caller {
+    pub fn connect(name: &str) -> Result<Caller, String> {
+        let path = wide(&format!(r"\\.\pipe\{name}"));
+        let until = qpc() + ticks(10_000.0);
+        loop {
+            let h = unsafe { CreateFileW(path.as_ptr(), GENERIC_READ | GENERIC_WRITE, 0, null(), OPEN_EXISTING, 0, null_mut()) };
+            if let Ok(h) = Handle::new(h, name) {
+                return Ok(Caller(h));
+            }
+            if qpc() > until {
+                return Err(last_error("no answer from the helper's pipe"));
+            }
+            sleep_ms(10);
+        }
+    }
+    /// Sends a number and waits for the answer.
+    pub fn ask(&self, n: u64) -> bool {
+        let mut b = n.to_le_bytes();
+        exchange(&self.0, false, &mut b) && exchange(&self.0, true, &mut b)
+    }
+}
+
+pub fn processors() -> u32 {
+    std::thread::available_parallelism().map_or(4, |n| n.get() as u32)
+}
+
+/// (all, free) physical memory.
+pub fn memory_mb() -> (u64, u64) {
+    use windows_sys::Win32::System::SystemInformation::*;
+    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    unsafe { GlobalMemoryStatusEx(&mut m) };
+    (m.ullTotalPhys >> 20, m.ullAvailPhys >> 20)
+}
+
+pub fn process_class(c: PROCESS_CREATION_FLAGS) {
+    unsafe { SetPriorityClass(GetCurrentProcess(), c) };
+}

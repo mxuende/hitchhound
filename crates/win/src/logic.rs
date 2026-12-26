@@ -1,0 +1,520 @@
+//! Every decision that needs no Windows: which freezes count, how often we may look, when a note may appear,
+//! and the text formats of the command line. Tested on any system.
+use lagcam_core::model::{Culprit, How, Process, Sure, Verdict};
+use lagcam_etl::{Driver, Known};
+use std::collections::VecDeque;
+use std::fmt::Write;
+
+/// The shortest freeze we care about. Windows' own delay events start at about the same length.
+pub const MIN_MS: u64 = 200;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum By {
+    /// Windows told us: the program did not look at its messages.
+    Win32k,
+    /// Our own high-priority thread was not woken in time: everybody was stopped.
+    Heartbeat,
+    /// Windows calls the front window "not responding" and it still is.
+    Hung,
+    /// We asked the front window and it did not answer.
+    Ask,
+}
+
+impl By {
+    pub fn text(self) -> &'static str {
+        match self {
+            By::Win32k => "win32k",
+            By::Heartbeat => "heartbeat",
+            By::Hung => "hung",
+            By::Ask => "ask",
+        }
+    }
+}
+
+/// A freeze somebody noticed. Times are raw QueryPerformanceCounter values.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    pub pid: u32,
+    pub tid: u32,
+    pub from: u64,
+    pub to: u64,
+    pub by: By,
+    /// Windows said this thread is the one in front (always true for the other detectors).
+    pub front: bool,
+    /// File name of the frozen program, "" when the whole desktop stood still.
+    pub name: String,
+    /// The untouched numbers of the Windows event, for the log.
+    pub raw: String,
+}
+
+impl Found {
+    pub fn desktop(&self) -> bool {
+        self.by == By::Heartbeat
+    }
+    pub fn ms(&self, freq: u64) -> u64 {
+        qpc_ms(self.to.saturating_sub(self.from), freq)
+    }
+}
+
+pub fn qpc_ms(q: u64, freq: u64) -> u64 {
+    (q as u128 * 1000 / freq.max(1) as u128) as u64
+}
+pub fn ms_qpc(ms: u64, freq: u64) -> u64 {
+    (ms as u128 * freq as u128 / 1000) as u64
+}
+
+fn u32_at(d: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(d.get(at..at + 4)?.try_into().ok()?))
+}
+
+/// Zero-terminated UTF-16 at `at`; returns the text and the offset behind it.
+fn wide_at(d: &[u8], at: usize) -> Option<(String, usize)> {
+    let mut units = Vec::new();
+    let mut i = at;
+    loop {
+        let u = u16::from_le_bytes(d.get(i..i + 2)?.try_into().ok()?);
+        i += 2;
+        if u == 0 {
+            return Some((String::from_utf16_lossy(&units), i));
+        }
+        units.push(u);
+    }
+}
+
+pub fn file_name(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
+
+/// Microsoft-Windows-Win32k, keyword UIUnresponsiveness. Layouts are from the provider's public manifest:
+/// 37 InputProcessDelay / 172 (store apps): Flags, TimeSinceInputRemoveMs, TimeSinceOldestInputMs, ClassName, TopLevelClassName, ImagePath
+/// 38 MessageCheckDelay / 173 (store apps): Flags, DelayTimeMs, TimeSinceInputRemoveMs, TimeSinceOldestInputMs, ClassName, ...
+/// The event is written by the frozen thread itself, at the moment it comes back.
+pub fn delay_event(id: u16, d: &[u8], qpc: u64, freq: u64, pid: u32, tid: u32) -> Option<Found> {
+    let check = matches!(id, 38 | 173);
+    if !check && !matches!(id, 37 | 172) {
+        return None;
+    }
+    let flags = u32_at(d, 0)?;
+    let numbers = if check { 3 } else { 2 };
+    let (removed, oldest) = (u32_at(d, 4 * (numbers - 1))?, u32_at(d, 4 * numbers)?);
+    let ms = if check { u32_at(d, 4)? } else { oldest };
+    let name = (|| {
+        let (_, at) = wide_at(d, 4 + 4 * numbers)?;
+        let (_, at) = wide_at(d, at)?;
+        // Store apps carry a package name here instead of a path; the process table has the better name.
+        (id < 100).then(|| wide_at(d, at)).flatten()
+    })()
+    .map(|(path, _)| file_name(&path).to_string())
+    .unwrap_or_default();
+    Some(Found {
+        pid,
+        tid,
+        from: qpc.saturating_sub(ms_qpc(ms as u64, freq)),
+        to: qpc,
+        by: By::Win32k,
+        front: flags & 0xC00 != 0, // 0x400 has window focus, 0x800 is foreground
+        name,
+        raw: format!("\"id\":{id},\"flags\":{flags},\"ms\":{ms},\"since_remove_ms\":{removed},\"oldest_input_ms\":{oldest}"),
+    })
+}
+
+/// What we know about the moment, gathered by the Windows side.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Facts {
+    /// The thread owned the front window at some time during the freeze.
+    pub was_front: bool,
+    /// Age of the program when the freeze began.
+    pub age_ms: Option<u64>,
+    pub debugged: bool,
+    /// Last mouse or keyboard input before the end of the freeze.
+    pub input_ago_ms: u64,
+    /// Time since the computer woke up from sleep.
+    pub awake_ms: Option<u64>,
+}
+
+/// Did a person feel this? Err says why not.
+pub fn felt(f: &Found, facts: &Facts, freq: u64) -> Result<(), &'static str> {
+    let ms = f.ms(freq);
+    if ms < MIN_MS {
+        return Err("shorter than 200 ms");
+    }
+    if facts.awake_ms.is_some_and(|a| a < ms + 10_000) {
+        return Err("the computer just woke up");
+    }
+    if facts.input_ago_ms > ms + 60_000 {
+        return Err("nobody was using the computer");
+    }
+    if f.desktop() {
+        return Ok(());
+    }
+    if !f.front && !facts.was_front {
+        return Err("not the window in front");
+    }
+    if facts.age_ms.is_some_and(|a| a < 10_000) {
+        return Err("the program was still starting");
+    }
+    if facts.debugged {
+        return Err("a debugger holds the program");
+    }
+    Ok(())
+}
+
+/// Same thread, overlapping times: one freeze. Longest first, at most four.
+pub fn merge(mut all: Vec<Found>) -> Vec<Found> {
+    all.sort_by_key(|f| (f.tid, f.from));
+    let mut out: Vec<Found> = Vec::new();
+    for f in all {
+        match out.last_mut() {
+            Some(l) if l.tid == f.tid && f.from <= l.to => l.to = l.to.max(f.to),
+            _ => out.push(f),
+        }
+    }
+    out.sort_by_key(|f| std::cmp::Reverse(f.to - f.from));
+    out.truncate(4);
+    out
+}
+
+/// A look costs one 32 MB file and a second of low-priority work, so it has a price: at most one per 10 s,
+/// and the more often we looked in the past hour, the longer a freeze must be to deserve another look.
+#[derive(Default)]
+pub struct Limits {
+    pub off: bool,
+    looks: VecDeque<u64>,
+}
+
+impl Limits {
+    pub fn need_ms(&self) -> u64 {
+        MIN_MS << (self.looks.len() / 5).min(4)
+    }
+    pub fn allow(&mut self, now_ms: u64, took_ms: u64) -> Result<(), &'static str> {
+        while self.looks.front().is_some_and(|t| now_ms.saturating_sub(*t) >= 3_600_000) {
+            self.looks.pop_front();
+        }
+        if self.off {
+            return Ok(());
+        }
+        if self.looks.back().is_some_and(|t| now_ms.saturating_sub(*t) < 10_000) {
+            return Err("looked less than 10 s ago");
+        }
+        if took_ms < self.need_ms() {
+            return Err("short, and we looked often in the past hour");
+        }
+        if self.looks.len() >= 30 {
+            return Err("looked 30 times in the past hour");
+        }
+        self.looks.push_back(now_ms);
+        Ok(())
+    }
+}
+
+/// Which notes were shown today. Survives a restart as one settings line.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Notes {
+    pub day: i64,
+    pub shown: Vec<String>,
+}
+
+pub const NOTES_PER_DAY: usize = 3;
+/// Shorter hiccups go to the history only.
+pub const NOTE_MIN_MS: u64 = 400;
+
+impl Notes {
+    /// `day` = days since 1970, local. `key` = what makes two hiccups "the same culprit again".
+    pub fn allow(&mut self, day: i64, key: &str, v: &Verdict) -> bool {
+        if self.day != day {
+            *self = Notes { day, shown: Vec::new() };
+        }
+        let ok = v.sure > Sure::Unsure
+            && v.took >= NOTE_MIN_MS * 1_000_000
+            && self.shown.len() < NOTES_PER_DAY
+            && !self.shown.iter().any(|k| k == key);
+        if ok {
+            self.shown.push(key.to_string());
+        }
+        ok
+    }
+}
+
+fn culprit_parts(c: &Culprit) -> (&'static str, String, u32) {
+    match c {
+        Culprit::Program { name, pid } => ("program", name.clone(), *pid),
+        Culprit::Itself => ("itself", String::new(), 0),
+        Culprit::Driver { module } => ("driver", module.clone(), 0),
+        Culprit::SlowDisk { dev } => ("slow_disk", format!("disk {dev}"), 0),
+        Culprit::Memory { biggest } => ("memory", biggest.clone().unwrap_or_default(), 0),
+        Culprit::Network => ("network", String::new(), 0),
+        Culprit::System => ("system", String::new(), 0),
+        Culprit::Unknown => ("unknown", String::new(), 0),
+    }
+}
+
+pub fn quote(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' | '\\' => {
+                o.push('\\');
+                o.push(c);
+            }
+            c if (c as u32) < 32 => {
+                let _ = write!(o, "\\u{:04x}", c as u32);
+            }
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+fn ms(ns: u64) -> String {
+    format!("{:.1}", ns as f64 / 1e6)
+}
+
+/// The inside of one JSON object (without braces).
+pub fn verdict_json(v: &Verdict) -> String {
+    let how = |h: How| format!("{h:?}");
+    let (kind, name, pid) = culprit_parts(&v.culprit);
+    let chain: Vec<String> = v
+        .chain
+        .iter()
+        .map(|l| format!("{{\"who\":{},\"on\":{},\"how\":\"{}\",\"took_ms\":{}}}", quote(&l.who), quote(&l.on), how(l.how), ms(l.took)))
+        .collect();
+    let shares: Vec<String> = v
+        .shares
+        .iter()
+        .map(|(c, t)| {
+            let (kind, name, _) = culprit_parts(c);
+            format!("{{\"kind\":\"{kind}\",\"name\":{},\"ms\":{}}}", quote(&name), ms(*t))
+        })
+        .collect();
+    format!(
+        "\"culprit\":\"{kind}\",\"name\":{},\"pid\":{pid},\"how\":\"{}\",\"sure\":\"{:?}\",\"chain\":[{}],\"shares\":[{}],\"took_ms\":{}",
+        quote(&name),
+        how(v.how),
+        v.sure,
+        chain.join(","),
+        shares.join(","),
+        ms(v.took)
+    )
+}
+
+/// One entry of the stalls file.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Asked {
+    pub pid: u32,
+    pub tid: u32,
+    pub from: u64,
+    pub to: u64,
+}
+
+/// `[{"pid":1,"tid":2,"from_qpc":3,"to_qpc":4}]`, other keys with plain values are ignored.
+pub fn read_stalls(text: &str) -> Result<Vec<Asked>, String> {
+    let mut out = Vec::new();
+    let mut rest = text.trim_start_matches('\u{feff}').trim();
+    rest = rest.strip_prefix('[').ok_or("the stalls file must start with [")?.trim_start();
+    while let Some(body) = rest.strip_prefix('{') {
+        let end = body.find('}').ok_or("a { in the stalls file is never closed")?;
+        let mut a = Asked::default();
+        let (mut has_tid, mut has_to) = (false, false);
+        for pair in body[..end].split(',') {
+            let Some((k, v)) = pair.split_once(':') else { continue };
+            let num = || v.trim().parse::<u64>().map_err(|_| format!("not a whole number: {}", pair.trim()));
+            match k.trim().trim_matches('"') {
+                "pid" => a.pid = num()? as u32,
+                "tid" => (a.tid, has_tid) = (num()? as u32, true),
+                "from_qpc" => a.from = num()?,
+                "to_qpc" => (a.to, has_to) = (num()?, true),
+                _ => {}
+            }
+        }
+        if !has_tid || !has_to || a.to <= a.from {
+            return Err(format!("stall {} needs tid and from_qpc < to_qpc", out.len()));
+        }
+        out.push(a);
+        rest = body[end + 1..].trim_start().trim_start_matches(',').trim_start();
+    }
+    rest.starts_with(']').then_some(out).ok_or_else(|| "the stalls file must end with ]".into())
+}
+
+/// The names that go with a recording, as a small text file next to it.
+pub fn known_text(k: &Known) -> String {
+    let mut o = String::from("lagcam names 1\n");
+    for (pid, p) in &k.processes {
+        let _ = writeln!(o, "p\t{pid}\t{}\t{}\t{}", p.parent, p.name, p.path.as_deref().unwrap_or(""));
+    }
+    for (tid, pid) in &k.threads {
+        let _ = writeln!(o, "t\t{tid}\t{pid}");
+    }
+    for d in &k.drivers {
+        let _ = writeln!(o, "d\t{}\t{}\t{}", d.base, d.size, d.name);
+    }
+    o
+}
+
+/// Damaged lines are skipped.
+pub fn known_read(text: &str) -> Known {
+    let mut k = Known::default();
+    for line in text.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        let n = |i: usize| f.get(i).and_then(|s| s.parse::<u64>().ok());
+        match (f[0], n(1), n(2)) {
+            ("p", Some(pid), Some(parent)) if f.len() >= 5 => {
+                let path = Some(f[4].to_string()).filter(|p| !p.is_empty());
+                k.processes.push((pid as u32, Process { name: f[3].into(), path, parent: parent as u32 }));
+            }
+            ("t", Some(tid), Some(pid)) => k.threads.push((tid as u32, pid as u32)),
+            ("d", Some(base), Some(size)) if f.len() >= 4 => k.drivers.push(Driver { base, size, name: f[3].into() }),
+            _ => {}
+        }
+    }
+    k
+}
+
+/// `--name value` or `--name=value`.
+pub fn option<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.iter().enumerate().find_map(|(i, a)| match a.strip_prefix(name)? {
+        "" => args.get(i + 1).map(|s| s.as_str()),
+        v => v.strip_prefix('='),
+    })
+}
+
+/// Mean and standard error of the relative slowdown in percent, from (without, with) pairs.
+pub fn slowdown(pairs: &[(f64, f64)]) -> (f64, f64) {
+    let d: Vec<f64> = pairs.iter().filter(|p| p.0 > 0.0).map(|(a, b)| (b - a) / a * 100.0).collect();
+    let n = d.len() as f64;
+    let mean = d.iter().sum::<f64>() / n.max(1.0);
+    let var = d.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1.0).max(1.0);
+    (mean, if n < 2.0 { f64::INFINITY } else { (var / n).sqrt() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const F: u64 = 10_000_000;
+
+    fn wide(s: &str) -> Vec<u8> {
+        s.encode_utf16().chain([0]).flat_map(|u| u.to_le_bytes()).collect()
+    }
+    fn found(tid: u32, from_ms: u64, to_ms: u64) -> Found {
+        Found { pid: 1, tid, from: ms_qpc(from_ms, F), to: ms_qpc(to_ms, F), by: By::Win32k, front: true, name: String::new(), raw: String::new() }
+    }
+    fn verdict(ms: u64, sure: Sure) -> Verdict {
+        Verdict { culprit: Culprit::Program { name: "A \"b\".exe".into(), pid: 7 }, how: How::HeldLock, sure, chain: vec![], shares: vec![], took: ms * 1_000_000 }
+    }
+
+    #[test]
+    fn delay_events_follow_the_manifest() {
+        let mut d = Vec::new();
+        for n in [0x808u32, 640, 11, 22] {
+            d.extend(n.to_le_bytes());
+        }
+        d.extend(wide("Edit"));
+        d.extend(wide("Notepad"));
+        d.extend(wide(r"\Device\HarddiskVolume3\Windows\notepad.exe"));
+        d.extend([0; 12]);
+        let f = delay_event(38, &d, 100 * F, F, 5, 6).unwrap();
+        assert_eq!((f.ms(F), f.to, f.front, f.name.as_str()), (640, 100 * F, true, "notepad.exe"));
+        // 37 has one number less: the same bytes would mean something else
+        let mut e = Vec::new();
+        for n in [0x8u32, 11, 333] {
+            e.extend(n.to_le_bytes());
+        }
+        e.extend(wide("a"));
+        e.extend(wide("b"));
+        e.extend(wide("c.exe"));
+        let f = delay_event(37, &e, 100 * F, F, 5, 6).unwrap();
+        assert_eq!((f.ms(F), f.front, f.name.as_str()), (333, false, "c.exe"));
+        assert!(delay_event(35, &d, 1, F, 5, 6).is_none());
+        for cut in 0..e.len() {
+            let _ = delay_event(37, &e[..cut], 1, F, 5, 6); // must not panic
+        }
+    }
+
+    #[test]
+    fn only_felt_freezes_count() {
+        let front = Facts { was_front: true, ..Facts::default() };
+        assert!(felt(&found(1, 0, 300), &front, F).is_ok());
+        assert!(felt(&found(1, 0, 199), &front, F).is_err());
+        let mut back = found(1, 0, 300);
+        back.front = false;
+        assert!(felt(&back, &Facts::default(), F).is_err());
+        assert!(felt(&back, &front, F).is_ok());
+        assert!(felt(&found(1, 0, 300), &Facts { age_ms: Some(4000), ..front }, F).is_err());
+        assert!(felt(&found(1, 0, 300), &Facts { debugged: true, ..front }, F).is_err());
+        assert!(felt(&found(1, 0, 300), &Facts { input_ago_ms: 90_000, ..front }, F).is_err());
+        assert!(felt(&found(1, 0, 300), &Facts { awake_ms: Some(2000), ..front }, F).is_err());
+        assert!(felt(&found(1, 0, 90_000), &Facts { input_ago_ms: 91_000, ..front }, F).is_ok());
+    }
+
+    #[test]
+    fn overlapping_reports_are_one_freeze() {
+        let m = merge(vec![found(1, 0, 300), found(2, 0, 250), found(1, 100, 700), found(1, 900, 1200)]);
+        assert_eq!(m.iter().map(|f| (f.tid, f.ms(F))).collect::<Vec<_>>(), [(1, 700), (1, 300), (2, 250)]);
+    }
+
+    #[test]
+    fn looks_get_dearer() {
+        let mut l = Limits::default();
+        assert!(l.allow(0, 200).is_ok());
+        assert!(l.allow(9_999, 5000).is_err());
+        for i in 1..5 {
+            assert!(l.allow(i * 10_000, 200).is_ok());
+        }
+        assert!(l.allow(60_000, 399).is_err());
+        assert!(l.allow(60_000, 400).is_ok());
+        let n = (0..1000).filter(|i| l.allow(70_000 + i * 10_000 / 3, 60_000).is_ok()).count();
+        assert_eq!(n, 24, "never more than 30 in an hour");
+        assert!(l.allow(10_000_000, 200).is_ok(), "an hour later it is cheap again");
+        l.off = true;
+        assert!(l.allow(10_000_001, 200).is_ok());
+    }
+
+    #[test]
+    fn few_notes_and_no_repeats() {
+        let mut n = Notes::default();
+        assert!(n.allow(1, "a", &verdict(500, Sure::Likely)));
+        assert!(!n.allow(1, "a", &verdict(900, Sure::Certain)));
+        assert!(!n.allow(1, "b", &verdict(900, Sure::Unsure)));
+        assert!(!n.allow(1, "b", &verdict(300, Sure::Certain)));
+        assert!(n.allow(1, "b", &verdict(500, Sure::Likely)));
+        assert!(n.allow(1, "c", &verdict(500, Sure::Likely)));
+        assert!(!n.allow(1, "d", &verdict(500, Sure::Likely)));
+        assert!(n.allow(2, "a", &verdict(500, Sure::Likely)));
+    }
+
+    #[test]
+    fn stalls_file() {
+        let s = read_stalls("[{\"pid\":123,\"tid\":456,\"from_qpc\":10, \"to_qpc\":20},\n {\"tid\":1,\"from_qpc\":1,\"to_qpc\":2,\"kind\":\"x\"}]").unwrap();
+        assert_eq!(s[0], Asked { pid: 123, tid: 456, from: 10, to: 20 });
+        assert_eq!(s.len(), 2);
+        assert!(read_stalls("[]").unwrap().is_empty());
+        for bad in ["", "{}", "[{\"tid\":1}]", "[{\"tid\":1,\"from_qpc\":5,\"to_qpc\":5}]", "[{\"tid\":\"x\",\"from_qpc\":1,\"to_qpc\":5}]", "[{", "[{\"tid\":1,\"from_qpc\":1,\"to_qpc\":5}"] {
+            assert!(read_stalls(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn json_is_escaped() {
+        assert!(verdict_json(&verdict(345, Sure::Likely)).contains(r#""name":"A \"b\".exe","pid":7,"how":"HeldLock","sure":"Likely""#));
+        assert_eq!(quote("a\tb"), "\"a\\u0009b\"");
+    }
+
+    #[test]
+    fn names_survive_the_round_trip() {
+        let mut k = Known::default();
+        k.processes.push((4, Process { name: "a b.exe".into(), path: Some("C:\\a b.exe".into()), parent: 1 }));
+        k.threads.push((9, 4));
+        k.drivers.push(Driver { base: 0xfffff80000000000, size: 4096, name: "x.sys".into() });
+        assert_eq!(known_text(&known_read(&known_text(&k))), known_text(&k));
+        assert!(known_text(&k).lines().count() == 4);
+        assert!(known_read("p\t1\nt\tx\t2\n\nd\t1\t2").processes.is_empty());
+    }
+
+    #[test]
+    fn slowdown_needs_repeats() {
+        let (m, e) = slowdown(&[(1.0, 1.01), (1.0, 1.03)]);
+        assert!((m - 2.0).abs() < 1e-9 && (e - 1.0).abs() < 1e-9);
+        assert!(slowdown(&[(1.0, 1.0)]).1.is_infinite());
+    }
+}

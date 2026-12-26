@@ -1,0 +1,353 @@
+//! The part a person sees: icon, menu, note, history. Everything here sleeps until Windows sends a message.
+use crate::etw::names;
+use crate::hub::{self, Cfg, Hub, FRESH, WM_FRESH, WM_TRAY};
+use crate::logic::Notes;
+use crate::setup;
+use crate::sys::*;
+use lagcam_face::{note, note_for, page, when::day_of, words, Act, Choice, Hiccup, Lang, Report, PRODUCT};
+use std::cell::RefCell;
+use std::io::Write;
+use std::mem::zeroed;
+use std::path::PathBuf;
+use std::ptr::{null, null_mut};
+use std::sync::Mutex;
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::Shell::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+/// From a note (which has its own thread) to the window thread.
+const WM_CHOICE: u32 = WM_APP + 4;
+static CHOICES: Mutex<Vec<(Choice, String)>> = Mutex::new(Vec::new());
+/// A second start of the program asks the first one to show the page.
+fn show_message() -> u32 {
+    unsafe { RegisterWindowMessageW(wide(&format!("{PRODUCT}.Show")).as_ptr()) }
+}
+
+const LAST: usize = 1;
+const HISTORY: usize = 2;
+const PAUSE: usize = 3;
+const UNMUTE: usize = 4;
+const AUTOSTART: usize = 5;
+const ZH: usize = 6;
+const EN: usize = 7;
+const QUIT: usize = 8;
+
+pub fn data_folder() -> PathBuf {
+    PathBuf::from(setup::folder(CSIDL_LOCAL_APPDATA)).join(PRODUCT)
+}
+
+struct Settings {
+    lang: Lang,
+    autostart: bool,
+    muted: Vec<String>,
+    notes: Notes,
+}
+
+impl Settings {
+    fn load() -> Settings {
+        let mut s = Settings { lang: Lang::from_windows(unsafe { GetUserDefaultUILanguage() }), autostart: true, muted: vec![], notes: Notes::default() };
+        for line in std::fs::read_to_string(data_folder().join("settings.txt")).unwrap_or_default().lines() {
+            match line.split_once('=') {
+                Some(("lang", "zh")) => s.lang = Lang::Zh,
+                Some(("lang", "en")) => s.lang = Lang::En,
+                Some(("autostart", v)) => s.autostart = v != "0",
+                Some(("mute", v)) => s.muted.push(v.into()),
+                Some(("day", v)) => s.notes.day = v.parse().unwrap_or(0),
+                Some(("shown", v)) => s.notes.shown.push(v.into()),
+                _ => {}
+            }
+        }
+        s
+    }
+
+    fn save(&self) {
+        let mut t = format!("lang={}\nautostart={}\nday={}\n", if self.lang == Lang::Zh { "zh" } else { "en" }, self.autostart as u8, self.notes.day);
+        self.muted.iter().for_each(|m| t += &format!("mute={m}\n"));
+        self.notes.shown.iter().for_each(|m| t += &format!("shown={m}\n"));
+        let _ = std::fs::create_dir_all(data_folder());
+        let _ = std::fs::write(data_folder().join("settings.txt"), t);
+    }
+}
+
+/// Newest last. Damaged lines are left out.
+fn history() -> Vec<Hiccup> {
+    String::from_utf8_lossy(&std::fs::read(data_folder().join("history.txt")).unwrap_or_default()).lines().filter_map(Hiccup::from_line).collect()
+}
+
+fn remember(h: &Hiccup) {
+    let file = data_folder().join("history.txt");
+    let _ = std::fs::create_dir_all(data_folder());
+    if std::fs::metadata(&file).is_ok_and(|m| m.len() > 512 * 1024) {
+        let all = history();
+        let keep: String = all[all.len() / 2..].iter().map(|h| h.to_line() + "\n").collect();
+        let _ = std::fs::write(&file, keep);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&file) {
+        let _ = f.write_all(format!("{}\n", h.to_line()).as_bytes());
+    }
+}
+
+struct App {
+    hub: Hub,
+    settings: Settings,
+    last: Option<Hiccup>,
+    show: u32,
+    taskbar: u32,
+    broken: bool,
+}
+
+thread_local!(static APP: RefCell<Option<App>> = const { RefCell::new(None) });
+
+/// Short borrows only: menus and message boxes call the window procedure again from inside.
+fn with<T>(f: impl FnOnce(&mut App) -> T) -> Option<T> {
+    APP.with(|a| a.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+fn icon(hwnd: HWND, what: NOTIFY_ICON_MESSAGE) {
+    let Some((lang, paused, broken)) = with(|a| (a.settings.lang, a.hub.paused(), a.broken)) else { return };
+    let m = words::menu(lang);
+    let tip = format!("{PRODUCT}\n{}", if broken { m.cannot_record } else if paused { m.paused } else { m.watching });
+    unsafe {
+        let mut n: NOTIFYICONDATAW = zeroed();
+        n.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+        n.hWnd = hwnd;
+        n.uID = 1;
+        n.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        n.uCallbackMessage = WM_TRAY;
+        n.hIcon = LoadImageW(GetModuleHandleW(null()), 1 as _, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED) as _;
+        for (to, c) in n.szTip[..127].iter_mut().zip(tip.encode_utf16()) {
+            *to = c;
+        }
+        Shell_NotifyIconW(what, &n);
+    }
+}
+
+fn menu(hwnd: HWND) {
+    let Some((lang, paused, last, muted, autostart)) = with(|a| (a.settings.lang, a.hub.paused(), a.last.is_some(), !a.settings.muted.is_empty(), a.settings.autostart)) else { return };
+    let w = words::menu(lang);
+    unsafe {
+        let m = CreatePopupMenu();
+        let l = CreatePopupMenu();
+        let add = |m, flags: u32, id: usize, text: &str| AppendMenuW(m, MF_STRING | flags, id, wide(text).as_ptr());
+        let tick = |on| if on { MF_CHECKED } else { 0 };
+        add(m, if last { 0 } else { MF_GRAYED }, LAST, if last { w.last_hiccup } else { w.nothing_yet });
+        add(m, 0, HISTORY, w.open_history);
+        AppendMenuW(m, MF_SEPARATOR, 0, null());
+        add(m, 0, PAUSE, if paused { w.resume } else { w.pause });
+        if muted {
+            add(m, 0, UNMUTE, w.unmute_all);
+        }
+        add(m, tick(autostart), AUTOSTART, w.start_with_windows);
+        add(l, tick(lang == Lang::Zh), ZH, "中文");
+        add(l, tick(lang == Lang::En), EN, "English");
+        add(m, MF_POPUP, l as usize, w.language);
+        AppendMenuW(m, MF_SEPARATOR, 0, null());
+        add(m, 0, QUIT, w.quit);
+        let mut p = zeroed();
+        GetCursorPos(&mut p);
+        SetForegroundWindow(hwnd); // otherwise the menu stays when the user clicks elsewhere
+        let id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, hwnd, null());
+        PostMessageW(hwnd, WM_NULL, 0, 0);
+        DestroyMenu(m); // takes the language menu with it
+        if id != 0 {
+            command(hwnd, id as usize);
+        }
+    }
+}
+
+fn command(hwnd: HWND, id: usize) {
+    match id {
+        LAST => {
+            if let Some((Some(h), lang)) = with(|a| (a.last.clone(), a.settings.lang)) {
+                show_note(hwnd, h, lang);
+            }
+        }
+        HISTORY => open_page(""),
+        PAUSE => {
+            with(|a| a.hub.pause(!a.hub.paused()));
+            icon(hwnd, NIM_MODIFY);
+        }
+        UNMUTE => change(|s| s.muted.clear()),
+        AUTOSTART => {
+            let on = with(|a| !a.settings.autostart).unwrap_or(true);
+            match setup::write_task(on) {
+                Ok(()) => change(|s| s.autostart = on),
+                Err(e) => say(&e),
+            }
+        }
+        ZH | EN => {
+            change(|s| s.lang = if id == ZH { Lang::Zh } else { Lang::En });
+            icon(hwnd, NIM_MODIFY);
+        }
+        QUIT => unsafe {
+            DestroyWindow(hwnd);
+        },
+        _ => {}
+    }
+}
+
+fn change(f: impl FnOnce(&mut Settings)) {
+    with(|a| {
+        f(&mut a.settings);
+        a.settings.save();
+    });
+}
+
+pub fn say(text: &str) {
+    unsafe { MessageBoxW(null_mut(), wide(text).as_ptr(), wide(PRODUCT).as_ptr(), MB_OK | MB_SETFOREGROUND) };
+}
+
+/// Writes the page and opens it in the user's browser. `at` = a place on the page.
+fn open_page(at: &str) {
+    let Some(lang) = with(|a| a.settings.lang) else { return };
+    let page = page::render(&Report { history: &history(), now: local_now(), lang });
+    let _ = std::fs::create_dir_all(data_folder());
+    let file = data_folder().join("lagcam.html");
+    let mut open = file.clone();
+    if let Err(e) = std::fs::write(&file, page) {
+        return say(&e.to_string());
+    }
+    if !at.is_empty() {
+        // Explorer opens files, not places inside files: a second small file jumps there.
+        open = data_folder().join("advice.html");
+        let _ = std::fs::write(&open, format!("<!doctype html><meta http-equiv=\"refresh\" content=\"0;url=lagcam.html#{at}\">"));
+    }
+    setup::open(&open.to_string_lossy());
+}
+
+fn show_note(hwnd: HWND, h: Hiccup, lang: Lang) {
+    let hwnd = hwnd as isize;
+    let _ = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
+        let c = note::show(&note_for(&h, lang, &[Act::OpenSettings("")]), lang);
+        CHOICES.lock().unwrap_or_else(|e| e.into_inner()).push((c, words::mute_key(&h)));
+        unsafe { PostMessageW(hwnd as HWND, WM_CHOICE, 0, 0) };
+    });
+}
+
+fn fresh(hwnd: HWND) {
+    let all = std::mem::take(&mut *FRESH.lock().unwrap_or_else(|e| e.into_inner()));
+    all.iter().for_each(remember);
+    // One look can explain several freezes at the same moment; the longest one is the one that was felt.
+    let Some(h) = all.into_iter().max_by_key(|h| h.verdict.took) else { return };
+    let key = words::mute_key(&h);
+    let note = with(|a| {
+        a.last = Some(h.clone());
+        let s = &mut a.settings;
+        let show = !s.muted.contains(&key) && s.notes.allow(day_of(h.at), &key, &h.verdict);
+        if show {
+            s.save();
+        }
+        show.then_some(s.lang)
+    });
+    if let Some(Some(lang)) = note {
+        show_note(hwnd, h, lang);
+    }
+}
+
+fn chosen() {
+    let all = std::mem::take(&mut *CHOICES.lock().unwrap_or_else(|e| e.into_inner()));
+    for (choice, key) in all {
+        match choice {
+            Choice::OpenPage => open_page(""),
+            Choice::OpenAdvice => open_page("advice"),
+            Choice::Act(Act::OpenSettings(address)) => setup::open(address),
+            Choice::Mute => change(|s| s.muted.push(key)),
+            _ => {}
+        }
+    }
+}
+
+unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if let Some(Some(r)) = with(|a| a.hub.message(hwnd, msg, w)) {
+        return r;
+    }
+    match msg {
+        WM_TRAY if matches!(l as u32, WM_RBUTTONUP | WM_CONTEXTMENU) => menu(hwnd),
+        WM_TRAY if l as u32 == WM_LBUTTONUP => open_page(""),
+        WM_FRESH => fresh(hwnd),
+        WM_CHOICE => chosen(),
+        // Windows does not wait for us after this message, so stop recording inside it.
+        WM_ENDSESSION if w != 0 => {
+            for n in names(true) {
+                crate::etw::stop(&n);
+            }
+            setup::clean_up();
+        }
+        WM_DESTROY => {
+            icon(hwnd, NIM_DELETE);
+            PostQuitMessage(0);
+        }
+        _ => match with(|a| (a.show, a.taskbar)) {
+            Some((s, _)) if msg == s => open_page(""),
+            Some((_, t)) if msg == t => icon(hwnd, NIM_ADD), // Explorer was restarted
+            _ => return DefWindowProcW(hwnd, msg, w, l),
+        },
+    }
+    0
+}
+
+/// The installed program. Returns when the user quits.
+pub fn run() -> Result<(), String> {
+    let _one = unsafe { Handle(CreateMutexW(null(), 1, wide(&format!("Local\\{PRODUCT}")).as_ptr())) };
+    if last_error() == ERROR_ALREADY_EXISTS {
+        poke();
+        return Ok(());
+    }
+    let cfg = Cfg { sessions: names(true), log: None, always: false, no_limit: false, win32k: true, heartbeat: true, ask: false, fake: None };
+    let hub = Hub::new(cfg);
+    let settings = Settings::load();
+    let lang = settings.lang;
+    let (show, taskbar) = unsafe { (show_message(), RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())) };
+    let last = history().pop();
+    APP.with(|a| *a.borrow_mut() = Some(App { hub: hub.clone(), settings, last, show, taskbar, broken: false }));
+    let hwnd = hub::window(Some(proc));
+    // We run with higher rights than Explorer; without this Windows drops its messages to us.
+    for m in [show, taskbar, WM_TRAY] {
+        unsafe { ChangeWindowMessageFilterEx(hwnd, m, MSGFLT_ALLOW, null_mut()) };
+    }
+    icon(hwnd, NIM_ADD);
+    let running = hub.run(hwnd);
+    if let Err(e) = &running {
+        with(|a| a.broken = true);
+        icon(hwnd, NIM_MODIFY);
+        say(&format!("{}\n\n{e}", words::menu(lang).cannot_record));
+    }
+    pump();
+    note::close();
+    drop(running);
+    setup::clean_up();
+    Ok(())
+}
+
+pub fn pump() {
+    unsafe {
+        let mut m = zeroed();
+        while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    }
+}
+
+/// True when a running LagCam was asked to show its page.
+pub fn poke() -> bool {
+    let w = setup::find_running();
+    !w.is_null() && unsafe { PostMessageW(w, show_message(), 0, 0) != 0 }
+}
+
+/// Somebody double-clicked the file.
+pub fn started_by_hand() -> Result<(), String> {
+    if poke() || (setup::installed() && setup::start_task()) {
+        return Ok(());
+    }
+    let lang = Settings::load().lang;
+    let yes = unsafe { MessageBoxW(null_mut(), wide(words::menu(lang).needs_admin).as_ptr(), wide(PRODUCT).as_ptr(), MB_OKCANCEL | MB_ICONINFORMATION | MB_SETFOREGROUND) == IDOK };
+    if yes {
+        setup::run_elevated("install");
+    }
+    Ok(())
+}
+

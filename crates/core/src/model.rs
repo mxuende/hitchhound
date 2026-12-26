@@ -1,0 +1,150 @@
+//! The one shared vocabulary. Every recorder (Windows ETL, Linux ftrace) produces a `Trace`,
+//! the engine turns a `Trace` + `Stall` into a `Verdict`, every screen only shows a `Verdict`.
+use std::collections::HashMap;
+
+/// Nanoseconds on the recording's own monotonic clock.
+pub type Ns = u64;
+pub type Tid = u32;
+pub type Pid = u32;
+/// Index into `Trace::strings`.
+pub type Str = u32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Off {
+    /// Taken off the processor while it still wanted to run.
+    Runnable,
+    Wait(Why),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Why {
+    /// Chose to sleep for a time.
+    Sleep,
+    /// Uninterruptible / disk style wait.
+    Io,
+    PageIn,
+    /// Lock, event, message, reply from another program: cannot be told apart from the event alone.
+    Object,
+    Exited,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Waker {
+    Thread(Tid),
+    /// Woken from interrupt context: timer, disk or network completion.
+    Interrupt,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Switch { cpu: u16, prev: Tid, next: Tid, off: Off, next_prio: i16 },
+    Wake { target: Tid, by: Waker },
+    IoStart { id: u64, tid: Tid, dev: u32, bytes: u32, write: bool, file: Option<Str> },
+    IoDone { id: u64, dev: u32 },
+    /// A page had to be read back from disk; the event time is the end.
+    HardFault { tid: Tid, took: Ns, file: Option<Str> },
+    /// Interrupt or deferred routine of a driver; the event time is the end.
+    Driver { cpu: u16, took: Ns, module: Str },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Event {
+    pub t: Ns,
+    pub kind: Kind,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Thread {
+    pub pid: Pid,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Process {
+    pub name: String,
+    pub path: Option<String>,
+    pub parent: Pid,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Trace {
+    /// Sorted by time.
+    pub events: Vec<Event>,
+    pub threads: HashMap<Tid, Thread>,
+    pub processes: HashMap<Pid, Process>,
+    pub strings: Vec<String>,
+    pub cpus: u16,
+    /// Events the system could not record. Above zero the engine must lower its confidence.
+    pub lost: u64,
+}
+
+/// "This thread should have answered between these two moments and did not."
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stall {
+    pub victim: Tid,
+    pub from: Ns,
+    pub to: Ns,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Culprit {
+    /// Another program, all its processes with the same executable counted together.
+    Program { name: String, pid: Pid },
+    /// The program that froze did it to itself: nobody else may be blamed.
+    Itself,
+    Driver { module: String },
+    /// The disk was slow although nobody was hammering it.
+    SlowDisk { dev: u32 },
+    /// Not enough memory: pages had to be fetched back.
+    Memory { biggest: Option<String> },
+    /// Waiting for something outside this computer.
+    Network,
+    /// The operating system itself (kernel worker with no program behind it).
+    System,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum How {
+    TookProcessor,
+    FloodedDisk,
+    HeldLock,
+    KeptHelperBusy,
+    SlowAnswer,
+    AteMemory,
+    DriverHeldCpu,
+    OwnWork,
+    OwnWait,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Sure {
+    /// Shown as "not sure"; never names a program in the headline.
+    Unsure,
+    Likely,
+    Certain,
+}
+
+/// One step of the chain: `who` waited for / was displaced by `on` for `took`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Link {
+    pub who: String,
+    pub on: String,
+    pub how: How,
+    pub took: Ns,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Verdict {
+    pub culprit: Culprit,
+    pub how: How,
+    pub sure: Sure,
+    /// From the frozen program down to the culprit.
+    pub chain: Vec<Link>,
+    /// Everybody's share of the frozen time, largest first; sums to at most the stall length.
+    pub shares: Vec<(Culprit, Ns)>,
+    pub took: Ns,
+}

@@ -1,0 +1,89 @@
+//! Reader for Windows .etl recordings (Event Tracing for Windows). See docs/ETL.md.
+//!
+//! `read` gives the `Trace` for the engine, `read_with` also takes what the caller knows
+//! about programs and drivers, `summary` counts what is in a file.
+#![forbid(unsafe_code)]
+mod file;
+mod kernel;
+mod summary;
+mod xpress;
+
+pub use kernel::{Info, DEV_UNKNOWN};
+pub use summary::{summary, Count, Summary};
+
+use lagcam_core::model::{Ns, Pid, Process, Tid, Trace};
+use std::fmt;
+
+/// Why a file could not be read at all. Damage inside an otherwise readable file is not an
+/// error: the damaged part is left out and counted in `Trace::lost`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// No readable recording buffer in it.
+    NotEtl,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::NotEtl => f.write_str("this is not a Windows .etl recording, or it is empty"),
+        }
+    }
+}
+impl std::error::Error for Error {}
+
+/// A loaded driver (kernel module), as an address range.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Driver {
+    pub base: u64,
+    /// 0 = up to the next higher base.
+    pub size: u64,
+    pub name: String,
+}
+
+/// What the caller already knows about the machine, for recordings whose start-up list of
+/// programs, threads and drivers has been overwritten. Events in the file win.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Known {
+    pub processes: Vec<(Pid, Process)>,
+    pub threads: Vec<(Tid, Pid)>,
+    pub drivers: Vec<Driver>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Recording {
+    pub trace: Trace,
+    /// Clock ticks per second.
+    pub qpc_freq: u64,
+    /// The clock value that is `Ns` 0.
+    pub qpc_zero: u64,
+    /// Bytes of the file that were damaged and left out.
+    pub skipped_bytes: u64,
+    /// What the file says about itself.
+    pub info: Info,
+}
+
+impl Recording {
+    /// Clock value (QueryPerformanceCounter) to time in the trace. Values before the start give 0.
+    pub fn ns(&self, qpc: u64) -> Ns {
+        to_ns(qpc, self.qpc_zero, self.qpc_freq)
+    }
+}
+
+fn to_ns(ticks: u64, zero: u64, freq: u64) -> Ns {
+    let d = ticks.saturating_sub(zero);
+    if freq == 10_000_000 {
+        return d.saturating_mul(100); // nearly every machine since 2019
+    }
+    let freq = freq.max(1);
+    let part = (d % freq) as u128 * 1_000_000_000 / freq as u128;
+    (d / freq).saturating_mul(1_000_000_000).saturating_add(part as u64)
+}
+
+pub fn read(bytes: &[u8]) -> Result<Trace, Error> {
+    read_with(bytes, &Known::default()).map(|r| r.trace)
+}
+
+pub fn read_with(bytes: &[u8], known: &Known) -> Result<Recording, Error> {
+    let mut file = file::File::open(bytes).ok_or(Error::NotEtl)?;
+    Ok(kernel::build(&mut file, known))
+}

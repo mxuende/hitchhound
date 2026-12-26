@@ -1,0 +1,184 @@
+//! Small wrappers around Windows calls used in several places.
+use std::ffi::c_void;
+use std::mem::{size_of, zeroed};
+use std::ptr::{null, null_mut};
+use std::sync::OnceLock;
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Security::*;
+use windows_sys::Win32::System::Console::*;
+use windows_sys::Win32::System::Diagnostics::Debug::CheckRemoteDebuggerPresent;
+use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+use windows_sys::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount};
+use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+
+/// To the error output, if there is one. (eprintln! panics when nobody listens.)
+#[macro_export]
+macro_rules! note {
+    ($($a:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($a)*);
+    }};
+}
+
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+pub fn qpc() -> u64 {
+    let mut n = 0;
+    unsafe { QueryPerformanceCounter(&mut n) };
+    n as u64
+}
+
+pub fn freq() -> u64 {
+    static F: OnceLock<u64> = OnceLock::new();
+    *F.get_or_init(|| {
+        let mut n = 0;
+        unsafe { QueryPerformanceFrequency(&mut n) };
+        n as u64
+    })
+}
+
+/// Milliseconds since boot, standing still while the computer sleeps.
+pub fn awake_clock_ms() -> u64 {
+    let mut n = 0;
+    unsafe { QueryUnbiasedInterruptTime(&mut n) };
+    n / 10_000
+}
+
+/// Milliseconds since the last mouse or keyboard input of this log-on session.
+pub fn input_ago_ms() -> u64 {
+    unsafe {
+        let mut l = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+        if GetLastInputInfo(&mut l) == 0 {
+            return u64::MAX;
+        }
+        GetTickCount().wrapping_sub(l.dwTime) as u64
+    }
+}
+
+pub fn why(code: u32) -> String {
+    format!("{} ({code})", std::io::Error::from_raw_os_error(code as i32).to_string().split(" (os error").next().unwrap_or("").trim())
+}
+
+pub fn last_error() -> u32 {
+    unsafe { GetLastError() }
+}
+
+/// A Windows handle that closes itself.
+pub struct Handle(pub HANDLE);
+unsafe impl Send for Handle {}
+unsafe impl Sync for Handle {}
+impl Drop for Handle {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+pub fn new_event() -> Handle {
+    Handle(unsafe { CreateEventW(null(), 0, 0, null()) })
+}
+
+fn token(access: u32) -> Option<Handle> {
+    unsafe {
+        let mut t = null_mut();
+        (OpenProcessToken(GetCurrentProcess(), access, &mut t) != 0).then_some(Handle(t))
+    }
+}
+
+pub fn elevated() -> bool {
+    let Some(t) = token(TOKEN_QUERY) else { return false };
+    unsafe {
+        let mut e: TOKEN_ELEVATION = zeroed();
+        let mut n = 0;
+        GetTokenInformation(t.0, TokenElevation, &mut e as *mut _ as *mut c_void, size_of::<TOKEN_ELEVATION>() as u32, &mut n) != 0 && e.TokenIsElevated != 0
+    }
+}
+
+/// Switches on a right that administrators have but that is off by default.
+pub fn privilege(name: &str) -> bool {
+    let Some(t) = token(TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY) else { return false };
+    unsafe {
+        let mut luid: LUID = zeroed();
+        if LookupPrivilegeValueW(null(), wide(name).as_ptr(), &mut luid) == 0 {
+            return false;
+        }
+        let p = TOKEN_PRIVILEGES { PrivilegeCount: 1, Privileges: [LUID_AND_ATTRIBUTES { Luid: luid, Attributes: SE_PRIVILEGE_ENABLED }] };
+        AdjustTokenPrivileges(t.0, 0, &p, 0, null_mut(), null_mut()) != 0 && GetLastError() == 0
+    }
+}
+
+pub fn open_process(pid: u32, access: u32) -> Option<Handle> {
+    let h = unsafe { OpenProcess(access, 0, pid) };
+    (!h.is_null()).then_some(Handle(h))
+}
+
+pub fn process_path(h: &Handle) -> Option<String> {
+    let mut b = [0u16; 1024];
+    let mut n = b.len() as u32;
+    (unsafe { QueryFullProcessImageNameW(h.0, 0, b.as_mut_ptr(), &mut n) } != 0).then(|| String::from_utf16_lossy(&b[..n as usize]))
+}
+
+fn file_time(f: FILETIME) -> u64 {
+    (f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64
+}
+
+pub fn process_age_ms(h: &Handle) -> Option<u64> {
+    unsafe {
+        let (mut c, mut e, mut k, mut u, mut now): (FILETIME, FILETIME, FILETIME, FILETIME, FILETIME) = zeroed();
+        if GetProcessTimes(h.0, &mut c, &mut e, &mut k, &mut u) == 0 {
+            return None;
+        }
+        GetSystemTimeAsFileTime(&mut now);
+        Some(file_time(now).saturating_sub(file_time(c)) / 10_000)
+    }
+}
+
+/// Processor time used so far, in 100 ns, as Windows books it.
+pub fn process_cpu(h: &Handle) -> u64 {
+    unsafe {
+        let (mut c, mut e, mut k, mut u): (FILETIME, FILETIME, FILETIME, FILETIME) = zeroed();
+        GetProcessTimes(h.0, &mut c, &mut e, &mut k, &mut u);
+        file_time(k) + file_time(u)
+    }
+}
+
+pub fn debugged(h: &Handle) -> bool {
+    let mut b = 0;
+    unsafe { CheckRemoteDebuggerPresent(h.0, &mut b) != 0 && b != 0 }
+}
+
+/// Seconds since 1970 on the user's wall clock.
+pub fn local_now() -> i64 {
+    use windows_sys::Win32::Storage::FileSystem::FileTimeToLocalFileTime;
+    unsafe {
+        let (mut now, mut local): (FILETIME, FILETIME) = zeroed();
+        GetSystemTimeAsFileTime(&mut now);
+        FileTimeToLocalFileTime(&now, &mut local);
+        file_time(local) as i64 / 10_000_000 - 11_644_473_600
+    }
+}
+
+/// Give back every page we do not need right now.
+pub fn trim() {
+    unsafe { K32EmptyWorkingSet(GetCurrentProcess()) };
+}
+
+/// This is a window program, so a command prompt does not connect to it by itself.
+/// Redirected output stays redirected.
+pub fn attach_console() {
+    unsafe {
+        let kinds = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE];
+        let before = kinds.map(|k| GetStdHandle(k));
+        if AttachConsole(ATTACH_PARENT_PROCESS) != 0 {
+            for (k, h) in kinds.into_iter().zip(before) {
+                if !h.is_null() && h != INVALID_HANDLE_VALUE {
+                    SetStdHandle(k, h);
+                }
+            }
+        }
+    }
+}

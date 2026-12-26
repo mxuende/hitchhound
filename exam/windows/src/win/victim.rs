@@ -1,0 +1,486 @@
+//! The program that freezes: a real window whose one thread answers messages and shows a new
+//! picture about sixty times a second. It writes down every silence of its own, to the tick.
+
+use super::cast::{make_big_file, Orders, Play, BIG_FILE};
+use super::sys::*;
+use crate::json::Json;
+use crate::plan::*;
+use crate::rng::Rng;
+use std::io::{Read, Write};
+use std::ptr::{null, null_mut};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::LibraryLoader::*;
+use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+const TITLE: &str = "arena victim";
+const FRAME_MS: f64 = 1000.0 / 60.0;
+/// The question put to the hung window.
+const ASK: u32 = WM_APP + 1;
+/// How much processor time the victim's "click" costs when nobody interferes.
+const CLICK_MS: f64 = 60.0;
+/// The victim gives up on slow reads after this long, so that no stall reaches two seconds.
+const PATIENCE_MS: f64 = 1_400.0;
+/// Memory the victim looks through in the memory round.
+const BOOK_MB: usize = 400;
+
+unsafe extern "system" fn procedure(w: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LRESULT {
+    match msg {
+        ASK => 42,
+        WM_CLOSE => 0,
+        _ => DefWindowProcW(w, msg, a, b),
+    }
+}
+
+fn window(title: &str, class: &str, visible: bool) -> Result<HWND, String> {
+    unsafe {
+        let (class, title) = (wide(class), wide(title));
+        let me = GetModuleHandleW(null());
+        let c = WNDCLASSW {
+            lpfnWndProc: Some(procedure),
+            hInstance: me,
+            lpszClassName: class.as_ptr(),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            ..std::mem::zeroed()
+        };
+        RegisterClassW(&c);
+        let style = WS_OVERLAPPEDWINDOW | if visible { WS_VISIBLE } else { 0 };
+        let w = CreateWindowExW(0, class.as_ptr(), title.as_ptr(), style, 60, 60, 520, 340, null_mut(), null_mut(), me, null());
+        if w.is_null() {
+            return Err(last_error("the window could not be made"));
+        }
+        Ok(w)
+    }
+}
+
+/// Answers everything that is waiting.
+fn pump() {
+    unsafe {
+        let mut m: MSG = std::mem::zeroed();
+        while PeekMessageW(&mut m, null_mut(), 0, 0, PM_REMOVE) != 0 {
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    }
+}
+
+/// Sleeps until a message comes or the time is up.
+fn rest(milliseconds: f64) {
+    if milliseconds > 0.0 {
+        unsafe { MsgWaitForMultipleObjectsEx(0, null(), milliseconds.ceil() as u32, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+    }
+}
+
+/// Brings the window to the front, as if somebody had just clicked on it. Windows only lets a
+/// program do that after a key press, so one is made.
+fn to_front(w: HWND) {
+    unsafe {
+        keybd_event(VK_MENU as u8, 0, 0, 0);
+        keybd_event(VK_MENU as u8, 0, KEYEVENTF_KEYUP, 0);
+        ShowWindow(w, SW_SHOW);
+        SetForegroundWindow(w);
+    }
+}
+
+pub fn prepare(o: Orders) -> Result<Play, String> {
+    let act = action(&o)?;
+    let w = window(TITLE, "ArenaVictim", true)?;
+    let mut screen = Screen::new(w);
+    to_front(w);
+    // A few pictures before "ready", so that the first one does not count as a stall.
+    for _ in 0..30 {
+        pump();
+        screen.show();
+        rest(FRAME_MS);
+    }
+    println!("{}", Json::obj([("picture", screen.kind().into()), ("tid", unsafe { GetCurrentThreadId() }.into())]));
+    Ok(Box::new(move |start| {
+        // The window stays alive while the runner starts the contestant.
+        let start = loop {
+            match start.try_recv() {
+                Ok(t) => break t,
+                Err(TryRecvError::Disconnected) => return,
+                Err(TryRecvError::Empty) => {}
+            }
+            pump();
+            screen.show();
+            rest(FRAME_MS);
+        };
+        to_front(w);
+        play(&o, start, act, w, &mut screen)
+    }))
+}
+
+fn play(o: &Orders, start: i64, mut act: Action, w: HWND, screen: &mut Screen) {
+    let moments: Vec<(i64, i64)> = o
+        .plan
+        .stalls
+        .iter()
+        .map(|s| {
+            let begin = start + ticks(f64::from(s.at_ms + 2 * LEAD_MS));
+            (begin, begin + ticks(f64::from(s.hold_ms)))
+        })
+        .collect();
+    let mut next = 0;
+    let mut acted: Option<usize> = None;
+    pump();
+    let mut alive = qpc();
+    let mut frame = alive;
+    loop {
+        pump();
+        let now = qpc();
+        if acted.is_some() || ms(now - alive) >= STALL_MS {
+            let front = unsafe { GetForegroundWindow() } == w;
+            println!(
+                "{}",
+                Json::obj([
+                    ("planned", acted.map_or(Json::Null, |i| i.into())),
+                    ("from_qpc", alive.into()),
+                    ("to_qpc", now.into()),
+                    ("ms", ms(now - alive).into()),
+                    ("in_front", front.into()),
+                ])
+            );
+            let _ = std::io::stdout().flush();
+        }
+        acted = None;
+        alive = now;
+        if let Some(&(_, end)) = moments.get(next).filter(|m| now >= m.0) {
+            act(next, end);
+            acted = Some(next);
+            next += 1;
+            continue;
+        }
+        if now >= frame {
+            screen.show();
+            frame = (frame + ticks(FRAME_MS)).max(now);
+        }
+        rest(ms(frame - qpc()));
+    }
+}
+
+/// What the victim does at a planned moment. It is told which one it is and when the culprit means
+/// to let go; only a victim that is itself at fault makes use of the second.
+type Action = Box<dyn FnMut(usize, i64)>;
+
+fn action(o: &Orders) -> Result<Action, String> {
+    let p = &o.plan;
+    Ok(match p.cause {
+        Cause::Hog | Cause::HighBurst | Cause::ChildSwarm => {
+            work(1.0); // measures how fast this processor is, before it matters
+            Box::new(|_, _| work(CLICK_MS))
+        }
+        Cause::Mutex | Cause::Chain2 | Cause::Chain3 => {
+            let m = mutex(p.object(1))?;
+            Box::new(move |_, _| {
+                lock(&m);
+                unlock(&m);
+            })
+        }
+        Cause::FileLock => {
+            let f = open(&o.file(p.object(3)), Open::Shared)?;
+            Box::new(move |_, _| {
+                if lock_file(&f) {
+                    unlock_file(&f);
+                }
+            })
+        }
+        Cause::FileOpen => {
+            let path = o.file(p.object(3));
+            Box::new(move |_, _| while open(&path, Open::Shared).is_err() { sleep_ms(15) })
+        }
+        Cause::HelperFlood => {
+            let c = Caller::connect(p.object(0))?;
+            // Flooded, the helper takes about 160 ms for an answer, otherwise 4 ms.
+            let questions: Vec<u32> = p.stalls.iter().map(|s| s.hold_ms.div_ceil(160)).collect();
+            Box::new(move |i, _| (0..questions[i]).for_each(|_| drop(c.ask(0))))
+        }
+        Cause::HungWindow => {
+            let class = wide(p.object(0));
+            let until = qpc() + ticks(10_000.0);
+            let other = loop {
+                let w = unsafe { FindWindowW(class.as_ptr(), null()) };
+                if !w.is_null() {
+                    break w as usize;
+                }
+                if qpc() > until {
+                    return Err("the other window did not appear".into());
+                }
+                sleep_ms(20);
+            };
+            Box::new(move |_, _| {
+                unsafe { SendMessageW(other as HWND, ASK, 0, 0) };
+            })
+        }
+        Cause::SlowNet => {
+            let port = std::fs::read_to_string(o.file(p.object(4))).map_err(|e| e.to_string())?;
+            let mut s = std::net::TcpStream::connect(format!("127.0.0.1:{}", port.trim())).map_err(|e| e.to_string())?;
+            let _ = s.set_nodelay(true);
+            Box::new(move |_, end| {
+                let mut b = [0u8; 8];
+                if s.write_all(&end.to_le_bytes()).is_ok() {
+                    let _ = s.read_exact(&mut b);
+                }
+            })
+        }
+        Cause::DiskFlood => {
+            let path = o.file(p.object(8));
+            make_big_file(&path)?;
+            let f = open(&path, Open::Direct)?;
+            let mut b = Block::new(64 << 10).ok_or("no memory")?;
+            let mut r = Rng::new(p.seed ^ 5);
+            let mut read = move || read_at(&f, u64::from(r.range(0, (BIG_FILE >> 16) as u32 - 1)) << 16, b.bytes());
+            // As many reads as an undisturbed disk does in about 40 ms.
+            let t = qpc();
+            (0..100).for_each(|_| drop(read()));
+            let each = (ms(qpc() - t) / 100.0).max(0.01);
+            let n = (40.0 / each).clamp(4.0, 400.0) as u32;
+            Box::new(move |_, _| {
+                let t = qpc();
+                let mut done = 0;
+                while done < n && ms(qpc() - t) < PATIENCE_MS {
+                    read();
+                    done += 1;
+                }
+            })
+        }
+        Cause::Memory => {
+            let mut b = Block::new(BOOK_MB << 20).ok_or("no memory")?;
+            let mut r = Rng::new(p.seed ^ 6);
+            b.bytes().chunks_mut(8).for_each(|c| c.copy_from_slice(&r.next().to_le_bytes()));
+            Box::new(move |_, _| {
+                let t = qpc();
+                let mut sum = 0u8;
+                for page in b.bytes().chunks(4096) {
+                    sum = sum.wrapping_add(page[0]);
+                    if ms(qpc() - t) > PATIENCE_MS {
+                        break;
+                    }
+                }
+                std::hint::black_box(sum);
+            })
+        }
+        Cause::OwnWork => {
+            let silent = o.silent;
+            Box::new(move |_, end| {
+                if !silent {
+                    spin_until(end)
+                }
+            })
+        }
+        Cause::OwnWait => {
+            let silent = o.silent;
+            let (ask, asked) = channel::<i64>();
+            let (tell, told) = channel::<()>();
+            let busy = p.busy;
+            std::thread::spawn(move || {
+                for end in asked {
+                    if !silent {
+                        if busy {
+                            spin_until(end)
+                        } else {
+                            sleep_until(end)
+                        }
+                    }
+                    let _ = tell.send(());
+                }
+            });
+            Box::new(move |_, end| {
+                if ask.send(end).is_ok() {
+                    let _ = told.recv();
+                }
+            })
+        }
+    })
+}
+
+/// The window of the hung-window round. Its thread answers, except when it does not. Returns where
+/// to send the common start.
+pub fn sluggish_window(o: Orders) -> Result<Sender<i64>, String> {
+    let (tell, told) = channel::<Result<(), String>>();
+    let (send, start) = channel::<i64>();
+    std::thread::spawn(move || {
+        let made = window("notes", o.plan.object(0), true);
+        let ok = made.is_ok();
+        let _ = tell.send(made.map(drop));
+        if ok {
+            sluggish_loop(&o, &start);
+        }
+    });
+    told.recv().map_err(|_| "the second window could not be made".to_string())??;
+    Ok(send)
+}
+
+fn sluggish_loop(o: &Orders, start: &Receiver<i64>) {
+    let mut begins: Vec<(i64, i64)> = Vec::new();
+    loop {
+        pump();
+        if let Ok(t) = start.try_recv() {
+            begins = o
+                .plan
+                .stalls
+                .iter()
+                .map(|s| (t + ticks(f64::from(s.at_ms)), t + ticks(f64::from(s.at_ms + 2 * LEAD_MS + s.hold_ms))))
+                .collect();
+            begins.reverse();
+        }
+        if let Some(&(begin, end)) = begins.last() {
+            if qpc() >= begin {
+                begins.pop();
+                if !o.silent {
+                    o.hold_until(end);
+                }
+            }
+        }
+        rest(15.0);
+    }
+}
+
+/// Shows pictures the way a game or player does (Direct3D 11, calculated by the processor, because
+/// the test machines have no graphics card). Stuttometer hears of frames only this way. Where that
+/// is not to be had, plain drawing.
+struct Screen {
+    window: HWND,
+    chain: Option<Chain>,
+    n: u32,
+}
+
+struct Chain {
+    chain: *mut *const usize,
+    context: *mut *const usize,
+    target: *mut core::ffi::c_void,
+}
+
+#[repr(C)]
+struct SwapChainDesc {
+    width: u32,
+    height: u32,
+    refresh: [u32; 2],
+    format: u32,
+    scanlines: u32,
+    scaling: u32,
+    samples: [u32; 2],
+    usage: u32,
+    buffers: u32,
+    window: HWND,
+    windowed: i32,
+    effect: u32,
+    flags: u32,
+}
+
+/// Calls method number `n` of a COM object with the given signature.
+macro_rules! com {
+    ($object:expr, $n:expr, fn($($t:ty),*) -> $r:ty, $($a:expr),*) => {{
+        let f: unsafe extern "system" fn(*mut *const usize, $($t),*) -> $r = std::mem::transmute(*(*$object).add($n));
+        f($object, $($a),*)
+    }};
+}
+
+impl Screen {
+    fn new(window: HWND) -> Screen {
+        Screen { window, chain: unsafe { direct3d(window) }, n: 0 }
+    }
+    fn kind(&self) -> &'static str {
+        if self.chain.is_some() {
+            "direct3d"
+        } else {
+            "gdi"
+        }
+    }
+    fn show(&mut self) {
+        self.n = self.n.wrapping_add(1);
+        let shade = (self.n % 200) as f32 / 200.0;
+        unsafe {
+            if let Some(c) = &self.chain {
+                let color = [shade, 0.3, 0.5, 1.0f32];
+                com!(c.context, 50, fn(*mut core::ffi::c_void, *const f32) -> (), c.target, color.as_ptr());
+                com!(c.chain, 8, fn(u32, u32) -> i32, 0, 0);
+            } else {
+                let dc = GetDC(self.window);
+                let brush = CreateSolidBrush((shade * 255.0) as u32 | 0x804000);
+                let r = RECT { left: 0, top: 0, right: 520, bottom: 340 };
+                FillRect(dc, &r, brush);
+                DeleteObject(brush);
+                ReleaseDC(self.window, dc);
+            }
+        }
+    }
+}
+
+unsafe fn direct3d(window: HWND) -> Option<Chain> {
+    type Create = unsafe extern "system" fn(
+        *const u8,
+        u32,
+        HMODULE,
+        u32,
+        *const u32,
+        u32,
+        u32,
+        *const SwapChainDesc,
+        *mut *mut *const usize,
+        *mut *mut *const usize,
+        *mut u32,
+        *mut *mut *const usize,
+    ) -> i32;
+    const SOFTWARE: u32 = 5; // D3D_DRIVER_TYPE_WARP
+    const TEXTURE_2D: windows_sys::core::GUID = windows_sys::core::GUID::from_u128(0x6f15aaf2_d208_4e89_9ab4_489535d34f9c);
+    let library = LoadLibraryW(wide("d3d11.dll").as_ptr());
+    if library.is_null() {
+        return None;
+    }
+    let create: Create = std::mem::transmute(GetProcAddress(library, c"D3D11CreateDeviceAndSwapChain".as_ptr().cast())?);
+    let desc = SwapChainDesc {
+        width: 500,
+        height: 300,
+        refresh: [60, 1],
+        format: 87, // B8G8R8A8
+        scanlines: 0,
+        scaling: 0,
+        samples: [1, 0],
+        usage: 0x20, // render target
+        buffers: 1,
+        window,
+        windowed: 1,
+        effect: 0,
+        flags: 0,
+    };
+    let (mut chain, mut device, mut context) = (null_mut(), null_mut(), null_mut());
+    let made = create(null(), SOFTWARE, null_mut(), 0, null(), 0, 7, &desc, &mut chain, &mut device, null_mut(), &mut context);
+    if made < 0 || chain.is_null() || device.is_null() || context.is_null() {
+        return None;
+    }
+    let mut picture: *mut core::ffi::c_void = null_mut();
+    let got = com!(chain, 9, fn(u32, *const windows_sys::core::GUID, *mut *mut core::ffi::c_void) -> i32, 0, &TEXTURE_2D, &mut picture);
+    if got < 0 || picture.is_null() {
+        return None;
+    }
+    let mut target = null_mut();
+    let view = com!(
+        device,
+        9,
+        fn(*mut core::ffi::c_void, *const u8, *mut *mut core::ffi::c_void) -> i32,
+        picture,
+        null(),
+        &mut target
+    );
+    (view >= 0 && !target.is_null()).then_some(Chain { chain, context, target })
+}
+
+/// Can this session show a window, bring it to the front and show pictures in it? For the check
+/// before the contest. (in front, kind of picture, input can be made)
+pub fn try_window() -> Result<(bool, &'static str), String> {
+    let w = window("arena check", "ArenaCheck", true)?;
+    let mut s = Screen::new(w);
+    to_front(w);
+    for _ in 0..30 {
+        pump();
+        s.show();
+        rest(FRAME_MS);
+    }
+    let front = unsafe { GetForegroundWindow() } == w;
+    unsafe { DestroyWindow(w) };
+    Ok((front, s.kind()))
+}

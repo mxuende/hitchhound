@@ -1,0 +1,81 @@
+# The contest: rules, written before any result
+
+Written 2026-12-26. No contestant had been run on Windows when this was written. If a rule turns out to be wrong it is changed here with date and reason, and everything is run again.
+
+## The question
+A window freezes because some program did something. Which contestant names that program, how often does it accuse an innocent one, and what does it cost while running?
+
+## The play
+`arena.exe` starts copies of itself under invented names (eight letters, new for every seed):
+* a **victim**: a real window that answers messages and shows a new picture about 60 times a second. It writes down, with the processor clock, from when to when it did not answer. This is the truth about the freeze; it does not come from any contestant.
+* a **culprit** that causes the freeze, and in the chains one or two **middlemen**.
+* three **noise programs** with ordinary small work, always.
+* in most rounds an **innocent decoy** that is conspicuous at just the wrong moment: uses the processor at low priority, writes a little to disk, or holds a lock nobody needs.
+
+All of them get their orders once at the start. Nobody is prompted during a freeze, so the runner is never part of the chain. Each round has two planted freezes, 11 to 12.5 s apart, of 0.3 to 1.2 s. In two rounds out of three the mouse is moved as if somebody were working. The culprit holds things up by calculating in half of the rounds and by sleeping in the other half.
+
+| Cause | What happens | Right answer |
+|---|---|---|
+| hog | 4 busy threads per processor | the culprit |
+| high-burst | one high-priority thread per processor | the culprit |
+| child-swarm | many short-lived child programs | the parent or the child program |
+| disk-flood | 16 threads writing 1 MB pieces past the cache; the victim reads | the culprit |
+| mutex | holds a named lock, also while asleep | the culprit |
+| file-lock | holds a lock on part of a file | the culprit |
+| file-open | has a file open for itself alone; the victim keeps trying | the culprit |
+| helper-flood | 40 callers keep a helper busy that the victim also needs | the culprit (helper = middleman) |
+| hung-window | the victim sends a message to a window that does not answer | the culprit |
+| chain-2 | lock holder waits for the culprit | the culprit (holder = middleman) |
+| chain-3 | lock holder waits for a second program, that one for the culprit | the culprit (others = middlemen) |
+| memory | takes all free memory | the culprit |
+| slow-net | a server on this computer answers late | the server's name, or "network" |
+| own-work | the victim calculates | the victim itself |
+| own-wait | the victim waits for its own second thread | the victim itself |
+
+**Proof that the culprit is the cause.** Every seed and cause is also played with a culprit that does nothing. If the victim still freezes for 100 ms or more, that round is void for everybody. A planted freeze that stays under 100 ms in some contestant's run is void for that contestant. Both numbers are printed.
+
+## The contestants
+Every contestant plays the same seeds. The order is shuffled per seed. All run as administrator.
+
+| Name in the results | Command | Why |
+|---|---|---|
+| lagcam | `lagcam.exe watch --log FILE` | default settings, nothing special for the contest |
+| wtfis-full | `wtfis-cli --no-light --no-compare --no-elevate --duration N --log FILE` | without `--no-light` it switches its wait analysis off on computers with 4 processors |
+| wtfis-deep | the same with `--deep` | its most detailed setting |
+| wtfis-wide | with `--deep --stall-ms 200 --io-warn-ms 50 --fault-warn-ms 20` | its analysis of a flagged moment stops early if it found a "full stall" of its own; the higher limit avoids that |
+| stut-full | `stuttometer.exe --tier full --window-ms 1000 --post-trigger-ms 200 --cooldown-ms 100 --target-process VICTIM --output-dir DIR` | default tier records no context switches; default window is shorter than our freezes |
+
+* WTFIsStalling is given its "I felt it" key half a second after the end of each freeze. A person would press later and not every time. LagCam gets no such help.
+* **WTFIsStalling's score is that of its best setting, chosen after the results.** This favours it.
+* Stuttometer is told the victim's name, as its manual suggests. LagCam is not.
+* The victim shows its pictures through Direct3D because Stuttometer notices nothing else.
+* Rivals are built unchanged from a fixed commit: WTFIsStalling `8deca8d`, Stuttometer `54389b2`.
+* If a contestant does not start or crashes, the round counts as "nothing" for it, and is listed. If it fails in more than 5% of the rounds, the contest is broken and no comparison is published until the reason is known.
+
+## Scoring
+One planted freeze is one point to win. The answer is sorted into exactly one box, for the **top finding**:
+1. **right**: names the right program as cause (table above)
+2. **middleman**: names a program that only passed the delay on
+3. **kind only**: describes the right mechanism without naming anybody
+4. **innocent**: names a program that had nothing to do with it (the victim wrongly blamed is shown separately)
+5. **other cause**: blames a driver, firmware or a disk
+6. **nothing**: silence, or "not sure"
+
+A second score counts **right anywhere**: the right program is named as a suspect anywhere in what the contestant wrote about this freeze.
+
+How each program's answer is read, always in the rival's favour where there is doubt:
+* **LagCam**: the first line in the log that overlaps the freeze and has the victim's process number. `Unsure` counts as nothing, even if a name is given.
+* **WTFIsStalling**: right if the first finding of the RESULT names the culprit, in title *or* evidence, *or* if the paragraph in its event log for this moment names it in the verdict or in "woken by"/"while ... held that processor". Innocent only if the *title* of a first finding rated medium or high names another program as cause; naming the victim as having been held up is not an accusation. For own fault, "look inside the app" counts as right.
+* **Stuttometer**: reports whose trigger lies between 50 ms before the freeze and 500 ms after it. Right if the attributed process or the first explanation's evidence is the culprit. For own fault, blaming the target program counts as right.
+
+**The number that decides**: share of "right" in the top finding over all valid freezes, every cause with equal weight.
+* R1 passes if LagCam is at least 20 points above WTFIsStalling's best setting. The 95% interval is printed next to it (rounds drawn at random with replacement, whole rounds together). If its lower end is under 20, the text must say that the lead is not certain.
+* Also printed, never hidden: the table per cause, all six boxes, false alarms (accusations outside any freeze), and the same comparison **only for the causes WTFIsStalling is built for** (hog, high-burst, child-swarm, disk-flood, memory).
+
+## Cost
+Same noise, no planted freeze. A fixed job runs (calculation, two threads handing over to each other, small direct reads), blocks of about 10 s in shuffled order, among them blocks with no contestant at all. For each contestant: processor time of all its processes, highest memory, bytes written, kernel buffers held, and how much longer the fixed job took than in the neighbouring blocks without contestant. Rivals are measured in their **default** settings and in the contest settings; R2 is judged against their defaults, because that is what people run.
+
+## What this contest does not show
+* Drivers, firmware, graphics, sound and whole-computer freezes. The rivals are strong there and we cannot plant such faults without a driver. docs/RIVALS.md says so.
+* GitHub's machines are virtual, with 4 processors, no graphics card and nobody sitting there. Real computers differ.
+* We wrote both the test and one contestant. Therefore rules first, seeds and raw answers published, and everybody can run `contest.yml` themselves.

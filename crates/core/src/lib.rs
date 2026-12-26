@@ -1,0 +1,126 @@
+//! Who froze this program? A recording of kernel events goes in, a name with a chain of reasons comes out.
+//! The rules are written down in docs/ENGINE.md.
+mod blame;
+mod index;
+pub mod model;
+
+use blame::{Actor, Blame};
+use index::*;
+use model::*;
+use std::collections::HashMap;
+
+/// A wait that began in the stall may be ended a little after it.
+const AFTERMATH: Ns = 2_000_000_000;
+
+/// Who froze `stall.victim`?
+pub fn explain(trace: &Trace, stall: &Stall) -> Verdict {
+    let took = stall.to.saturating_sub(stall.from);
+    let nobody = Verdict { culprit: Culprit::Unknown, how: How::Unknown, sure: Sure::Unsure, chain: vec![], shares: vec![], took };
+    if took == 0 || trace.events.is_empty() {
+        return nobody;
+    }
+    let sorted;
+    let trace = if trace.events.windows(2).all(|w| w[0].t <= w[1].t) {
+        trace
+    } else {
+        let mut t = trace.clone();
+        t.events.sort_by_key(|e| e.t);
+        sorted = t;
+        &sorted
+    };
+    let ix = Index::new(trace, stall.to.saturating_add(AFTERMATH));
+    let Some(victim) = ix.by_tid.get(&stall.victim).copied().filter(|_| stall.victim != 0) else { return nobody };
+    let b = Blame::new(&ix, victim, stall.from, stall.to);
+    judge(&ix, &b, stall, victim, nobody)
+}
+
+fn culprit(ix: &Index, b: &Blame, who: Actor, me: Prog) -> Culprit {
+    match who {
+        Actor::Prog(p) if p == me => Culprit::Itself,
+        Actor::Prog(p) => {
+            // the process that did most of it stands for the program
+            let mut by: HashMap<Pid, f64> = HashMap::new();
+            for (th, ns) in b.hands.get(&who).into_iter().flatten() {
+                *by.entry(ix.threads[*th as usize].pid).or_default() += ns;
+            }
+            let pid = by.into_iter().max_by(|x, y| x.1.total_cmp(&y.1).then(y.0.cmp(&x.0))).map_or(0, |x| x.0);
+            Culprit::Program { name: ix.programs[p as usize].name.clone(), pid }
+        }
+        Actor::Driver(m) => Culprit::Driver { module: ix.text(m).into() },
+        Actor::Disk(dev) => Culprit::SlowDisk { dev },
+        Actor::Memory => Culprit::Memory { biggest: None },
+        Actor::Network => Culprit::Network,
+        Actor::System => Culprit::System,
+        Actor::Nobody => Culprit::Unknown,
+    }
+}
+
+fn label(ix: &Index, who: Actor) -> String {
+    match who {
+        Actor::Prog(p) if !ix.programs[p as usize].name.is_empty() => ix.programs[p as usize].name.clone(),
+        Actor::Driver(m) => ix.text(m).into(),
+        Actor::Disk(_) => "disk".into(),
+        Actor::Memory => "memory".into(),
+        Actor::Network => "network".into(),
+        Actor::System => "system".into(),
+        Actor::Prog(_) | Actor::Nobody => "unknown".into(),
+    }
+}
+
+fn judge(ix: &Index, b: &Blame, stall: &Stall, victim: Th, nobody: Verdict) -> Verdict {
+    let took = nobody.took as f64;
+    let me = ix.prog(victim);
+    let mut shares: Vec<(Actor, f64)> = vec![];
+    for s in b.steps.iter().filter(|s| s.own > 0.0) {
+        match shares.iter_mut().find(|x| x.0 == s.who) {
+            Some(x) => x.1 += s.own,
+            None => shares.push((s.who, s.own)),
+        }
+    }
+    shares.sort_by(|x, y| y.1.total_cmp(&x.1));
+    let listed = shares.iter().map(|s| (culprit(ix, b, s.0, me), s.1.min(took) as Ns)).filter(|s| s.1 > 0).collect();
+    let known: Vec<_> = shares.iter().filter(|s| s.0 != Actor::Nobody).collect();
+    let Some(&&(who, first)) = known.first() else { return Verdict { shares: listed, ..nobody } };
+    let second = known.get(1).map_or(0.0, |s| s.1);
+    let unknown = took - known.iter().map(|s| s.1).sum::<f64>();
+
+    // the heaviest path to the culprit is the story we tell
+    let mut through: Vec<f64> = b.steps.iter().map(|s| s.own).collect();
+    for i in (1..b.steps.len()).rev() {
+        through[b.steps[i].up] += through[i];
+    }
+    let best = (0..b.steps.len()).filter(|i| b.steps[*i].who == who).max_by(|x, y| b.steps[*x].own.total_cmp(&b.steps[*y].own)).unwrap_or(0);
+    let mut chain = vec![];
+    let mut i = best;
+    while i != 0 {
+        let s = &b.steps[i];
+        chain.push(Link { who: label(ix, b.steps[s.up].who), on: label(ix, s.who), how: s.how, took: through[i].min(took) as Ns });
+        i = s.up;
+    }
+    chain.reverse();
+    // "waited for its own thread" and "that thread was its own" is one step
+    if chain.len() > 1 && chain.last().is_some_and(|l| l.who == l.on) {
+        let how = chain.pop().map_or(How::Unknown, |l| l.how);
+        if let Some(l) = chain.last_mut() {
+            l.how = how;
+        }
+    }
+
+    let mut sure = if first >= 0.62 * took && second <= 0.4 * first && unknown <= 0.15 * took && b.weak <= 0.1 * took {
+        Sure::Certain
+    } else if first >= 0.45 * took && second <= 0.62 * first && unknown < first * 0.7 {
+        Sure::Likely
+    } else {
+        Sure::Unsure
+    };
+    if ix.trace.lost > 0 {
+        sure = sure.min(Sure::Likely);
+    }
+    // many events lost and no clear lead, or a program accused on a guess
+    let much_lost = ix.trace.lost as f64 > 0.02 * ix.trace.events.len() as f64;
+    let guessed = b.weak > 0.4 * first && matches!(who, Actor::Prog(p) if p != me);
+    if ix.sort(victim) != Sort::User || chain.is_empty() || guessed || much_lost && first < 0.62 * took {
+        sure = Sure::Unsure;
+    }
+    Verdict { culprit: culprit(ix, b, who, me), how: b.steps[best].how, sure, chain, shares: listed, took: nobody.took }
+}

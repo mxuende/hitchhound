@@ -1,0 +1,537 @@
+//! The running program: recorder, detector and what happens after a hiccup.
+//!
+//! Threads: the window thread (tray, one-shot input alarm), the watch thread (heartbeat while somebody is there,
+//! decisions), and Windows' delay-report reader. All three sleep without a timer when nobody uses the computer.
+use crate::etw::{self, Session, Stats, BELL, QUEUE};
+use crate::logic::*;
+use crate::sys::*;
+use lagcam_face::{Hiccup, PRODUCT};
+use std::fs::File;
+use std::io::Write;
+use std::os::windows::process::CommandExt;
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::UI::Input::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+/// Window class of the hidden window; a second start finds the first one by it.
+pub fn class() -> String {
+    format!("{PRODUCT}Hub")
+}
+/// Wait for the next input again (sent by the watch thread when the computer falls quiet).
+const WM_ARM: u32 = WM_APP + 1;
+/// A verdict is ready (tray only); the hiccups are in `FRESH`.
+pub const WM_FRESH: u32 = WM_APP + 2;
+pub const WM_TRAY: u32 = WM_APP + 3;
+pub static FRESH: Mutex<Vec<Hiccup>> = Mutex::new(Vec::new());
+
+const BEAT_MS: u64 = 100;
+/// No input for this long: stop the heartbeat. Longer than the 5 s after which Windows calls a window hung.
+const QUIET_MS: u64 = 6_000;
+
+pub struct Cfg {
+    pub sessions: [String; 2],
+    pub log: Option<Mutex<File>>,
+    /// Behave as if somebody used the computer all the time (tests without a screen).
+    pub always: bool,
+    pub no_limit: bool,
+    pub win32k: bool,
+    pub heartbeat: bool,
+    pub ask: bool,
+    /// Test only: use this recording instead of the ring.
+    pub fake: Option<String>,
+}
+
+impl Cfg {
+    pub fn log(&self, line: &str) {
+        if let Some(l) = &self.log {
+            let mut l = l.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = l.write_all(format!("{line}\n").as_bytes()).and_then(|_| l.flush());
+        }
+    }
+}
+
+struct Shared {
+    quit: Handle,
+    wake: Handle,
+    bell: Handle,
+    paused: AtomicBool,
+    busy: AtomicBool,
+    /// awake_clock_ms at the last resume from sleep, 0 = never.
+    resumed: AtomicU64,
+    active: AtomicBool,
+}
+
+#[derive(Clone)]
+pub struct Hub {
+    s: Arc<Shared>,
+    pub cfg: Arc<Cfg>,
+}
+
+/// Stopped by whoever drops it: sessions first, then the thread.
+pub struct Running {
+    hub: Hub,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        unsafe { SetEvent(self.hub.s.quit.0) };
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+struct Sessions {
+    rec: Session,
+    delays: Option<Session>,
+    reader: Option<JoinHandle<()>>,
+}
+
+impl Sessions {
+    fn start(cfg: &Cfg) -> Result<Sessions, String> {
+        let rec = Session::recorder(&cfg.sessions[0])?;
+        let (mut delays, mut reader) = (None, None);
+        if cfg.win32k {
+            let d = Session::delays(&cfg.sessions[1])?;
+            reader = Some(etw::listen(&cfg.sessions[1])?);
+            delays = Some(d);
+        }
+        Ok(Sessions { rec, delays, reader })
+    }
+}
+
+impl Drop for Sessions {
+    fn drop(&mut self) {
+        self.delays = None; // ends the reader
+        if let Some(r) = self.reader.take() {
+            let _ = r.join();
+        }
+    }
+}
+
+impl Hub {
+    pub fn new(cfg: Cfg) -> Hub {
+        let s = Shared {
+            quit: new_event(),
+            wake: new_event(),
+            bell: new_event(),
+            paused: AtomicBool::new(false),
+            busy: AtomicBool::new(false),
+            resumed: AtomicU64::new(0),
+            active: AtomicBool::new(false),
+        };
+        BELL.store(s.bell.0, Relaxed);
+        Hub { s: Arc::new(s), cfg: Arc::new(cfg) }
+    }
+
+    /// Starts recording and watching. `hwnd` is the hidden window that catches the input alarm.
+    pub fn run(&self, hwnd: HWND) -> Result<Running, String> {
+        let sessions = if self.s.paused.load(Relaxed) { None } else { Some(Sessions::start(&self.cfg)?) };
+        let hub = self.clone();
+        let hwnd = hwnd as isize;
+        let thread = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || Watch::new(hub, hwnd, sessions).run())
+            .map_err(|e| e.to_string())?;
+        if self.cfg.ask {
+            let hub = self.clone();
+            std::thread::Builder::new().stack_size(128 * 1024).spawn(move || ask(hub)).map_err(|e| e.to_string())?;
+        }
+        unsafe { SetEvent(self.s.wake.0) };
+        Ok(Running { hub: self.clone(), thread: Some(thread) })
+    }
+
+    pub fn pause(&self, on: bool) {
+        self.s.paused.store(on, Relaxed);
+        unsafe { SetEvent(self.s.wake.0) };
+    }
+    pub fn paused(&self) -> bool {
+        self.s.paused.load(Relaxed)
+    }
+
+    /// Messages of the hidden window that belong to us. Some(result) = handled.
+    pub fn message(&self, hwnd: HWND, msg: u32, w: WPARAM) -> Option<LRESULT> {
+        match msg {
+            // We never look at what was typed or moved: the message itself is the news. One is enough.
+            WM_INPUT => {
+                arm(hwnd, false);
+                unsafe { SetEvent(self.s.wake.0) };
+                None // DefWindowProc must clean up
+            }
+            WM_ARM => {
+                arm(hwnd, true);
+                if input_ago_ms() < 500 {
+                    unsafe { SetEvent(self.s.wake.0) }; // somebody came back while we were arming
+                }
+                Some(0)
+            }
+            WM_POWERBROADCAST if w as u32 == PBT_APMRESUMEAUTOMATIC => {
+                self.s.resumed.store(awake_clock_ms().max(1), Relaxed);
+                Some(1)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Asks Windows for one message when the mouse, keyboard, touch screen or pen is used, whoever is in front.
+fn arm(hwnd: HWND, on: bool) {
+    let device = |page, usage| RAWINPUTDEVICE {
+        usUsagePage: page,
+        usUsage: usage,
+        dwFlags: if on { RIDEV_INPUTSINK } else { RIDEV_REMOVE },
+        hwndTarget: if on { hwnd } else { null_mut() },
+    };
+    let all = [device(1, 2), device(1, 6), device(13, 4), device(13, 2)];
+    unsafe { RegisterRawInputDevices(all.as_ptr(), all.len() as u32, size_of::<RAWINPUTDEVICE>() as u32) };
+}
+
+/// The hidden window every mode needs. `on_message` gets what the hub does not handle.
+pub fn window(proc: WNDPROC) -> HWND {
+    unsafe {
+        let class = wide(&class());
+        let me = GetModuleHandleW(null());
+        let c = WNDCLASSW { lpfnWndProc: proc, hInstance: me, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
+        RegisterClassW(&c);
+        // A real (never shown) top-level window: message-only windows do not hear about sleep and log-off.
+        CreateWindowExW(0, class.as_ptr(), class.as_ptr(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), me, null())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Front {
+    since: u64,
+    tid: u32,
+    pid: u32,
+}
+
+struct Watch {
+    hub: Hub,
+    hwnd: isize,
+    sessions: Option<Sessions>,
+    active: bool,
+    last: u64,
+    beats: u64,
+    /// The last few owners of the front window, newest at the end.
+    fronts: Vec<Front>,
+    /// Freezes already dealt with: thread and end.
+    done: Vec<(u32, u64)>,
+    limits: Limits,
+    leftovers: Vec<String>,
+}
+
+impl Watch {
+    fn new(hub: Hub, hwnd: isize, sessions: Option<Sessions>) -> Watch {
+        let mut limits = Limits::default();
+        limits.off = hub.cfg.no_limit;
+        Watch { hub, hwnd, sessions, active: false, last: 0, beats: 0, fronts: vec![], done: vec![], limits, leftovers: vec![] }
+    }
+
+    fn run(mut self) {
+        let s = self.hub.s.clone();
+        let timer = Handle(unsafe { CreateWaitableTimerExW(null(), null(), 0, TIMER_ALL_ACCESS) });
+        // As urgent as the thread of the window in front: if we wait, the user waits.
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+        let handles = [s.quit.0, s.wake.0, s.bell.0, timer.0];
+        trim();
+        loop {
+            let n = if self.active { 4 } else { 3 };
+            match unsafe { WaitForMultipleObjects(n, handles.as_ptr(), 0, INFINITE) } {
+                1 => {
+                    self.follow_pause();
+                    if self.sessions.is_some() && !self.active {
+                        self.active = true;
+                        self.last = awake_clock_ms();
+                        let due = -(BEAT_MS as i64) * 10_000;
+                        unsafe { SetWaitableTimer(timer.0, &due, BEAT_MS as i32, None, null(), 0) };
+                    } else if self.sessions.is_none() {
+                        self.active = false;
+                    }
+                }
+                2 => self.consider(),
+                3 => self.beat(),
+                _ => break,
+            }
+            if !self.active {
+                unsafe { CancelWaitableTimer(timer.0) };
+            }
+            s.active.store(self.active, Relaxed);
+        }
+    }
+
+    fn follow_pause(&mut self) {
+        match (self.hub.paused(), self.sessions.is_some()) {
+            (true, true) => self.sessions = None,
+            (false, false) => match Sessions::start(&self.hub.cfg) {
+                Ok(s) => self.sessions = Some(s),
+                Err(e) => self.hub.cfg.log(&format!("{{\"t\":\"error\",\"text\":{}}}", quote(&e))),
+            },
+            _ => {}
+        }
+    }
+
+    fn beat(&mut self) {
+        let now = awake_clock_ms();
+        let late = now.saturating_sub(self.last + BEAT_MS);
+        self.last = now;
+        self.look_at_front();
+        let waiting = !QUEUE.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+        if waiting {
+            self.consider();
+        }
+        if late >= MIN_MS && self.hub.cfg.heartbeat {
+            let to = qpc();
+            self.push(Found {
+                pid: unsafe { GetCurrentProcessId() },
+                tid: unsafe { GetCurrentThreadId() },
+                from: to - ms_qpc(late, freq()),
+                to,
+                by: By::Heartbeat,
+                front: true,
+                name: String::new(),
+                raw: String::new(),
+            });
+            self.flush(); // the front window has probably been held up as well: hear its side first
+        }
+        self.beats += 1;
+        if self.beats % 10 != 0 {
+            return;
+        }
+        self.flush();
+        let hung = self.look_for_hung();
+        if !hung && !self.hub.cfg.always && input_ago_ms() > QUIET_MS {
+            self.active = false;
+            unsafe { PostMessageW(self.hwnd as HWND, WM_ARM, 0, 0) };
+        }
+    }
+
+    /// Queued without ringing: looked at on the next beat, together with what Windows reports until then.
+    fn push(&self, f: Found) {
+        QUEUE.lock().unwrap_or_else(|e| e.into_inner()).push(f);
+    }
+
+    fn flush(&self) {
+        if let Some(d) = self.sessions.as_ref().and_then(|s| s.delays.as_ref()) {
+            d.flush();
+        }
+    }
+
+    fn look_at_front(&mut self) {
+        let mut pid = 0;
+        let tid = unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
+        if tid != 0 && self.fronts.last().is_none_or(|f| f.tid != tid) {
+            self.fronts.push(Front { since: qpc(), tid, pid });
+            if self.fronts.len() > 8 {
+                self.fronts.remove(0);
+            }
+        }
+    }
+
+    fn was_front(&self, f: &Found) -> bool {
+        self.fronts.iter().enumerate().any(|(i, x)| x.tid == f.tid && x.since <= f.to && self.fronts.get(i + 1).is_none_or(|n| n.since >= f.from))
+    }
+
+    /// A window that is still frozen has not told Windows anything yet. This asks Windows, not the window.
+    fn look_for_hung(&mut self) -> bool {
+        unsafe {
+            let w = GetForegroundWindow();
+            if w.is_null() || IsHungAppWindow(w) == 0 {
+                return false;
+            }
+            // Windows puts a "Ghost" window of its own in front of a hung one; then the previous owner is the one.
+            let mut class = [0u16; 8];
+            let n = GetClassNameW(w, class.as_mut_ptr(), 8).max(0) as usize;
+            let ghost = String::from_utf16_lossy(&class[..n]) == "Ghost";
+            let owner = if ghost { self.fronts.iter().rev().nth(1) } else { self.fronts.last() };
+            let Some(Front { tid, pid, .. }) = owner.copied() else { return false };
+            let to = qpc();
+            if !self.done.iter().any(|(t, end)| *t == tid && ms_qpc(8_000, freq()) + end > to) {
+                self.push(Found { pid, tid, from: to.saturating_sub(ms_qpc(5_000, freq())), to, by: By::Hung, front: true, name: String::new(), raw: String::new() });
+            } else if let Some(d) = self.done.iter_mut().find(|d| d.0 == tid) {
+                d.1 = to; // still the same one
+            }
+            true
+        }
+    }
+
+    fn facts(&self, f: &Found) -> Facts {
+        let since = qpc_ms(qpc().saturating_sub(f.to), freq());
+        let process = open_process(f.pid, PROCESS_QUERY_INFORMATION).or_else(|| open_process(f.pid, PROCESS_QUERY_LIMITED_INFORMATION));
+        let resumed = self.hub.s.resumed.load(Relaxed);
+        Facts {
+            was_front: self.was_front(f),
+            age_ms: process.as_ref().and_then(process_age_ms).map(|a| a.saturating_sub(since + f.ms(freq()))),
+            debugged: process.as_ref().is_some_and(debugged),
+            input_ago_ms: if self.hub.cfg.always { 0 } else { input_ago_ms().saturating_sub(since) },
+            awake_ms: (resumed != 0).then(|| awake_clock_ms().saturating_sub(resumed)),
+        }
+    }
+
+    fn consider(&mut self) {
+        let all = std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut keep = Vec::new();
+        for mut f in merge(all) {
+            let known = self.done.iter().any(|(t, end)| *t == f.tid && f.from <= *end);
+            let verdict = if known { Err("already reported") } else { felt(&f, &self.facts(&f), freq()) };
+            if f.name.is_empty() && !f.desktop() {
+                f.name = open_process(f.pid, PROCESS_QUERY_LIMITED_INFORMATION).and_then(|h| process_path(&h)).map(|p| file_name(&p).to_string()).unwrap_or_default();
+            }
+            match verdict {
+                Ok(()) => keep.push(f),
+                Err(why) => self.skip(&f, why),
+            }
+        }
+        let Some(longest) = keep.iter().map(|f| f.ms(freq())).max() else { return };
+        let refused = if self.hub.s.busy.load(Relaxed) { Err("still working on the one before") } else { self.limits.allow(awake_clock_ms(), longest) };
+        for f in &keep {
+            self.done.push((f.tid, f.to));
+        }
+        let n = self.done.len();
+        self.done.drain(..n.saturating_sub(16));
+        if let Err(why) = refused {
+            keep.iter().for_each(|f| self.skip(f, why));
+            return;
+        }
+        self.look(keep);
+        self.last = awake_clock_ms(); // saving took time; that was us, not a hiccup
+    }
+
+    fn skip(&self, f: &Found, why: &str) {
+        self.hub.cfg.log(&format!("{{\"t\":\"skip\",\"why\":{},{}}}", quote(why), found_json(f)));
+    }
+
+    /// Saves the ring and hands it to a helper.
+    fn look(&mut self, found: Vec<Found>) {
+        self.leftovers.retain(|p| std::fs::remove_file(p).is_err());
+        let started = qpc();
+        let saved = match &self.hub.cfg.fake {
+            Some(f) => Ok((f.clone(), Stats::default())),
+            None => self.save(),
+        };
+        let (file, stats) = match saved {
+            Ok(x) => x,
+            Err(e) => {
+                self.hub.cfg.log(&format!("{{\"t\":\"error\",\"text\":{}}}", quote(&e)));
+                return;
+            }
+        };
+        let saved_ms = qpc_ms(qpc() - started, freq());
+        if self.hub.cfg.fake.is_none() {
+            self.leftovers.push(file.clone()); // tried again before the next look if the helper could not delete it
+        }
+        let (hub, hwnd) = (self.hub.clone(), self.hwnd);
+        self.hub.s.busy.store(true, Relaxed);
+        let spawned = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
+            unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+            helper(&hub, hwnd, &file, &stats, saved_ms, &found);
+            if hub.cfg.fake.is_none() {
+                let _ = std::fs::remove_file(&file);
+            }
+            hub.s.busy.store(false, Relaxed);
+            trim();
+        });
+        if spawned.is_err() {
+            self.hub.s.busy.store(false, Relaxed);
+        }
+    }
+
+    fn save(&mut self) -> Result<(String, Stats), String> {
+        let Some(s) = &self.sessions else { return Err("paused".into()) };
+        let file = format!("{}\\{}.etl", crate::setup::private_folder()?, qpc());
+        match s.rec.save(&file) {
+            Ok(saved) => Ok((file, saved.stats)),
+            Err(e) => {
+                if e.rc == ERROR_WMI_INSTANCE_NOT_FOUND {
+                    self.sessions = None; // another tool stopped our session: begin again
+                    self.follow_pause();
+                }
+                Err(e.text)
+            }
+        }
+    }
+}
+
+fn found_json(f: &Found) -> String {
+    let raw = if f.raw.is_empty() { String::new() } else { format!(",\"event\":{{{}}}", f.raw) };
+    format!(
+        "\"victim\":{{\"name\":{},\"pid\":{},\"tid\":{}}},\"desktop\":{},\"from_qpc\":{},\"to_qpc\":{},\"by\":\"{}\"{raw}",
+        quote(&f.name),
+        f.pid,
+        f.tid,
+        f.desktop(),
+        f.from,
+        f.to,
+        f.by.text()
+    )
+}
+
+/// The heavy part runs in a second process of our own at low priority: it uses a few hundred MB for a second,
+/// and when it ends Windows has every byte back. A damaged recording cannot take the main program down either.
+fn helper(hub: &Hub, hwnd: isize, file: &str, stats: &Stats, saved_ms: u64, found: &[Found]) {
+    let run = || -> Result<String, String> {
+        let mut c = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+        c.arg("analyze").arg(file).arg(stats.lost.to_string());
+        c.args(found.iter().map(|f| format!("{}:{}:{}:{}:{}", f.pid, f.tid, f.from, f.to, f.name)));
+        c.stdin(std::process::Stdio::null()).creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+        let out = c.output().map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        if out.status.success() {
+            Ok(text)
+        } else {
+            Err(format!("the helper failed: {} {}", out.status, String::from_utf8_lossy(&out.stderr).trim()))
+        }
+    };
+    let text = match run() {
+        Ok(t) => t,
+        Err(e) => return hub.cfg.log(&format!("{{\"t\":\"error\",\"text\":{}}}", quote(&e))),
+    };
+    let mut fresh = Vec::new();
+    for line in text.lines() {
+        match line.split_once('\t') {
+            Some(("J", rest)) => {
+                let Some((n, json)) = rest.split_once('\t') else { continue };
+                let Some(f) = n.parse::<usize>().ok().and_then(|n| found.get(n)) else { continue };
+                let after = qpc_ms(qpc().saturating_sub(f.to), freq());
+                hub.cfg.log(&format!("{{\"t\":\"stall\",\"stall\":{n},{},{json},\"saved_ms\":{saved_ms},\"verdict_after_ms\":{after}}}", found_json(f)));
+            }
+            Some(("H", rest)) => fresh.extend(Hiccup::from_line(rest)),
+            _ => {}
+        }
+    }
+    if !fresh.is_empty() {
+        FRESH.lock().unwrap_or_else(|e| e.into_inner()).extend(fresh);
+        unsafe { PostMessageW(hwnd as HWND, WM_FRESH, 0, 0) };
+    }
+}
+
+/// The other way to notice a frozen window, for comparison only: send it an empty question four times a second.
+fn ask(hub: Hub) {
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        if !hub.s.active.load(Relaxed) {
+            continue;
+        }
+        unsafe {
+            let w = GetForegroundWindow();
+            let mut pid = 0;
+            let tid = GetWindowThreadProcessId(w, &mut pid);
+            if tid == 0 {
+                continue;
+            }
+            let from = qpc();
+            let mut answer = 0;
+            SendMessageTimeoutW(w, WM_NULL, 0, 0, SMTO_NORMAL, 10_000, &mut answer);
+            let to = qpc();
+            if qpc_ms(to - from, freq()) >= MIN_MS {
+                etw::report(Found { pid, tid, from, to, by: By::Ask, front: true, name: String::new(), raw: String::new() });
+            }
+        }
+    }
+}

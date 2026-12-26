@@ -1,0 +1,245 @@
+//! What each command does.
+use crate::etw::{self, names, Session};
+use crate::explain;
+use crate::hub::{self, Cfg, Hub};
+use crate::logic::{file_name, known_text, option, quote, verdict_json, Asked};
+use crate::sys::*;
+use crate::{cost, setup, tables, tray};
+use lagcam_core::model::Kind;
+use lagcam_face::{Hiccup, PRODUCT};
+use std::io::Write;
+use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
+use std::sync::Mutex;
+use std::time::Duration;
+use windows_sys::core::BOOL;
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::System::Console::*;
+use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+const HELP: &str = "\
+(no arguments)                        start the program; asks for administrator rights the first time
+uninstall                             remove it together with its history
+For tests, from an administrator prompt:
+check                                 can this computer record? exit code 0 = yes
+watch [--log f.jsonl] [--seconds N]   the whole program without windows; prints \"ready\"
+      [--always] [--no-limit] [--detector win32k|heartbeat|ask|both|all]
+record --seconds N --out x.etl        save what the memory ring holds after N seconds; names go to x.etl.names
+explain x.etl [--stalls s.json]       one JSON line per stall; without stalls: what the recording holds
+cost --seconds N [--always]           what the program itself uses
+slowdown --pairs N                    how much the recording slows other work down";
+
+pub fn run(args: &[String]) -> Result<Vec<String>, String> {
+    // Never leave a recording behind, whatever goes wrong here. (After a kill, the next start cleans up.)
+    let real = args.first().is_none_or(|a| a == "tray");
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |i| {
+        before(i);
+        for n in names(real) {
+            etw::stop(&n);
+        }
+    }));
+    let Some((command, rest)) = args.split_first() else { return shown(tray::started_by_hand()) };
+    if !matches!(command.as_str(), "tray" | "install" | "uninstall" | "analyze") {
+        attach_console();
+    }
+    match command.as_str() {
+        "tray" => shown(tray::run()),
+        "install" => shown(setup::install()),
+        "uninstall" if !elevated() => {
+            setup::run_elevated("uninstall");
+            Ok(vec![])
+        }
+        "uninstall" => shown(setup::uninstall()),
+        "analyze" => analyze(rest),
+        "explain" => explain::command(rest),
+        "record" => alone().and_then(|_m| record(rest)),
+        "watch" => alone().and_then(|_m| watch(rest)),
+        "check" => alone().and_then(|_m| check()),
+        "slowdown" => alone().and_then(|_m| cost::slow(rest)),
+        "cost" => cost::cost(rest),
+        _ => Ok(vec![format!("{PRODUCT}\n{HELP}")]),
+    }
+}
+
+/// Commands without a console tell their trouble in a window.
+fn shown(r: Result<(), String>) -> Result<Vec<String>, String> {
+    if let Err(e) = r {
+        tray::say(&e);
+    }
+    Ok(vec![])
+}
+
+/// Test commands share one pair of session names, so only one of them may run.
+fn alone() -> Result<Handle, String> {
+    let m = Handle(unsafe { CreateMutexW(std::ptr::null(), 1, wide(&format!("Local\\{PRODUCT}.Test")).as_ptr()) });
+    if last_error() == ERROR_ALREADY_EXISTS {
+        return Err("another test command is still running".into());
+    }
+    Ok(m)
+}
+
+/// Runs in the helper process started by `hub`: file, lost events, then `pid:tid:from:to:name` per freeze.
+/// J lines go to the log, H lines to the history.
+fn analyze(args: &[String]) -> Result<Vec<String>, String> {
+    let known = tables::known(); // first, before more programs end
+    let (file, lost) = (args.first().ok_or("no file")?, args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0));
+    let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+    let size = bytes.len();
+    let r = explain::open(&bytes, &known, lost)?;
+    drop(bytes);
+    let mut out = Vec::new();
+    for (n, spec) in args.iter().skip(2).enumerate() {
+        let f: Vec<&str> = spec.splitn(5, ':').collect();
+        let num = |i: usize| f.get(i).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+        let a = Asked { pid: num(0) as u32, tid: num(1) as u32, from: num(2), to: num(3) };
+        let x = explain::answer(&r, &a);
+        out.push(format!("J\t{n}\t{},\"complete\":{},\"file_bytes\":{size},\"recording\":{{{}}}", verdict_json(&x.verdict), x.complete, explain::summary(&r)));
+        let ago = qpc().saturating_sub(a.to) / freq();
+        let h = Hiccup { at: local_now() - ago as i64, victim: f.get(4).unwrap_or(&"").to_string(), verdict: x.verdict, complete: x.complete };
+        out.push(format!("H\t{}", h.to_line()));
+    }
+    Ok(out)
+}
+
+fn seconds(args: &[String], or: u64) -> u64 {
+    option(args, "--seconds").and_then(|s| s.parse().ok()).unwrap_or(or)
+}
+
+/// The recorder wants a full path to a file that does not exist yet.
+fn full(path: &str) -> Result<String, String> {
+    let _ = std::fs::remove_file(path);
+    let p = std::path::absolute(path).map_err(|e| format!("{path}: {e}"))?;
+    Ok(p.to_string_lossy().into_owned())
+}
+
+fn record(args: &[String]) -> Result<Vec<String>, String> {
+    let out = full(option(args, "--out").ok_or("where to? record --seconds 10 --out x.etl")?)?;
+    let s = Session::recorder(&names(false)[0])?;
+    let start = etw::stats(&names(false)[0]).unwrap_or_default();
+    ready();
+    let started = qpc();
+    std::thread::sleep(Duration::from_secs(seconds(args, 10)));
+    let at = qpc();
+    let saved = s.save(&out);
+    let took = (qpc() - at) as f64 * 1000.0 / freq() as f64;
+    let known = tables::known();
+    let stopped = s.stop();
+    let saved = saved.map_err(|e| e.text)?;
+    std::fs::write(format!("{out}.names"), known_text(&known)).map_err(|e| format!("{out}.names: {e}"))?;
+    if stopped != 0 {
+        note!("ControlTraceW(STOP) returned {}", why(stopped));
+    }
+    let st = saved.stats;
+    Ok(vec![format!(
+        "{{\"file\":{},\"bytes\":{},\"bytes_after_stop\":{},\"saved_by\":\"{}\",\"save_code\":{},\"stop_code\":{stopped},\"save_ms\":{took:.1},\"buffers\":{},\"buffer_kb\":{},\"buffers_written\":{},\"lost\":{},\"from_qpc\":{started},\"to_qpc\":{at},\"qpc_per_second\":{},\"processes\":{},\"threads\":{},\"drivers\":{}}}",
+        quote(file_name(&out)),
+        saved.bytes,
+        std::fs::metadata(&out).map_or(0, |m| m.len()),
+        saved.how,
+        saved.rc,
+        start.buffers,
+        start.buffer_kb,
+        st.written,
+        st.lost,
+        freq(),
+        known.processes.len(),
+        known.threads.len(),
+        known.drivers.len()
+    )])
+}
+
+fn check() -> Result<Vec<String>, String> {
+    if !elevated() {
+        return Err("Windows only lets administrators record: start this from an administrator prompt.".into());
+    }
+    let [ring, delays] = names(false);
+    let s = Session::recorder(&ring)?;
+    let d = Session::delays(&delays)?;
+    let reader = etw::listen(&delays)?;
+    for _ in 0..50 {
+        std::thread::sleep(Duration::from_millis(10)); // each of these is a wait and a wake-up the recording must contain
+    }
+    let file = format!("{}\\check.etl", setup::private_folder()?);
+    let saved = s.save(&file).map_err(|e| e.text);
+    drop((s, d));
+    let _ = reader.join();
+    let read = saved.and_then(|saved| {
+        let bytes = std::fs::read(&file).map_err(|e| e.to_string())?;
+        explain::open(&bytes, &tables::known(), saved.stats.lost)
+    });
+    setup::clean_up();
+    let r = read?;
+    let me = unsafe { GetCurrentThreadId() };
+    let mine = r.trace.events.iter().filter(|e| matches!(e.kind, Kind::Switch { next, .. } if next == me)).count();
+    let what = explain::summary(&r);
+    if mine < 40 {
+        return Err(format!("the recording works but shows only {mine} of 50 expected switches to our own thread: {{{what}}}"));
+    }
+    Ok(vec!["ok: this computer can record".into(), format!("{{{what}}}")])
+}
+
+fn ready() {
+    let mut o = std::io::stdout();
+    let _ = o.write_all(b"ready\n").and_then(|_| o.flush());
+}
+
+static WINDOW: AtomicIsize = AtomicIsize::new(0);
+static HUB: Mutex<Option<Hub>> = Mutex::new(None);
+
+unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let hub = HUB.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(r) = hub.and_then(|h| h.message(hwnd, msg, w)) {
+        return r;
+    }
+    match msg {
+        WM_TIMER => drop(DestroyWindow(hwnd)),
+        WM_DESTROY => PostQuitMessage(0),
+        _ => return DefWindowProcW(hwnd, msg, w, l),
+    }
+    0
+}
+
+/// Ctrl+C, Ctrl+Break, closed console, log-off: end the normal way, which stops the recording.
+unsafe extern "system" fn on_ctrl(kind: u32) -> BOOL {
+    PostMessageW(WINDOW.load(Relaxed) as HWND, WM_CLOSE, 0, 0);
+    if kind != CTRL_C_EVENT && kind != CTRL_BREAK_EVENT {
+        std::thread::sleep(Duration::from_secs(4)); // Windows ends us when this returns
+    }
+    1
+}
+
+fn watch(args: &[String]) -> Result<Vec<String>, String> {
+    let has = |n: &str| args.iter().any(|a| a == n);
+    let which = option(args, "--detector").unwrap_or("both");
+    if !["win32k", "heartbeat", "ask", "both", "all"].contains(&which) {
+        return Err("--detector is one of win32k, heartbeat, ask, both (win32k + heartbeat), all".into());
+    }
+    let log = match option(args, "--log") {
+        Some(f) => Some(Mutex::new(std::fs::File::create(f).map_err(|e| format!("{f}: {e}"))?)),
+        None => None,
+    };
+    let hub = Hub::new(Cfg {
+        sessions: names(false),
+        log,
+        always: has("--always"),
+        no_limit: has("--no-limit"),
+        win32k: matches!(which, "win32k" | "both" | "all"),
+        heartbeat: matches!(which, "heartbeat" | "both" | "all"),
+        ask: matches!(which, "ask" | "all"),
+        fake: option(args, "--fake").map(str::to_string),
+    });
+    *HUB.lock().unwrap_or_else(|e| e.into_inner()) = Some(hub.clone());
+    let hwnd = hub::window(Some(proc));
+    WINDOW.store(hwnd as isize, Relaxed);
+    unsafe { SetConsoleCtrlHandler(Some(on_ctrl), 1) };
+    let running = hub.run(hwnd)?;
+    if let Some(s) = option(args, "--seconds").and_then(|s| s.parse::<u32>().ok()) {
+        unsafe { SetTimer(hwnd, 1, s.saturating_mul(1000), None) };
+    }
+    ready();
+    tray::pump();
+    drop(running);
+    setup::clean_up();
+    Ok(vec![])
+}

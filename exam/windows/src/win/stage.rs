@@ -1,0 +1,234 @@
+//! One round: raise the cast, start one contestant, play, take everything down, keep the raw facts.
+
+use super::cast::Orders;
+use super::proc::*;
+use super::sys::*;
+use crate::contestants::*;
+use crate::json::Json;
+use crate::plan::*;
+use crate::rng::Rng;
+use std::path::{Path, PathBuf};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+
+/// The programs of one round, on stage and waiting for the start.
+pub struct Cast {
+    programs: Vec<(Role, Program)>,
+    dir: PathBuf,
+    pub picture: Json,
+    _job: Job,
+}
+
+impl Cast {
+    pub fn raise(plan: &Plan, silent: bool, work: &Path, memory_cap_mb: u64) -> Result<Cast, String> {
+        std::fs::create_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
+        let me = std::env::current_exe().map_err(|e| e.to_string())?;
+        let job = Job::new()?;
+        let mut cast = Cast { programs: Vec::new(), dir: work.to_path_buf(), picture: Json::Null, _job: job };
+        let mut roles = plan.cast();
+        if plan.cause == Cause::ChildSwarm {
+            std::fs::copy(&me, work.join(format!("{}.exe", plan.exe(Role::Child)))).map_err(|e| e.to_string())?;
+        }
+        for role in roles.drain(..) {
+            let exe = work.join(format!("{}.exe", plan.exe(role)));
+            std::fs::copy(&me, &exe).map_err(|e| format!("{}: {e}", exe.display()))?;
+            let mut p = Program::start(&cast._job, &exe, &[], work, None)?;
+            let orders = Orders { plan: plan.clone(), role, silent, dir: work.display().to_string(), memory_cap_mb };
+            p.tell(&orders.to_json().to_string());
+            let said = p.wait_for("ready", 90.0).map_err(|e| format!("{}: {e}", role.key()))?;
+            if role == Role::Victim {
+                cast.picture = said.iter().find_map(|l| Json::parse(l).ok()).unwrap_or(Json::Null);
+            }
+            cast.programs.push((role, p));
+        }
+        Ok(cast)
+    }
+
+    pub fn start(&mut self, t0: i64) {
+        self.programs.iter_mut().for_each(|(_, p)| p.tell(&t0.to_string()));
+    }
+
+    fn list(&self, plan: &Plan) -> Json {
+        let one = |(role, p): &(Role, Program)| {
+            Json::obj([
+                ("role", role.key().into()),
+                ("part", plan.part(*role).into()),
+                ("name", plan.exe(*role).into()),
+                ("pid", i64::from(p.pid()).into()),
+            ])
+        };
+        let mut v: Vec<Json> = self.programs.iter().map(one).collect();
+        if plan.cause == Cause::ChildSwarm {
+            // The short-lived ones: all under one name, their numbers as the culprit noted them.
+            let pids = self.said(Role::Culprit).iter().filter_map(|l| Json::parse(l).ok()).flat_map(|j| j.get("children").arr().to_vec()).collect();
+            v.push(Json::obj([
+                ("role", "child".into()),
+                ("part", "culprit".into()),
+                ("name", plan.exe(Role::Child).into()),
+                ("pids", Json::Arr(pids)),
+            ]));
+        }
+        Json::Arr(v)
+    }
+
+    fn said(&self, role: Role) -> Vec<String> {
+        self.programs.iter().filter(|(r, _)| *r == role).flat_map(|(_, p)| p.lines.try_iter()).collect()
+    }
+
+    /// Programs of the cast that are gone although nobody dismissed them.
+    fn lost(&mut self) -> Vec<String> {
+        self.programs.iter_mut().filter_map(|(r, p)| p.ended().map(|c| format!("{} ended with {c}", r.key()))).collect()
+    }
+}
+
+impl Drop for Cast {
+    fn drop(&mut self) {
+        self.programs.iter_mut().for_each(|(_, p)| p.dismiss());
+        self.programs.iter_mut().for_each(|(_, p)| drop(p.finish(5.0)));
+        // Windows lets go of a program's file a moment after its end.
+        for _ in 0..20 {
+            if std::fs::remove_dir_all(&self.dir).is_ok() || !self.dir.exists() {
+                return;
+            }
+            sleep_ms(100);
+        }
+    }
+}
+
+/// One contestant at work.
+pub struct Running {
+    pub program: Program,
+    pub job: Job,
+    before: Vec<(String, f64)>,
+}
+
+impl Running {
+    pub fn start(c: &Contestant, exe: &Path, dir: &Path, victim: &str, seconds: u32) -> Result<Running, String> {
+        let before = sessions();
+        let job = Job::new()?;
+        let mut program = Program::start(&job, exe, &c.args(victim, seconds), dir, Some(&dir.join("output.txt")))?;
+        match c.ready {
+            Some(word) => drop(program.wait_for(word, 60.0)?),
+            None => sleep_ms(5_000),
+        }
+        if let Some(code) = program.ended() {
+            return Err(format!("ended with {code} before the start"));
+        }
+        Ok(Running { program, job, before })
+    }
+
+    /// Buffer memory of the recordings it opened.
+    pub fn buffers_mb(&self) -> f64 {
+        sessions().iter().filter(|(n, _)| !self.before.iter().any(|(b, _)| b == n)).map(|(_, mb)| mb).sum()
+    }
+
+    /// Asks it to finish. Returns how that went, and the recordings it left behind (now stopped).
+    pub fn stop(mut self) -> (Option<i32>, Vec<String>) {
+        let code = self.program.stop(40.0);
+        let left: Vec<String> = sessions().into_iter().map(|(n, _)| n).filter(|n| !self.before.iter().any(|(b, _)| b == n)).collect();
+        // Only what appeared together with this contestant and carries its name is ours to stop.
+        let own = |n: &String| ["wtfis", "stuttometer", "lagcam"].iter().any(|w| n.to_lowercase().contains(w));
+        let left: Vec<String> = left.into_iter().filter(own).collect();
+        left.iter().for_each(|n| stop_session(n));
+        (code, left)
+    }
+}
+
+/// How a round is played.
+pub struct Round<'a> {
+    pub plan: &'a Plan,
+    pub contestant: Contestant,
+    pub exe: Option<&'a Path>,
+    /// Where the raw results of this round go.
+    pub out: &'a Path,
+    pub work: &'a Path,
+    pub settle_ms: u32,
+    pub memory_cap_mb: u64,
+}
+
+/// Local time in milliseconds since midnight, for reading the clock times in WTFIsStalling's log.
+fn time_of_day() -> i64 {
+    let mut t = unsafe { std::mem::zeroed() };
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+    ((i64::from(t.wHour) * 60 + i64::from(t.wMinute)) * 60 + i64::from(t.wSecond)) * 1000 + i64::from(t.wMilliseconds)
+}
+
+/// Somebody moves the mouse, a little and often, until `end`.
+fn hand(seed: u64, end: i64) {
+    std::thread::spawn(move || {
+        let mut r = Rng::new(seed ^ 99);
+        while qpc() < end {
+            sleep_ms(r.range(40, 120));
+            let mut i: INPUT = unsafe { std::mem::zeroed() };
+            i.r#type = INPUT_MOUSE;
+            i.Anonymous.mi.dx = r.range(0, 6) as i32 - 3;
+            i.Anonymous.mi.dy = r.range(0, 6) as i32 - 3;
+            i.Anonymous.mi.dwFlags = MOUSEEVENTF_MOVE;
+            unsafe { SendInput(1, &i, std::mem::size_of::<INPUT>() as i32) };
+        }
+    });
+}
+
+pub fn play(r: &Round) -> Result<Json, String> {
+    let plan = r.plan;
+    std::fs::create_dir_all(r.out).map_err(|e| format!("{}: {e}", r.out.display()))?;
+    let silent = r.contestant.name == CONTROL.name;
+    let mut cast = Cast::raise(plan, silent, r.work, r.memory_cap_mb)?;
+    let tail_ms = 5_000;
+    let mut trouble = Json::Null;
+    let mut running = None;
+    if let Some(exe) = r.exe {
+        let victim = format!("{}.exe", plan.exe(Role::Victim));
+        let seconds = (r.settle_ms + plan.length_ms() + tail_ms) / 1000 + 60;
+        match Running::start(&r.contestant, exe, r.out, &victim, seconds) {
+            Ok(x) => running = Some(x),
+            Err(e) => trouble = e.into(),
+        }
+    }
+    sleep_ms(r.settle_ms);
+    let t0 = qpc() + ticks(200.0);
+    let clock = Json::obj([("qpc", qpc().into()), ("ms_of_day", time_of_day().into())]);
+    cast.start(t0);
+    if plan.hand {
+        hand(plan.seed, t0 + ticks(f64::from(plan.length_ms())));
+    }
+    for s in &plan.stalls {
+        sleep_until(t0 + ticks(f64::from(s.at_ms + 2 * LEAD_MS + s.hold_ms) + 500.0));
+        if let (Family::Wtfis, Some(x)) = (r.contestant.family, &mut running) {
+            x.program.tell(""); // "I felt it"
+        }
+    }
+    sleep_until(t0 + ticks(f64::from(plan.length_ms() + tail_ms)));
+    let (mut ended, mut left) = (Json::Null, Vec::new());
+    if let Some(mut x) = running {
+        if let Some(code) = x.program.ended() {
+            trouble = format!("ended with {code} during the round").into();
+        }
+        let (code, l) = x.stop();
+        ended = code.map_or("had to be forced".into(), |c| i64::from(c).into());
+        left = l;
+    }
+    let lost = cast.lost();
+    let silences: Vec<Json> = cast.said(Role::Victim).iter().filter_map(|l| Json::parse(l).ok()).filter(|j| !j.get("from_qpc").is_null()).collect();
+    let texts = |v: Vec<String>| Json::Arr(v.into_iter().map(Json::from).collect());
+    let round = Json::obj([
+        ("seed", (plan.seed as i64).into()),
+        ("cause", plan.cause.key().into()),
+        ("contestant", r.contestant.name.into()),
+        ("stalls", plan.stalls.len().into()),
+        ("hand", plan.hand.into()),
+        ("busy", plan.busy.into()),
+        ("decoy", format!("{:?}", plan.decoy).into()),
+        ("freq", freq().into()),
+        ("start_qpc", t0.into()),
+        ("clock", clock),
+        ("victim", cast.picture.clone()),
+        ("cast", cast.list(plan)),
+        ("silences", Json::Arr(silences)),
+        ("trouble", trouble),
+        ("ended", ended),
+        ("sessions_left", texts(left)),
+        ("cast_lost", texts(lost)),
+    ]);
+    std::fs::write(r.out.join("round.json"), round.to_string()).map_err(|e| e.to_string())?;
+    Ok(round)
+}

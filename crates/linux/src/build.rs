@@ -1,0 +1,288 @@
+//! Turns raw kernel events (from text or from binary pages) into the shared `Trace`.
+use lagcam_core::model::*;
+use std::collections::{HashMap, HashSet};
+
+/// Where on the processor the event was written from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ctx {
+    Thread,
+    Hard,
+    Soft,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ev {
+    /// `state` uses the kernel's bits: 0 = still wanted to run, 1 S, 2 D, 0x10 X, 0x20 Z.
+    Switch { prev: Tid, next: Tid, state: u32, next_prio: i16 },
+    Wake { target: Tid },
+    /// Second-best wake event: written on the woken processor, so the waker may be unknown.
+    LateWake { target: Tid },
+    /// First start of a new thread by its maker.
+    Birth { target: Tid },
+    Bio { dev: u32, sector: u64, sectors: u32, write: bool },
+    Issue { dev: u32, sector: u64, sectors: u32, write: bool },
+    Done { dev: u32, sector: u64, sectors: u32 },
+    /// `file`: known to be a page of a mapped file; otherwise we cannot tell.
+    Fault { file: bool },
+    IrqIn { irq: i32, name: String },
+    IrqOut { irq: i32 },
+    SoftIn { vec: u32 },
+    SoftOut { vec: u32 },
+    SysIn { nr: i64 },
+    SysOut,
+    /// A packet handed to another program on this same computer.
+    LocalPacket,
+    Fork { child: Tid, thread: bool },
+    Exec { path: String },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Raw {
+    pub t: Ns,
+    pub cpu: u16,
+    pub tid: Tid,
+    pub ctx: Ctx,
+    pub ev: Ev,
+}
+
+/// Who is who, collected next to the events.
+#[derive(Default, Debug)]
+pub struct Names {
+    /// Latest thread name seen.
+    pub comm: HashMap<Tid, String>,
+    pub tgid: HashMap<Tid, Pid>,
+    pub process: HashMap<Pid, Process>,
+}
+
+pub const DEAD: u32 = 0x30;
+const SLEEP_CALLS: [i64; 2] = [35, 230];
+/// Driver work shorter than this is dropped; it cannot explain a stall anybody notices.
+const DRIVER_MIN: Ns = 20_000;
+const SOFT: [&str; 10] = ["HI", "TIMER", "NET_TX", "NET_RX", "BLOCK", "IRQ_POLL", "TASKLET", "SCHED", "HRTIMER", "RCU"];
+
+#[derive(Default)]
+struct Th {
+    /// Index of the last "went off the processor" event whose reason is not settled yet.
+    open: Option<(usize, u32)>,
+    sleep_call: bool,
+    fault: Option<(Ns, bool)>,
+    paging_since: Option<(Ns, bool)>,
+}
+
+/// Kernel threads carry no program; their names are fixed by the kernel.
+pub fn kernel_name(n: &str) -> bool {
+    n.contains('/') && ["kworker/", "ksoftirqd/", "jbd2/", "irq/", "migration/", "rcu", "cpuhp/", "nvme", "loop", "md", "scsi"].iter().any(|k| n.starts_with(k))
+        || ["kswapd", "kcompactd", "khugepaged", "ksmd", "kthreadd", "rcu_", "btrfs-", "xfs", "kblockd", "writeback", "oom_reaper", "dmcrypt"].iter().any(|k| n.starts_with(k))
+}
+
+fn intern(all: &mut Vec<String>, seen: &mut HashMap<String, Str>, s: &str) -> Str {
+    if let Some(i) = seen.get(s) {
+        return *i;
+    }
+    let i = all.len() as Str;
+    all.push(s.into());
+    seen.insert(s.into(), i);
+    i
+}
+
+pub fn build(mut raw: Vec<Raw>, names: Names, lost: u64) -> Trace {
+    raw.sort_by_key(|r| r.t);
+    let early = raw.iter().any(|r| matches!(r.ev, Ev::Wake { .. }));
+    let bios = raw.iter().any(|r| matches!(r.ev, Ev::Bio { .. }));
+    let mut tr = Trace { lost, events: Vec::with_capacity(raw.len()), ..Default::default() };
+    let mut strings: HashMap<String, Str> = HashMap::new();
+    let mut th: HashMap<Tid, Th> = HashMap::new();
+    let (mut tgid, mut comm, mut process) = (names.tgid, names.comm, names.process);
+    // (sector start, end, sectors still to come, id, index of the start event)
+    let mut open_io: Vec<(u64, u64, u64, u64, usize)> = vec![];
+    let mut io_id = 0u64;
+    let mut cpus = 0u16;
+    // per processor: last finished disk request, last local packet with its sender, open interrupts
+    let mut done_at: HashMap<u16, Ns> = HashMap::new();
+    let mut packet: HashMap<u16, (Ns, Tid)> = HashMap::new();
+    let mut irq_in: HashMap<(u16, bool, i64), (Ns, String)> = HashMap::new();
+    let mut kernel: HashSet<Tid> = comm.iter().filter(|(_, n)| kernel_name(n)).map(|(t, _)| *t).collect();
+    kernel.insert(0);
+
+    for r in raw {
+        cpus = cpus.max(r.cpu.saturating_add(1));
+        match r.ev {
+            Ev::Switch { prev, next, state, next_prio } => {
+                let ix = tr.events.len();
+                let off = {
+                    let p = th.entry(prev).or_default();
+                    p.paging_since = None;
+                    if state & 0xff == 0 {
+                        p.open = None;
+                        Off::Runnable
+                    } else if state & DEAD != 0 {
+                        p.open = None;
+                        Off::Wait(Why::Exited)
+                    } else {
+                        p.open = Some((ix, state));
+                        let fault = p.fault.take().filter(|f| r.t - f.0 < 1_000_000);
+                        if p.sleep_call {
+                            Off::Wait(Why::Sleep)
+                        } else if state & 2 != 0 {
+                            p.paging_since = fault;
+                            Off::Wait(if fault.is_some() { Why::PageIn } else { Why::Io })
+                        } else {
+                            Off::Wait(Why::Unknown)
+                        }
+                    }
+                };
+                tr.events.push(Event { t: r.t, kind: Kind::Switch { cpu: r.cpu, prev, next, off, next_prio } });
+                if let Some((from, file)) = th.entry(next).or_default().paging_since.take() {
+                    let file = file.then(|| intern(&mut tr.strings, &mut strings, "mapped file"));
+                    tr.events.push(Event { t: r.t, kind: Kind::HardFault { tid: next, took: r.t - from, file } });
+                }
+            }
+            Ev::Wake { target } | Ev::LateWake { target } => {
+                let late = matches!(r.ev, Ev::LateWake { .. });
+                if late && early {
+                    continue;
+                }
+                let io_just_done = done_at.get(&r.cpu).is_some_and(|d| r.t - d < 100_000);
+                // Loopback: the receiver is woken in interrupt style, but it is the sender's own doing.
+                let sender = packet.get(&r.cpu).filter(|(t, s)| r.ctx == Ctx::Soft && *s == r.tid && r.t - t < 200_000).map(|p| p.1);
+                let by = match (r.ctx, sender) {
+                    (_, Some(s)) if s != 0 => Waker::Thread(s),
+                    (Ctx::Thread, _) if r.tid != 0 => Waker::Thread(r.tid),
+                    _ if late => Waker::Unknown,
+                    _ => Waker::Interrupt,
+                };
+                if let Some((ix, state)) = th.entry(target).or_default().open.take() {
+                    if let Some(Event { kind: Kind::Switch { off: Off::Wait(why), .. }, .. }) = tr.events.get_mut(ix) {
+                        let by_program = matches!(by, Waker::Thread(t) if !kernel.contains(&t));
+                        *why = match *why {
+                            // A kernel lock looks like a disk wait until we see that a program ended it.
+                            Why::Io if state & 2 != 0 && by_program && !io_just_done => Why::Object,
+                            Why::Unknown if io_just_done && r.ctx != Ctx::Thread => Why::Io,
+                            Why::Unknown if r.ctx == Ctx::Hard && by == Waker::Interrupt => Why::Sleep,
+                            Why::Unknown => Why::Object,
+                            w => w,
+                        };
+                    }
+                }
+                tr.events.push(Event { t: r.t, kind: Kind::Wake { target, by } });
+            }
+            Ev::Bio { .. } | Ev::Issue { .. } => {
+                let (dev, sector, sectors, write) = match r.ev {
+                    Ev::Bio { dev, sector, sectors, write } => (dev, sector, sectors, write),
+                    Ev::Issue { dev, sector, sectors, write } if !bios => (dev, sector, sectors, write),
+                    _ => continue,
+                };
+                io_id += 1;
+                if sectors > 0 {
+                    if open_io.len() > 100_000 {
+                        open_io.drain(..50_000);
+                    }
+                    open_io.push((sector, sector.saturating_add(sectors.into()), sectors.into(), io_id, tr.events.len()));
+                }
+                tr.events.push(Event { t: r.t, kind: Kind::IoStart { id: io_id, tid: r.tid, dev, bytes: sectors.saturating_mul(512), write, file: None } });
+                if sectors == 0 {
+                    // a flush: carries no data and cannot be matched, so close it at once
+                    tr.events.push(Event { t: r.t, kind: Kind::IoDone { id: io_id, dev } });
+                }
+            }
+            Ev::Done { dev, sector, sectors } => {
+                done_at.insert(r.cpu, r.t);
+                let end = sector.saturating_add(sectors.into());
+                let mut i = 0;
+                while let Some(o) = open_io.get_mut(i) {
+                    let same = matches!(tr.events[o.4].kind, Kind::IoStart { dev: d, .. } if d == dev || d >> 20 == dev >> 20);
+                    let hit = end.min(o.1).saturating_sub(sector.max(o.0));
+                    if !same || hit == 0 {
+                        i += 1;
+                        continue;
+                    }
+                    // the request names the whole disk, the program's request its partition
+                    if let Some(Event { kind: Kind::IoStart { dev: d, .. }, .. }) = tr.events.get_mut(o.4) {
+                        *d = dev;
+                    }
+                    o.2 = o.2.saturating_sub(hit);
+                    if o.2 == 0 {
+                        let id = o.3;
+                        open_io.remove(i);
+                        tr.events.push(Event { t: r.t, kind: Kind::IoDone { id, dev } });
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            Ev::Fault { file } => th.entry(r.tid).or_default().fault = Some((r.t, file)),
+            Ev::SysIn { nr } => {
+                let p = th.entry(r.tid).or_default();
+                p.sleep_call = SLEEP_CALLS.contains(&nr);
+                p.fault = None;
+            }
+            Ev::SysOut => th.entry(r.tid).or_default().sleep_call = false,
+            Ev::LocalPacket => {
+                packet.insert(r.cpu, (r.t, r.tid));
+            }
+            Ev::IrqIn { irq, name } => {
+                irq_in.insert((r.cpu, true, irq.into()), (r.t, name));
+            }
+            Ev::SoftIn { vec } => {
+                irq_in.insert((r.cpu, false, vec.into()), (r.t, format!("softirq {}", SOFT.get(vec as usize).unwrap_or(&"?"))));
+            }
+            Ev::IrqOut { .. } | Ev::SoftOut { .. } => {
+                let key = match r.ev {
+                    Ev::IrqOut { irq } => (r.cpu, true, irq.into()),
+                    Ev::SoftOut { vec } => (r.cpu, false, vec.into()),
+                    _ => continue,
+                };
+                if let Some((from, name)) = irq_in.remove(&key) {
+                    let took = r.t - from;
+                    if took >= DRIVER_MIN {
+                        let module = intern(&mut tr.strings, &mut strings, &name);
+                        tr.events.push(Event { t: r.t, kind: Kind::Driver { cpu: r.cpu, took, module } });
+                    }
+                }
+            }
+            Ev::Fork { child, thread } => {
+                let parent = tgid.get(&r.tid).copied().unwrap_or(r.tid);
+                tgid.entry(child).or_insert(if thread { parent } else { child });
+                if !thread {
+                    process.entry(child).or_default().parent = parent;
+                }
+                tr.events.push(Event { t: r.t, kind: Kind::Wake { target: child, by: Waker::Thread(r.tid) } });
+            }
+            Ev::Birth { target } => tr.events.push(Event { t: r.t, kind: Kind::Wake { target, by: Waker::Thread(r.tid) } }),
+            Ev::Exec { path } => {
+                let p = process.entry(tgid.get(&r.tid).copied().unwrap_or(r.tid)).or_default();
+                p.path = Some(path);
+            }
+        }
+    }
+    // Waits that never ended inside the recording stay `Unknown` (S) or `Io` (D): we did not see why.
+    tr.cpus = cpus;
+    comm.insert(0, "idle".into());
+    tgid.insert(0, 0);
+    let mut tids: HashSet<Tid> = comm.keys().chain(tgid.keys()).copied().collect();
+    tids.extend(th.keys());
+    for t in tids {
+        let pid = tgid.get(&t).copied().unwrap_or(t);
+        let name = comm.get(&t).cloned().unwrap_or_default();
+        tr.threads.insert(t, Thread { pid, name });
+    }
+    // A process is called what its first thread is called, unless a better name was given.
+    let mut some: HashMap<Pid, (Tid, String)> = HashMap::new();
+    for (t, x) in &tr.threads {
+        let e = some.entry(x.pid).or_insert((*t, x.name.clone()));
+        if (*t == x.pid && e.0 != x.pid) || (e.0 != x.pid && *t < e.0) || e.1.is_empty() {
+            *e = (*t, x.name.clone());
+        }
+    }
+    for (pid, (_, n)) in some {
+        let p = process.entry(pid).or_default();
+        if p.name.is_empty() {
+            p.name = n;
+        }
+        if p.parent == 0 && pid != 2 && kernel_name(&p.name) {
+            p.parent = 2;
+        }
+    }
+    tr.processes = process;
+    tr
+}
