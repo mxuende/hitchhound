@@ -212,6 +212,8 @@ impl<'a> Index<'a> {
         // what every processor is doing right now
         let mut now: Vec<Option<(Th, Ns, i16)>> = vec![];
         let mut open: Map<(u32, u64), u32> = Map::default();
+        // first sign of life of a thread since we saw it leave its processor
+        let mut acted: Vec<Ns> = vec![];
         for e in ev {
             let t = e.t.max(first);
             match e.kind {
@@ -234,18 +236,22 @@ impl<'a> Index<'a> {
                         Some((th, a, prio)) if th == prev => ix.add_run(Run { a, b: t.max(a), th, cpu, prio, end }),
                         None => ix.add_run(Run { a: first, b: t, th: prev, cpu, prio: NO_PRIO, end }),
                         Some((th, a, prio)) => {
-                            // a switch in between is missing
-                            ix.holes[c].push((a, t));
+                            // A switch in between is missing. Whoever leaves now was here before;
+                            // since when? At the latest since it did something only a running thread can do.
+                            let since = acted.get(prev as usize).copied().unwrap_or(Ns::MAX).clamp(a, t);
+                            ix.holes[c].push((a, since));
                             ix.add_run(Run { a, b: a, th, cpu, prio, end: End::Unseen });
-                            ix.add_run(Run { a: t, b: t, th: prev, cpu, prio: NO_PRIO, end });
+                            ix.add_run(Run { a: since, b: t, th: prev, cpu, prio: NO_PRIO, end });
                         }
                     }
                     now[c] = Some((next, t, next_prio));
+                    acted.resize(ix.threads.len().max(acted.len()), Ns::MAX);
+                    acted[prev as usize] = Ns::MAX;
                 }
                 Kind::Wake { target, by } => {
                     let target = ix.add_thread(target, &mut names);
                     let by = match by {
-                        Waker::Thread(0) | Waker::Interrupt => INTERRUPT,
+                        Waker::Thread(0) | Waker::Interrupt | Waker::Timer | Waker::Driver(_) => INTERRUPT,
                         Waker::Thread(q) => ix.add_thread(q, &mut names),
                         Waker::Unknown => NOBODY,
                     };
@@ -253,11 +259,17 @@ impl<'a> Index<'a> {
                     ix.wakes.push(Wake { t, target, by });
                     ix.threads[target as usize].woken.push(n);
                     if by < INTERRUPT && by != target {
+                        if let Some(x) = acted.get_mut(by as usize) {
+                            *x = t.min(*x);
+                        }
                         ix.threads[by as usize].wakes.push(n);
                     }
                 }
                 Kind::IoStart { id, tid, dev, bytes, file, .. } => {
                     let th = ix.add_thread(tid, &mut names);
+                    if let Some(x) = acted.get_mut(th as usize) {
+                        *x = t.min(*x);
+                    }
                     let n = ix.ios.len() as u32;
                     ix.ios.push(Io { a: t, b: Ns::MAX, th, dev, bytes, done: false, paging: false, file });
                     ix.threads[th as usize].ios.push(n);

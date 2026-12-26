@@ -15,3 +15,23 @@ Machine: GitHub's windows-latest, 4 processors. Run: https://github.com/mxuende/
 | History that 32 MB would hold, idle / while compiling | about 428 s / 199 s, calculated from 20 s recordings |
 
 Not measured yet: running cost, a heavily loaded computer, an ordinary home PC, and whether the culprit is named correctly on Windows.
+
+## 2026-12-26: first full run on real Windows: notices freezes, costs almost nothing, but blames wrongly
+Same kind of machine. Run: https://github.com/mxuende/hitchhound/actions/runs/51959197654
+
+**Noticing.** 6 of 6 planted freezes of 600 ms were noticed (3 with mouse movement, 3 without), no false alarm. Verdict 0.3 s to 1.2 s after the end (A5: at most 2 s, passed on this test).
+
+**Naming: failed.** All 6 verdicts were wrong. The window froze itself; the program said "waiting for the network". Cause: a wait that ends by the clock was recorded the same way as a wait that ends by a network answer. Being fixed.
+
+**Cost**
+| Pass line | Measured | |
+| --- | --- | --- |
+| C1 under 0.1% of one core | 0.0006% with nobody at the computer, 0.02% when always watching | passed on a quiet machine; the line asks for a busy one, still to do |
+| C2 slowdown under 1%, error bar under 0.5% | 0.34% ± 0.23% (2 standard errors, 20 pairs, 13,900 switches per second) | passed |
+| C3 at most 10 MB, recording at most 32 MB | 1.35 MB, 16 MB | passed |
+| C4 nothing written, .exe at most 3 MB | 0 bytes, 0.66 MB | passed |
+| C5 no wake-ups when nobody is there | 0 in 60 s | passed |
+
+Worst case: a job that does nothing but hand over between threads (5.3 million per second) became 7.1% slower (standard error 4.0). Real programs are far from that.
+
+History at full load (about 44,000 switches per second): 16 MB held 5.3 s.

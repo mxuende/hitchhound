@@ -32,8 +32,12 @@ pub enum Why {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Waker {
     Thread(Tid),
-    /// Woken from interrupt context: timer, disk or network completion.
+    /// Woken from interrupt context, and the recording does not say by what: timer, disk or network.
     Interrupt,
+    /// The clock: a sleep ended or a wait ran into its time limit.
+    Timer,
+    /// Woken while this driver's routine was running (network card, disk, USB ...).
+    Driver(Str),
     Unknown,
 }
 
