@@ -1,0 +1,113 @@
+//! Runs the contest: the same rounds for everybody, one after the other.
+
+use super::proc::need_console;
+use super::stage::{play, Round};
+use super::sys::*;
+use crate::contestants::*;
+use crate::json::Json;
+use crate::options::Options;
+use crate::plan::*;
+use crate::rng::Rng;
+use std::path::{Path, PathBuf};
+
+/// Long enough that the victim is no longer a program that has only just been started: LagCam
+/// forgives those everything in their first ten seconds.
+const SETTLE_MS: u32 = 9_000;
+
+/// The program files given on the command line. `--lagcam x.exe --wtfis y.exe --stut z.exe`
+pub fn programs(o: &Options) -> Result<Vec<(Family, PathBuf)>, String> {
+    let mut v = Vec::new();
+    for (family, option) in [(Family::Lagcam, "lagcam"), (Family::Wtfis, "wtfis"), (Family::Stut, "stut")] {
+        if let Some(p) = o.text(option) {
+            let full = std::path::absolute(p).map_err(|e| format!("{p}: {e}"))?;
+            if !full.is_file() {
+                return Err(format!("--{option}: there is no file {}", full.display()));
+            }
+            v.push((family, full));
+        }
+    }
+    Ok(v)
+}
+
+pub fn exe_of<'a>(programs: &'a [(Family, PathBuf)], c: &Contestant) -> Option<&'a Path> {
+    programs.iter().find(|(f, _)| *f == c.family).map(|(_, p)| p.as_path())
+}
+
+pub fn run(o: &Options) -> Result<(), String> {
+    need_console();
+    let out = std::path::absolute(o.text("out").ok_or("--out DIR is missing")?).map_err(|e| e.to_string())?;
+    let programs = programs(o)?;
+    let seeds = o.seeds("seeds")?;
+    let causes: Vec<Cause> = match o.text("causes") {
+        None => Cause::ALL.to_vec(),
+        Some(t) => t.split(',').map(|c| Cause::parse(c).ok_or(format!("unknown cause {c}"))).collect::<Result<_, _>>()?,
+    };
+    let stalls = o.number("stalls", 2)? as usize;
+    let settle_ms = o.number("settle-ms", SETTLE_MS.into())? as u32;
+    let memory_cap_mb = o.number("mem-cap", 1 << 20)?;
+    let until = qpc() + ticks(o.number("minutes", 600)? as f64 * 60_000.0);
+    let only = o.text("only").map(|t| t.split(',').collect::<Vec<_>>());
+    let mut players: Vec<Contestant> = vec![CONTROL];
+    players.extend(CONTEST.into_iter().filter(|c| exe_of(&programs, c).is_some()));
+    if o.has("nobody") {
+        players.push(NOBODY);
+    }
+    players.retain(|p| p.name == CONTROL.name || only.as_ref().is_none_or(|t| t.contains(&p.name)));
+    println!("players: {}", players.iter().map(|p| p.name).collect::<Vec<_>>().join(", "));
+
+    let work = std::env::temp_dir().join(format!("arena-{}", std::process::id()));
+    let mut broken_in_a_row = 0;
+    for seed in seeds {
+        let mut r = Rng::new(seed ^ 0xA5A5);
+        let mut causes = causes.clone();
+        r.shuffle(&mut causes);
+        for cause in causes {
+            // Only whole groups count, so none is begun that could not be finished.
+            if qpc() > until {
+                println!("time is up: {} {seed} and later not played", cause.key());
+                return Ok(());
+            }
+            r.shuffle(&mut players);
+            for c in &players {
+                let plan = Plan::new(seed, cause, stalls);
+                let out = out.join(format!("{seed}-{}-{}", cause.key(), c.name));
+                let round = Round {
+                    plan: &plan,
+                    contestant: *c,
+                    exe: exe_of(&programs, c),
+                    out: &out,
+                    work: &work.join(format!("{seed}-{}-{}", cause as u32, c.name)),
+                    settle_ms,
+                    memory_cap_mb,
+                };
+                let began = qpc();
+                match play(&round) {
+                    Ok(j) => {
+                        broken_in_a_row = 0;
+                        let silences: Vec<String> = j.get("silences").arr().iter().map(line).collect();
+                        let mut notes = String::new();
+                        ["trouble", "ended", "sessions_left", "cast_lost"]
+                            .iter()
+                            .filter(|k| !matches!(j.get(k), Json::Null | Json::Int(0)) && j.get(k) != &Json::Arr(vec![]))
+                            .for_each(|k| notes += &format!("; {k}: {}", j.get(k)));
+                        println!("{seed} {:<12} {:<11} {:>3.0} s  froze {}{notes}", cause.key(), c.name, ms(qpc() - began) / 1000.0, silences.join(", "));
+                    }
+                    Err(e) => {
+                        broken_in_a_row += 1;
+                        println!("::warning::{seed} {} {}: the stage broke: {e}", cause.key(), c.name);
+                        if broken_in_a_row >= 4 {
+                            return Err("four rounds in a row broke; stopping".into());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&work);
+    Ok(())
+}
+
+fn line(s: &Json) -> String {
+    let what = if s.get("planned").is_null() { "unplanned ".into() } else { format!("#{} ", s.get("planned").int() + 1) };
+    format!("{what}{:.0} ms{}", s.get("ms").num(), if s.get("in_front").bool() { "" } else { " (behind)" })
+}

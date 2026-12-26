@@ -48,8 +48,8 @@ fn measure(a: &[&str]) -> Result<String, String> {
     let secs = f64::from(opt(a, "--secs", 20)?);
     let raw = a.iter().position(|x| *x == "--raw").and_then(|i| a.get(i + 1)).copied();
     match a {
-        ["dial", rate, mode, ..] => cost::dial(rate.parse().map_err(|_| "rate: a number")?, mode, secs, opt(a, "--ms", 40)?.into(), raw),
-        ["soak", load, mode, ..] => cost::soak(load, mode, secs, opt(a, "--ms", 200)?.max(10).into(), raw),
+        ["dial", rate, mode, ..] => cost::dial(rate.parse().map_err(|_| "rate: a number")?, mode, secs, opt(a, "--ms", 10)?.into(), raw),
+        ["soak", load, mode, ..] => cost::soak(load, mode, secs, opt(a, "--ms", 25)?.max(10).into(), raw),
         ["job", mode, cmd, ..] => cost::job(mode, secs, cmd, raw),
         _ => Err(HELP.into()),
     }

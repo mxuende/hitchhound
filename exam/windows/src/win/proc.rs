@@ -166,11 +166,15 @@ impl Program {
     }
 }
 
-/// Ctrl+Break only reaches programs that share a console with us.
+/// Ctrl+Break only reaches programs that share a console with us. Our own output stays where it was.
 pub fn need_console() {
     unsafe {
-        if GetConsoleWindow().is_null() {
+        let mut n = 0;
+        if GetConsoleProcessList(&mut n, 1) == 0 {
+            let kinds = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE];
+            let before = kinds.map(|k| GetStdHandle(k));
             AllocConsole();
+            kinds.iter().zip(before).for_each(|(k, h)| drop(SetStdHandle(*k, h)));
         }
     }
 }

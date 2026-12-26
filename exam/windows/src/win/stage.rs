@@ -153,7 +153,7 @@ fn time_of_day() -> i64 {
 }
 
 /// Somebody moves the mouse, a little and often, until `end`.
-fn hand(seed: u64, end: i64) {
+pub fn hand(seed: u64, end: i64) {
     std::thread::spawn(move || {
         let mut r = Rng::new(seed ^ 99);
         while qpc() < end {

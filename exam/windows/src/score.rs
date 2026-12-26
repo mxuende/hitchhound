@@ -1,0 +1,515 @@
+//! Reads what a contestant wrote and sorts it into the boxes of docs/CONTEST.md. No Windows in
+//! here, so all of it is tested on any computer, and old results can be scored again.
+
+use crate::contestants::{Contestant, Family};
+use crate::json::Json;
+use crate::plan::{Cause, STALL_MS};
+use std::path::Path;
+
+/// Where the top finding ends up. Order matters: the best one of several counts.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
+pub enum Outcome {
+    Right,
+    Middle,
+    Kind,
+    Other,
+    Nothing,
+    VictimBlamed,
+    Innocent,
+}
+use Outcome::*;
+
+impl Outcome {
+    pub const ALL: [Outcome; 7] = [Right, Middle, Kind, Innocent, VictimBlamed, Other, Nothing];
+    pub fn text(self) -> &'static str {
+        match self {
+            Right => "right",
+            Middle => "middleman",
+            Kind => "kind only",
+            Innocent => "innocent",
+            VictimBlamed => "victim wrongly blamed",
+            Other => "other cause",
+            Nothing => "nothing",
+        }
+    }
+}
+
+struct Member {
+    part: String,
+    name: String,
+    pids: Vec<i64>,
+}
+
+/// One planted stall and what the contestant made of it.
+#[derive(Clone, Debug)]
+pub struct Row {
+    pub seed: i64,
+    pub cause: Cause,
+    pub contestant: String,
+    pub stall: usize,
+    pub ms: f64,
+    /// The top finding; None if the stall is void.
+    pub top: Option<Outcome>,
+    pub anywhere: bool,
+}
+
+/// One round as it was recorded, with the contestant's own files.
+pub struct Round {
+    pub seed: i64,
+    pub cause: Cause,
+    pub contestant: String,
+    pub trouble: String,
+    pub planned: usize,
+    pub silences: Vec<Silence>,
+    /// Accusations of innocent programs outside every silence of the victim.
+    pub false_alarms: usize,
+    answers: Vec<(Outcome, bool)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Silence {
+    pub planned: Option<usize>,
+    pub from: i64,
+    pub to: i64,
+    pub ms: f64,
+}
+
+struct Scene<'a> {
+    cause: Cause,
+    freq: f64,
+    clock: (i64, i64),
+    cast: Vec<Member>,
+    silences: &'a [Silence],
+}
+
+impl Scene<'_> {
+    /// Which parts of the play a text names. The invented names occur nowhere else.
+    fn named<'a>(&'a self, text: &str) -> Vec<&'a str> {
+        let text = text.to_lowercase();
+        self.cast.iter().filter(|m| text.contains(&m.name)).map(|m| m.part.as_str()).collect()
+    }
+    fn names_culprit(&self, text: &str) -> bool {
+        self.named(text).contains(&"culprit")
+    }
+    fn part_of(&self, name: &str, pid: i64) -> Option<&str> {
+        let by_name = self.named(name).first().copied();
+        by_name.or_else(|| self.cast.iter().find(|m| pid > 0 && m.pids.contains(&pid)).map(|m| m.part.as_str()))
+    }
+    fn after(&self, t: i64, ms: f64) -> i64 {
+        t + (ms * self.freq / 1000.0) as i64
+    }
+    /// Nothing planted or real was going on in the victim around this time.
+    fn quiet(&self, from: i64, to: i64) -> bool {
+        !self.silences.iter().any(|s| from <= self.after(s.to, 500.0) && to >= self.after(s.from, -200.0))
+    }
+    /// The part under which the frozen program itself is listed.
+    fn frozen(&self) -> &'static str {
+        if self.cause.own_fault() {
+            "culprit"
+        } else {
+            "victim"
+        }
+    }
+    fn takes_processors(&self) -> bool {
+        matches!(self.cause, Cause::Hog | Cause::HighBurst | Cause::ChildSwarm)
+    }
+}
+
+fn by_part(part: &str) -> Outcome {
+    match part {
+        "culprit" => Right,
+        "middle" => Middle,
+        "victim" => VictimBlamed,
+        _ => Innocent,
+    }
+}
+
+pub fn read_round(dir: &Path) -> Result<Round, String> {
+    let text = std::fs::read_to_string(dir.join("round.json")).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let j = Json::parse(&text)?;
+    let name = j.get("contestant").str();
+    let files = Contestant::parse(name).ok_or_else(|| format!("unknown contestant {name}"))?.answer_files(dir);
+    score(&j, &files)
+}
+
+type Answers = (Vec<(Outcome, bool)>, usize);
+type Found = dyn Fn(usize) -> Option<Silence>;
+
+/// `files`: what the contestant wrote, one text per file.
+pub fn score(j: &Json, files: &[String]) -> Result<Round, String> {
+    let cause = Cause::parse(j.get("cause").str()).ok_or("unknown cause")?;
+    let contestant = j.get("contestant").str().to_string();
+    let family = Contestant::parse(&contestant).ok_or("unknown contestant")?.family;
+    let silence = |s: &Json| Silence {
+        planned: (!s.get("planned").is_null()).then(|| s.get("planned").int() as usize),
+        from: s.get("from_qpc").int(),
+        to: s.get("to_qpc").int(),
+        ms: s.get("ms").num(),
+    };
+    let silences: Vec<Silence> = j.get("silences").arr().iter().map(silence).collect();
+    let member = |m: &Json| Member {
+        part: m.get("part").str().into(),
+        name: m.get("name").str().to_lowercase(),
+        pids: m.get("pids").arr().iter().map(Json::int).chain([m.get("pid").int()]).filter(|p| *p > 0).collect(),
+    };
+    let scene = Scene {
+        cause,
+        freq: j.get("freq").num().max(1.0),
+        clock: (j.get("clock").get("qpc").int(), j.get("clock").get("ms_of_day").int()),
+        cast: j.get("cast").arr().iter().map(member).filter(|m| !m.name.is_empty()).collect(),
+        silences: &silences,
+    };
+    let planned = j.get("stalls").int().clamp(0, 1000) as usize;
+    let list = silences.clone();
+    let of = move |i: usize| list.iter().find(|s| s.planned == Some(i)).copied();
+    let (answers, false_alarms) = match family {
+        Family::Lagcam => lagcam(&scene, files, planned, &of),
+        Family::Stut => stuttometer(&scene, files, planned, &of),
+        Family::Wtfis => wtfis(&scene, files, planned, &of),
+        Family::Nobody => (vec![(Nothing, false); planned], 0),
+    };
+    let trouble = j.get("trouble").str().to_string();
+    Ok(Round { seed: j.get("seed").int(), cause, contestant, trouble, planned, silences, false_alarms, answers })
+}
+
+fn lagcam(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
+    let lines: Vec<Json> =
+        files.iter().flat_map(|f| f.lines()).filter_map(|l| Json::parse(l).ok()).filter(|j| j.get("t").str() == "stall").collect();
+    let times = |j: &Json| (j.get("from_qpc").int(), j.get("to_qpc").int());
+    let judge = |j: &Json| {
+        let top = match j.get("culprit").str() {
+            _ if j.get("sure").str() == "Unsure" => Nothing,
+            "itself" => by_part(s.frozen()),
+            // A program that is not even in the play is innocent.
+            "program" => s.part_of(j.get("name").str(), j.get("pid").int()).map_or(Innocent, by_part),
+            "network" if s.cause == Cause::SlowNet => Right,
+            "memory" if s.cause == Cause::Memory => Kind,
+            "slow_disk" if s.cause == Cause::DiskFlood => Kind,
+            "driver" | "slow_disk" | "memory" | "network" | "system" => Other,
+            _ => Nothing,
+        };
+        let mut all = String::new();
+        ["name", "chain", "shares"].iter().for_each(|k| j.get(k).all_text(&mut all));
+        // In its own fault the victim is the start of every chain; being listed there is no answer.
+        (top, top == Right || !s.cause.own_fault() && s.names_culprit(&all))
+    };
+    let answer = |i: usize| {
+        let Some(gap) = of(i) else { return (Nothing, false) };
+        let mine = |j: &&Json| {
+            let (from, to) = times(j);
+            from < gap.to && to > gap.from && s.part_of("", j.get("victim").get("pid").int()) == Some(s.frozen())
+        };
+        lines.iter().find(mine).map_or((Nothing, false), judge)
+    };
+    let alarms = lines.iter().filter(|j| s.quiet(times(j).0, times(j).1) && judge(j).0 == Innocent).count();
+    ((0..planned).map(answer).collect(), alarms)
+}
+
+fn stuttometer(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
+    let reports: Vec<Json> = files.iter().filter_map(|f| Json::parse(f).ok()).filter(|j| !j.get("trigger").is_null()).collect();
+    let time = |j: &Json| j.get("trigger").get("trigger_timestamp_qpc").int();
+    // For its own fault the victim's presence in the evidence proves nothing; only blame counts.
+    let in_evidence = |j: &Json| {
+        let (mut text, mut pids) = (String::new(), Vec::new());
+        j.all_text(&mut text);
+        j.all_pids(&mut pids);
+        !s.cause.own_fault() && (s.names_culprit(&text) || pids.iter().any(|p| s.part_of("", i64::from(*p)) == Some("culprit")))
+    };
+    let judge = |j: &Json| {
+        let a = j.get("attribution");
+        let first = j.get("diagnoses").arr().iter().min_by_key(|d| d.get("rank").int()).unwrap_or(&Json::Null);
+        let guess = first.get("hypothesis").str();
+        let part = s.part_of(a.get("process").str(), a.get("pid").int());
+        let top = match (guess, part) {
+            ("insufficient_evidence" | "", _) if part != Some("culprit") || s.cause.own_fault() => Nothing,
+            (_, Some("culprit")) => Right,
+            _ if in_evidence(first) => Right,
+            ("disk_io_stall", _) if s.cause == Cause::DiskFlood => Kind,
+            ("page_fault_stall" | "low_memory_working_set_trim_stall" | "virtual_memory_allocation_stall", _)
+                if s.cause == Cause::Memory =>
+            {
+                Kind
+            }
+            (_, Some(p)) => by_part(p),
+            ("context_switch_interference", None) if a.get("pid").int() > 4 => Innocent,
+            ("context_switch_interference", None) if s.takes_processors() => Kind,
+            _ => Other,
+        };
+        (top, top == Right || in_evidence(j.get("diagnoses")))
+    };
+    let answer = |i: usize| {
+        let Some(gap) = of(i) else { return (Nothing, false) };
+        let near = |j: &&Json| time(j) >= s.after(gap.from, -50.0) && time(j) <= s.after(gap.to, 500.0);
+        let found: Vec<(Outcome, bool)> = reports.iter().filter(near).map(judge).collect();
+        (found.iter().map(|f| f.0).min().unwrap_or(Nothing), found.iter().any(|f| f.1))
+    };
+    let alarms = reports.iter().filter(|j| s.quiet(time(j), time(j)) && judge(j).0 == Innocent).count();
+    ((0..planned).map(answer).collect(), alarms)
+}
+
+const EVENT_LOG: &str = "EVENT LOG (chronological)";
+
+/// The paragraphs of WTFIsStalling's event log: time of day in ms, and text.
+fn paragraphs(report: &str) -> Vec<(i64, String)> {
+    let log = report.split_once(EVENT_LOG).map_or("", |x| x.1);
+    let mut out: Vec<(i64, String)> = Vec::new();
+    for l in log.lines() {
+        let time = l.strip_prefix('[').and_then(|r| r.split_once(']')).and_then(|(t, _)| {
+            let n: Vec<i64> = t.split([':', '.']).map(|x| x.parse::<u32>().ok().map(i64::from)).collect::<Option<_>>()?;
+            (n.len() == 4).then(|| ((n[0] * 60 + n[1]) * 60 + n[2]) * 1000 + n[3])
+        });
+        match (time, out.last_mut()) {
+            (Some(t), _) => out.push((t, l.to_string())),
+            (None, Some((_, text))) => {
+                text.push('\n');
+                text.push_str(l);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The first finding of the RESULT: weight (LOW, MEDIUM, HIGH), title, evidence.
+fn first_finding(result: &str) -> Option<(String, String, String)> {
+    let mut lines = result.lines().skip_while(|l| !l.trim_start().starts_with("1. ["));
+    let (weight, title) = lines.next()?.trim_start().strip_prefix("1. [")?.split_once(']')?;
+    let evidence: Vec<&str> = lines.take_while(|l| !l.trim_start().starts_with("What to try")).map(str::trim).collect();
+    Some((weight.trim().into(), title.trim().into(), evidence.join(" ")))
+}
+
+/// What a paragraph says about causes: its verdict, who woke the waiting program, who had the
+/// processor. Not whose waiting it describes.
+fn blamed_in(paragraph: &str) -> String {
+    let mut out = String::new();
+    // Long lines are wrapped: what is indented deeper belongs to the line above.
+    let mut whole: Vec<String> = Vec::new();
+    for l in paragraph.lines() {
+        let t = l.trim_start();
+        match whole.last_mut() {
+            Some(last) if l.len() - t.len() > 4 => {
+                last.push(' ');
+                last.push_str(t);
+            }
+            _ => whole.push(t.to_string()),
+        }
+    }
+    for t in whole {
+        if t.starts_with("VERDICT") {
+            out.push_str(&t);
+        } else if t.starts_with("Kept waiting") {
+            out.push_str(["woken by ", " while "].iter().find_map(|w| t.split_once(w)).map_or("", |x| x.1));
+        } else if t.contains("look inside the app") {
+            out.push_str("look inside the app");
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn wtfis(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
+    let report = files.concat().replace("\r\n", "\n");
+    let log = paragraphs(&report);
+    let result = report.split_once("\nRESULT").map_or("", |x| x.1).split(EVENT_LOG).next().unwrap_or("");
+    let clock = |q: i64| s.clock.1 + ((q - s.clock.0) as f64 * 1000.0 / s.freq) as i64;
+    let first = match first_finding(result) {
+        None => Nothing,
+        Some((weight, title, evidence)) => {
+            // "X - was held up" describes a victim; only who woke it is a hint at a cause.
+            let held_up = title.ends_with("was held up");
+            let accuses = !held_up && weight != "LOW";
+            let named = s.named(if held_up { &evidence } else { &title });
+            let low = title.to_lowercase();
+            if s.names_culprit(&if held_up { evidence.clone() } else { format!("{title} {evidence}") }) {
+                Right
+            } else if named.contains(&"middle") {
+                Middle
+            } else if !accuses {
+                Nothing
+            } else if named.contains(&"victim") {
+                VictimBlamed
+            } else if !named.is_empty() || low.contains(".exe") {
+                Innocent
+            } else if s.cause == Cause::DiskFlood && (low.contains("disk") || low.contains("drive"))
+                || s.cause == Cause::Memory && (low.contains("memory") || low.contains("paging"))
+            {
+                Kind
+            } else {
+                Other
+            }
+        }
+    };
+    let answer = |i: usize| {
+        let Some(gap) = of(i) else { return (Nothing, false) };
+        let (from, to) = (clock(gap.from), clock(gap.to));
+        // The key is pressed half a second after the planned end; the stall itself may end later.
+        let here = |(t, text): &&(i64, String)| {
+            if text.contains("MARK #") {
+                *t >= from && *t <= to + 1_500
+            } else {
+                *t >= from - 200 && *t <= to + 500
+            }
+        };
+        let said: String = log.iter().filter(here).map(|(_, text)| blamed_in(text)).collect();
+        let right = s.names_culprit(&said)
+            || s.cause.own_fault() && said.contains("look inside the app")
+            || s.cause == Cause::SlowNet && said.to_lowercase().contains("network");
+        let top = match first {
+            _ if right => Right,
+            Nothing if s.named(&said).contains(&"middle") => Middle,
+            Nothing if s.takes_processors() && said.contains("saturated") => Kind,
+            b => b,
+        };
+        let whole: String = log.iter().filter(here).map(|(_, t)| t.as_str()).collect();
+        (top, top == Right || !s.cause.own_fault() && (s.names_culprit(result) || s.names_culprit(&whole)))
+    };
+    // Its own stall entries outside every silence of the victim that blame an innocent program.
+    let alarm = |(t, text): &&(i64, String)| {
+        let inside = s.silences.iter().any(|g| *t >= clock(g.from) - 200 && *t <= clock(g.to) + 500);
+        text.contains("STALL #") && !inside && s.named(&blamed_in(text)).contains(&"innocent")
+    };
+    ((0..planned).map(answer).collect(), log.iter().filter(alarm).count())
+}
+
+impl Round {
+    /// Did the victim freeze at planned moment `i`?
+    pub fn froze(&self, i: usize) -> bool {
+        self.silences.iter().any(|s| s.planned == Some(i) && s.ms >= STALL_MS)
+    }
+    /// `proven`: the same round without the culprit's doing went smoothly.
+    pub fn rows(&self, proven: bool) -> Vec<Row> {
+        let row = |i: usize| Row {
+            seed: self.seed,
+            cause: self.cause,
+            contestant: self.contestant.clone(),
+            stall: i,
+            ms: self.silences.iter().find(|s| s.planned == Some(i)).map_or(0.0, |s| s.ms),
+            top: (proven && self.froze(i)).then_some(self.answers[i].0),
+            anywhere: self.answers[i].1,
+        };
+        (0..self.planned).map(row).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Clock: 10 ticks per ms; tick 0 is 12:00:00.000. The victim froze from second 10 to 11.
+    fn round(cause: &str, contestant: &str) -> Json {
+        let own = Cause::parse(cause).unwrap().own_fault();
+        let (victim, culprit) = if own { ("culprit", "innocent") } else { ("victim", "culprit") };
+        Json::parse(&format!(
+            r#"{{"seed":1,"cause":"{cause}","contestant":"{contestant}","stalls":1,"freq":10000,"trouble":null,
+            "clock":{{"qpc":0,"ms_of_day":43200000}},
+            "silences":[{{"planned":0,"from_qpc":100000,"to_qpc":110000,"ms":999.5}}],
+            "cast":[{{"part":"{victim}","name":"victimaa","pid":10}},{{"part":"{culprit}","name":"culpriba","pid":20}},
+                    {{"part":"middle","name":"middlema","pid":30}},{{"part":"innocent","name":"decoyabc","pid":40}}]}}"#
+        ))
+        .unwrap()
+    }
+    fn top(cause: &str, contestant: &str, file: &str) -> (Outcome, bool) {
+        let r = score(&round(cause, contestant), &[file.to_string()]).unwrap();
+        let row = &r.rows(true)[0];
+        (row.top.unwrap(), row.anywhere)
+    }
+
+    #[test]
+    fn lagcam_is_judged_by_its_own_words() {
+        let line = |culprit: &str, name: &str, pid: i64, sure: &str| {
+            format!(
+                r#"{{"t":"stall","victim":{{"name":"victimaa.exe","pid":10,"tid":1}},"from_qpc":100000,"to_qpc":110000,"culprit":"{culprit}","name":"{name}","pid":{pid},"sure":"{sure}","chain":[{{"who":"victimaa.exe","on":"middlema.exe"}}],"shares":[]}}"#
+            )
+        };
+        let ask = |cause: &str, l: String| top(cause, "lagcam", &l);
+        assert_eq!(ask("mutex", line("program", "culpriba.exe", 20, "Certain")), (Right, true));
+        assert_eq!(ask("mutex", line("program", "culpriba.exe", 20, "Unsure")).0, Nothing);
+        assert_eq!(ask("mutex", line("program", "decoyabc.exe", 40, "Likely")), (Innocent, false));
+        assert_eq!(ask("mutex", line("program", "chrome.exe", 77, "Likely")).0, Innocent);
+        assert_eq!(ask("chain-2", line("program", "middlema.exe", 30, "Likely")).0, Middle);
+        assert_eq!(ask("mutex", line("itself", "victimaa.exe", 10, "Likely")).0, VictimBlamed);
+        assert_eq!(ask("own-wait", line("itself", "victimaa.exe", 10, "Likely")).0, Right);
+        assert_eq!(ask("own-wait", line("unknown", "", 0, "Likely")), (Nothing, false));
+        assert_eq!(ask("slow-net", line("network", "", 0, "Likely")).0, Right);
+        assert_eq!(ask("mutex", line("driver", "x.sys", 0, "Likely")).0, Other);
+        assert_eq!(ask("mutex", String::new()), (Nothing, false));
+        // The answer to another freeze, or about another window, does not count for this one.
+        let l = line("program", "culpriba.exe", 20, "Certain");
+        assert_eq!(ask("mutex", l.replace("100000", "80000").replace("110000", "90000")).0, Nothing);
+        assert_eq!(ask("mutex", l.replace("\"pid\":10", "\"pid\":20")).0, Nothing);
+    }
+
+    #[test]
+    fn stuttometer_gets_the_benefit_of_the_doubt() {
+        let ask = |cause: &str, guess: &str, process: &str, pid: i64, evidence: i64| {
+            let report = format!(
+                r#"{{"trigger":{{"trigger_timestamp_qpc":110100}},"attribution":{{"tag":"X","pid":{pid},"process":"{process}"}},
+                "diagnoses":[{{"rank":1,"hypothesis":"{guess}","summary":"","evidence":[{{"pid":{evidence}}}]}}]}}"#
+            );
+            top(cause, "stut-full", &report).0
+        };
+        assert_eq!(ask("hog", "context_switch_interference", "culpriba.exe", 20, 10), Right);
+        assert_eq!(ask("hog", "context_switch_interference", "decoyabc.exe", 40, 10), Innocent);
+        assert_eq!(ask("disk-flood", "disk_io_stall", "victimaa.exe", 10, 20), Right);
+        assert_eq!(ask("disk-flood", "disk_io_stall", "victimaa.exe", 10, 10), Kind);
+        assert_eq!(ask("mutex", "gpu_pipeline_stall", "victimaa.exe", 10, 10), VictimBlamed);
+        assert_eq!(ask("own-work", "gpu_pipeline_stall", "victimaa.exe", 10, 10), Right);
+        assert_eq!(ask("own-work", "insufficient_evidence", "victimaa.exe", 10, 10), Nothing);
+        assert_eq!(ask("mutex", "insufficient_evidence", "Unknown", 0, 0), Nothing);
+    }
+
+    fn report(title: &str, evidence: &str, paragraph: &str) -> String {
+        format!("WTFIsStalling x\r\n====\r\nRESULT\r\n\r\n  >>> SUSPECT: something\r\n\r\n  WHAT THIS RUN FOUND\r\n\r\n  1. [MEDIUM] {title}\r\n       - {evidence}\r\n     What to try:\r\n       Close it.\r\n====\r\nDETAILS\r\n\r\nEVENT LOG (chronological)\r\n\r\n[12:00:11.500] MARK #1  you flagged a hitch; examining the 3 s before it\r\n{paragraph}\r\n")
+    }
+    const HINT: &str = "    -> If the hitch was real, look inside the app or at the GPU (frame pacing).";
+
+    #[test]
+    fn wtfis_is_right_in_the_title_the_evidence_or_the_paragraph() {
+        let ask = |cause: &str, title: &str, evidence: &str, paragraph: &str| top(cause, "wtfis-full", &report(title, evidence, paragraph)).0;
+        let held = "victimaa.exe  -  was held up";
+        assert_eq!(ask("hog", "culpriba.exe  -  program", "Was occupying the CPU", HINT), Right);
+        assert_eq!(ask("mutex", held, "It was woken by a thread in culpriba.exe.", HINT), Right);
+        assert_eq!(ask("chain-2", held, "It was woken by a thread in middlema.exe.", HINT), Middle);
+        // Both on one line and wrapped onto the next.
+        let waits = "    Kept waiting: victimaa.exe, the program in front, was blocked for 700 ms (waiting for a lock),";
+        assert_eq!(ask("mutex", "x.sys  -  a driver", "Blamed.", &format!("{waits} woken by culpriba.exe")), Right);
+        assert_eq!(ask("mutex", "x.sys  -  a driver", "Blamed.", &format!("{waits}\r\n        woken by culpriba.exe")), Right);
+        // Being held up is no accusation; a title is.
+        assert_eq!(ask("mutex", "decoyabc.exe  -  was held up", "It was blocked.", HINT), Nothing);
+        assert_eq!(ask("mutex", "decoyabc.exe  -  program", "Was occupying the CPU", HINT), Innocent);
+        assert_eq!(ask("mutex", "x.sys  -  a driver", "Blamed.", HINT), Other);
+        let verdict = "    VERDICT: CPUs were saturated (99% busy). Biggest consumer:\r\n             culpriba.exe (20) with 80% of all CPU time";
+        let stall = report("a", "b", verdict).replace("MARK #1  you flagged a hitch", "STALL #1  CPU starvation").replace("12:00:11.500", "12:00:10.100");
+        assert_eq!(top("hog", "wtfis-full", &stall).0, Right);
+        // The same verdict half a minute earlier is about something else.
+        assert_eq!(top("hog", "wtfis-full", &stall.replace("12:00:10.100", "11:59:40.100")).0, Other);
+    }
+
+    #[test]
+    fn own_fault_needs_the_victim_or_the_hint() {
+        let ask = |title: &str, evidence: &str, paragraph: &str| top("own-work", "wtfis-full", &report(title, evidence, paragraph)).0;
+        assert_eq!(ask("a", "b", HINT), Right);
+        assert_eq!(ask("victimaa.exe  -  was held up", "It was blocked for 700 ms.", ""), Nothing);
+        assert_eq!(ask("victimaa.exe  -  program", "Was occupying the CPU", ""), Right);
+        // For another program's fault the hint is no answer.
+        assert_eq!(top("mutex", "wtfis-full", &report("a", "b", HINT)).0, Other);
+    }
+
+    #[test]
+    fn a_stall_without_proof_or_too_short_is_void() {
+        let j = round("mutex", "lagcam");
+        assert!(score(&j, &[]).unwrap().rows(true)[0].top.is_some());
+        assert!(score(&j, &[]).unwrap().rows(false)[0].top.is_none());
+        let short = Json::parse(&j.to_string().replace("999.5", "60.5")).unwrap();
+        assert!(score(&short, &[]).unwrap().rows(true)[0].top.is_none());
+    }
+
+    #[test]
+    fn broken_answers_do_not_break_the_scorer() {
+        for c in ["lagcam", "wtfis-full", "stut-full"] {
+            for f in ["", "{", "[1,2", "\nRESULT\n  1. [", "EVENT LOG (chronological)\n[1:2] x\n[99:99:99.999", "{\"trigger\":{}}", "{\"t\":\"stall\"}"] {
+                assert_eq!(top("mutex", c, f).0, Nothing, "{c} {f}");
+            }
+        }
+    }
+}

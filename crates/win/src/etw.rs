@@ -19,8 +19,11 @@ pub fn names(real: bool) -> [String; 2] {
     ["Recorder", "Delays"].map(|n| format!("{PRODUCT}{test} {n}"))
 }
 
-/// Ring + delay session stay under 32 MB together.
-const RING_KB: u32 = 32 * 1024 - 256;
+/// 4 MB per processor, because more processors make more events: 16 MB at least, 32 MB (with the delay
+/// session) at most. A look must reach back over a freeze of 5 s and a second of waiting for the report.
+fn ring_kb(cpus: u32) -> u32 {
+    (cpus * 4 * 1024).clamp(16 * 1024, 32 * 1024 - 256)
+}
 /// Practically never: nobody is there to feel a freeze. (0 would mean Windows' default of one second.)
 pub const AWAY_FLUSH_S: u32 = 3600;
 const FLAGS: u32 = EVENT_TRACE_FLAG_CSWITCH
@@ -129,8 +132,8 @@ impl Session {
             p.LogFileMode = EVENT_TRACE_BUFFERING_MODE | EVENT_TRACE_SYSTEM_LOGGER_MODE | EVENT_TRACE_STOP_ON_HYBRID_SHUTDOWN;
             p.EnableFlags = FLAGS;
             p.BufferSize = kb;
-            p.MinimumBuffers = RING_KB / kb;
-            p.MaximumBuffers = RING_KB / kb;
+            p.MinimumBuffers = ring_kb(cpus) / kb;
+            p.MaximumBuffers = ring_kb(cpus) / kb;
         })
         .map(|s| s.0)
         .map_err(|rc| match rc {

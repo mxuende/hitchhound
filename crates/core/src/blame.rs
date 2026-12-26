@@ -66,6 +66,8 @@ struct Quest {
     since: Ns,
     until: Ns,
     depth: u8,
+    /// Believe in clients only if they came back again and again.
+    strict: bool,
 }
 
 pub struct Blame<'a> {
@@ -83,6 +85,7 @@ pub struct Blame<'a> {
     relations: Map<Prog, Relations>,
     speeds: Map<u32, Speed>,
     last_clients: Option<(Th, Ns, Ns, Vec<(Th, f64)>)>,
+    bosses: Map<(Th, u32), (Actor, Th)>,
     /// Per program: how new its processor use is, 0.3 (as always) to 1 (only now).
     fresh: Map<Prog, f64>,
 }
@@ -107,10 +110,11 @@ impl<'a> Blame<'a> {
             relations: Map::default(),
             speeds: Map::default(),
             last_clients: None,
+            bosses: Map::default(),
             fresh: Map::default(),
         };
         b.compare_with_before(from, to);
-        let q = Quest { asker: NOBODY, since: from, until: to, depth: 0 };
+        let q = Quest { asker: NOBODY, since: from, until: to, depth: 0, strict: false };
         b.walk(victim, from.max(ix.start), to.min(ix.end), 0, q);
         b
     }
@@ -285,7 +289,7 @@ impl<'a> Blame<'a> {
         if !relay && by < INTERRUPT {
             let how = if self.asked(th, by, g0, tw) || self.usually_asks(th, by) { How::SlowAnswer } else { How::HeldLock };
             let n = self.step(at, self.actor(by), how);
-            let deeper = Quest { asker: th, since: a, until: tw, depth: q.depth + 1 };
+            let deeper = Quest { asker: th, since: a, until: tw, depth: q.depth + 1, strict: false };
             return self.walk(by, a, b, n, deeper);
         }
         // long driver routines right up to the wake-up held it back
@@ -331,7 +335,7 @@ impl<'a> Blame<'a> {
         match asked {
             Some(x) => {
                 let n = self.step(at, self.actor(x), How::SlowAnswer);
-                self.walk(x, a, b, n, Quest { asker: th, since: a, until: b, depth: q.depth + 4 });
+                self.walk(x, a, b, n, Quest { asker: th, since: a, until: b, depth: q.depth + 4, strict: false });
             }
             None => self.lost_track(at, len(a, b)),
         }
@@ -363,13 +367,13 @@ impl<'a> Blame<'a> {
         };
         // who had the processors meanwhile: the one it got in the end, and all others
         let cpus = if span < 50_000.0 { home..home + 1 } else { 0..ix.cpus.len() };
-        let mut users: Vec<(Actor, Th, f64, bool)> = vec![];
+        let mut users: Vec<User> = vec![];
         let (mut at_home, mut elsewhere) = (0.0, 0.0);
         for c in cpus.clone() {
             let mut busy = 0.0;
             for (x, y, m) in ix.driver_on(c, a, b) {
                 busy += len(x, y);
-                add(&mut users, (self.routine(m), NOBODY, len(x, y), c == home));
+                add(&mut users, self.routine(m), NOBODY, len(x, y), c == home);
             }
             for r in ix.on_cpu(c, a, b) {
                 let (x, y) = (r.a.max(a), r.b.min(b));
@@ -384,7 +388,7 @@ impl<'a> Blame<'a> {
                 if let Actor::Prog(p) = who {
                     weight *= self.fresh.get(&p).copied().unwrap_or(1.0);
                 }
-                add(&mut users, (who, hand, t * weight, c == home));
+                add(&mut users, who, hand, t * weight, c == home);
             }
             if c == home { at_home = busy } else { elsewhere += busy }
         }
@@ -393,19 +397,20 @@ impl<'a> Blame<'a> {
         let bound = others == 0.0 || (at_home > 0.8 * span && elsewhere < 0.7 * others);
         let mut sum = 0.0;
         for u in &mut users {
-            u.2 *= if u.3 { 2.0 } else if bound { 0.0 } else { 1.0 };
-            sum += u.2;
+            u.ns *= if u.flag { 2.0 } else if bound { 0.0 } else { 1.0 };
+            sum += u.ns;
         }
         let full = if bound || others == 0.0 { at_home / span } else { ((at_home + elsewhere) / (others + span)).max(at_home / span) };
         // a processor was free and it still did not run: the system held it back, or we do not know
         let explained = if full > 0.8 { span } else { span * full };
         if sum > 0.0 {
-            for (who, hand, w, _) in users {
-                if who == Actor::Prog(self.me) {
-                    self.charge_me(at, How::OwnWork, explained * w / sum);
+            for u in users {
+                let ns = explained * u.ns / sum;
+                if u.who == Actor::Prog(self.me) {
+                    self.charge_me(at, How::OwnWork, ns);
                 } else {
-                    let n = self.step(at, who, if matches!(who, Actor::Driver(_)) { How::DriverHeldCpu } else { How::TookProcessor });
-                    self.charge(n, hand, explained * w / sum);
+                    let n = self.step(at, u.who, if matches!(u.who, Actor::Driver(_)) { How::DriverHeldCpu } else { How::TookProcessor });
+                    self.charge_servant(n, u.hand, ns, u.ns > 0.2 * sum, a, b);
                 }
             }
         }
@@ -442,16 +447,41 @@ impl<'a> Blame<'a> {
         }
     }
 
-    /// Kernel workers do other people's work: whose?
-    fn behind(&self, th: Th, t: Ns, hops: u8) -> (Actor, Th) {
+    /// Kernel workers do other people's work: whose? Whoever woke this one last. Waiting for a disk request
+    /// in between does not end a job, being started by a timer or a device does.
+    fn behind(&mut self, th: Th, t: Ns, hops: u8) -> (Actor, Th) {
         let ix = self.ix;
         if ix.sort(th) != Sort::Kernel {
             return (self.actor(th), th);
         }
-        match ix.last_woken(th, t) {
-            Some(w) if w.by < INTERRUPT && w.by != th && hops < 6 && t - w.t < 5_000 * MS => self.behind(w.by, w.t, hops + 1),
-            _ => (Actor::System, NOBODY),
+        let me = &ix.threads[th as usize];
+        let last = me.woken.partition_point(|w| ix.wakes[*w as usize].t <= t);
+        let mut found = (Actor::System, NOBODY);
+        let mut k = last;
+        while k > 0 && last - k < 5_000 {
+            k -= 1;
+            if let Some(f) = self.bosses.get(&(th, k as u32)) {
+                found = *f;
+                break;
+            }
+            let w = ix.wakes[me.woken[k] as usize];
+            if t.saturating_sub(w.t) > 5_000 * MS {
+                break;
+            }
+            if w.by < INTERRUPT && w.by != th {
+                if hops < 6 {
+                    found = self.behind(w.by, w.t, hops + 1);
+                }
+                break;
+            }
+            if self.finished(&me.ios, w.t.saturating_sub(5_000 * MS), w.t, MS).is_none() {
+                break;
+            }
         }
+        if last > 0 {
+            self.bosses.insert((th, last as u32 - 1), found);
+        }
+        found
     }
 
     // ---- somebody's own doing -------------------------------------------------------------
@@ -489,6 +519,24 @@ impl<'a> Blame<'a> {
             } else {
                 let n = self.step(at, self.actor(client), How::KeptHelperBusy);
                 self.charge(n, client, ns * part);
+            }
+        }
+        self.charge(at, th, ns * left.max(0.0));
+    }
+
+    /// `th` used up a processor or the disk. If it did so on the repeated orders of others, they pay.
+    fn charge_servant(&mut self, at: usize, th: Th, ns: f64, matters: bool, a: Ns, b: Ns) {
+        let mut left = 1.0;
+        if matters && th < INTERRUPT && self.ix.sort(th) == Sort::User {
+            let q = Quest { asker: NOBODY, since: a.min(b.saturating_sub(300 * MS)).max(self.ix.start), until: b, depth: 1, strict: true };
+            for (client, part) in self.clients(th, q) {
+                left -= part;
+                if self.ix.prog(client) == self.me {
+                    self.charge_me(at, How::OwnWork, ns * part);
+                } else {
+                    let n = self.step(at, self.actor(client), How::KeptHelperBusy);
+                    self.charge(n, client, ns * part);
+                }
             }
         }
         self.charge(at, th, ns * left.max(0.0));
@@ -533,10 +581,15 @@ impl<'a> Blame<'a> {
         // time that is certainly not the helper's own idea, but we cannot tell yet whose
         let mut open = if queued { tail } else { 0.0 };
         let mut regulars = 0.0;
+        if q.strict {
+            found.retain(|f| f.answers >= 3);
+        }
         for f in &mut found {
             f.trust = self.serves(p, f.prog);
-            // one answer proves no flood: the helper may simply have been slow with it
-            let sure = [0.5, 0.5, 0.75, 1.0][f.answers.min(3)];
+            // One answer proves no flood: the helper may simply have been slow with it. All the more
+            // if the client is a regular whose earlier questions did no harm.
+            let regular = self.relations.get(&p).and_then(|r| r.with.get(&f.prog)).is_some_and(|x| x.came >= 3.0);
+            let sure = if regular { [0.2, 0.2, 0.4, 1.0] } else { [0.5, 0.5, 0.75, 1.0] }[f.answers.min(3)];
             out.push((f.th, f.ns * f.trust * sure / whole));
             open += f.ns * f.trust * (1.0 - sure);
             if f.answers >= 3 {
@@ -547,7 +600,7 @@ impl<'a> Blame<'a> {
             for (f, o) in found.iter().zip(&mut out).filter(|(f, _)| f.answers >= 3) {
                 o.1 += open * f.trust * f.ns / regulars / whole;
             }
-        } else if let Some(x) = starter.filter(|x| queued && found.len() <= 1 && ix.prog(*x) != p && *x != q.asker && ix.sort(*x) == Sort::User) {
+        } else if let Some(x) = starter.filter(|x| queued && !q.strict && found.len() <= 1 && ix.prog(*x) != p && *x != q.asker && ix.sort(*x) == Sort::User) {
             // somebody set it to work before the asker came, and it never answered: a pile of orders, or one it is stuck with?
             let ran = self.ran(x, began, q.until);
             let part = tail / whole * self.serves(p, ix.prog(x)) * if ran > 0.1 * whole { 0.85 } else { 0.4 };
@@ -574,12 +627,10 @@ impl<'a> Blame<'a> {
                 if r.b <= t {
                     let wake = self.woken(th, r.b, next, r.a);
                     let tw = wake.map_or(next, |w| w.t);
-                    if tw > t {
-                        return (t, None);
-                    }
-                    // a short breath or a disk request belongs to the work
-                    if tw - r.b >= MS && !matches!(why, Why::Io | Why::PageIn) {
-                        return (tw, wake.map(|w| w.by).filter(|w| *w < INTERRUPT));
+                    // a short breath, a disk request or a question to somebody else belongs to the work
+                    let work = tw - r.b < MS || matches!(why, Why::Io | Why::PageIn) || self.finished(&ix.threads[th as usize].ios, r.b, tw, MS / 5).is_some() || self.answered(th, &r, wake);
+                    if !work {
+                        return if tw > t { (t, None) } else { (tw, wake.map(|w| w.by).filter(|w| *w < INTERRUPT)) };
                     }
                 }
             }
@@ -587,6 +638,17 @@ impl<'a> Blame<'a> {
             k -= 1;
         }
         (began, None)
+    }
+
+    /// Did the wake-up after run `r` come from a program that `th` had turned to during that run?
+    fn answered(&self, th: Th, r: &Run, wake: Option<Wake>) -> bool {
+        let ix = self.ix;
+        let Some(by) = wake.map(|w| w.by).filter(|w| *w < INTERRUPT) else { return false };
+        let (p, w) = (ix.prog(by), &ix.threads[th as usize].wakes);
+        let k = w.partition_point(|w| ix.wakes[*w as usize].t < r.a);
+        // the last one it turned to: whoever it answered before that was a client
+        let last = w[k..].iter().map(|w| ix.wakes[*w as usize]).take_while(|x| x.t <= r.b).last();
+        last.is_some_and(|x| ix.prog(x.target) == p && r.b - x.t < MS / 5) && ix.prog(th) != p
     }
 
     /// Processor time of `th` between `a` and `b`.
@@ -693,7 +755,7 @@ impl<'a> Blame<'a> {
     }
 
     /// Everybody's demand on the disk while `io` was under way, in ns of disk time.
-    fn demand(&mut self, io: &Io, since: Ns, tw: Ns) -> (Speed, Vec<(Actor, Th, f64, bool)>) {
+    fn demand(&mut self, io: &Io, since: Ns, tw: Ns) -> Vec<User> {
         let ix = self.ix;
         let s = self.speed(io.dev);
         let mut users = vec![];
@@ -710,14 +772,14 @@ impl<'a> Blame<'a> {
                 self.budget = self.budget.saturating_sub(1);
                 let cost = s.seek + x.bytes as f64 * s.per_byte;
                 let (who, hand) = self.asker_of(&x);
-                add(&mut users, (who, hand, cost, x.paging));
+                add(&mut users, who, hand, cost, x.paging);
             }
         }
-        (s, users)
+        users
     }
 
     /// Who wanted this request? Kernel workers write what programs left behind.
-    fn asker_of(&self, x: &Io) -> (Actor, Th) {
+    fn asker_of(&mut self, x: &Io) -> (Actor, Th) {
         let (who, hand) = self.behind(x.th, x.a, 0);
         if who != Actor::System {
             return (who, hand);
@@ -735,25 +797,25 @@ impl<'a> Blame<'a> {
         let io = ix.ios[io as usize];
         let since = io.a.min(g0).max(g0.saturating_sub(2_000 * MS));
         let took = len(since, tw);
-        let (_, users) = self.demand(&io, since, tw);
+        let users = self.demand(&io, since, tw);
         let own = Actor::Prog(ix.prog(th));
-        let total: f64 = users.iter().map(|u| u.2).sum();
+        let total: f64 = users.iter().map(|u| u.ns).sum();
         let span = len(a, b);
         if total <= 0.0 {
             return self.lost_track(at, span);
         }
         // far slower than all the open requests together can explain: the disk itself
         let explained = if took > 3.0 * total + 2e6 { total / took } else { 1.0 };
-        for (who, hand, cost, paging) in users {
-            let ns = span * explained * cost / total;
-            if who == own || who == Actor::Prog(self.me) || hand == th {
+        for u in users {
+            let ns = span * explained * u.ns / total;
+            if u.who == own || u.who == Actor::Prog(self.me) || u.hand == th {
                 self.own(th, a, b, ns, How::OwnWait, at, q);
-            } else if paging {
+            } else if u.flag {
                 let n = self.step(at, Actor::Memory, How::AteMemory);
-                self.charge(n, hand, ns);
+                self.charge(n, u.hand, ns);
             } else {
-                let n = self.step(at, who, How::FloodedDisk);
-                self.charge(n, hand, ns);
+                let n = self.step(at, u.who, How::FloodedDisk);
+                self.charge_servant(n, u.hand, ns, u.ns > 0.2 * total, since, tw);
             }
         }
         if explained < 1.0 {
@@ -770,10 +832,10 @@ impl<'a> Blame<'a> {
         // the page came late because somebody else (who is not short of memory) keeps the disk busy
         if let Some(io) = self.finished(&ix.threads[th as usize].ios, g0, tw, 2 * MS) {
             let x = ix.ios[io as usize];
-            let (_, users) = self.demand(&x, x.a.min(g0), tw);
+            let users = self.demand(&x, x.a.min(g0), tw);
             let me = self.actor(th);
-            let others: f64 = users.iter().filter(|u| !u.3 && u.0 != me).map(|u| u.2).sum();
-            let pages: f64 = users.iter().filter(|u| u.3).map(|u| u.2).sum();
+            let others: f64 = users.iter().filter(|u| !u.flag && u.who != me).map(|u| u.ns).sum();
+            let pages: f64 = users.iter().filter(|u| u.flag).map(|u| u.ns).sum();
             if others > 0.5 * len(g0, tw) && others > 3.0 * pages {
                 return self.disk(th, io, g0, tw, a, b, at, q);
             }
@@ -852,9 +914,24 @@ enum Outside {
     Unclear,
 }
 
-fn add(users: &mut Vec<(Actor, Th, f64, bool)>, x: (Actor, Th, f64, bool)) {
-    match users.iter_mut().find(|u| u.0 == x.0 && u.3 == x.3) {
-        Some(u) => u.2 += x.2,
-        None => users.push(x),
+/// Somebody who used a processor or the disk while others waited for it.
+struct User {
+    who: Actor,
+    /// The thread that used most, and how much that was.
+    hand: Th,
+    most: f64,
+    ns: f64,
+    flag: bool,
+}
+
+fn add(users: &mut Vec<User>, who: Actor, hand: Th, ns: f64, flag: bool) {
+    match users.iter_mut().find(|u| u.who == who && u.flag == flag) {
+        Some(u) => {
+            u.ns += ns;
+            if ns > u.most {
+                (u.hand, u.most) = (hand, ns);
+            }
+        }
+        None => users.push(User { who, hand, most: ns, ns, flag }),
     }
 }

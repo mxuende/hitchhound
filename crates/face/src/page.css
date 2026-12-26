@@ -24,7 +24,7 @@ p { margin: 0; }
 button { font: inherit; cursor: pointer; }
 a { color: inherit; text-underline-offset: 3px; }
 
-.why { font-size: clamp(19px, 2.3vw, 24px); line-height: 1.55; max-width: 36em; margin-top: 14px; overflow-wrap: anywhere; }
+.why { font-size: clamp(19px, 2.3vw, 24px); line-height: 1.55; max-width: 36em; margin-top: 14px; text-wrap: pretty; overflow-wrap: anywhere; }
 .sure { color: var(--soft); margin-top: 10px; }
 
 /* The replay: each program is a lane, the right edge is the stop line. */
@@ -38,11 +38,11 @@ figure.road { padding: 14px clamp(16px, 3vw, 28px) 16px; }
 .end { text-anchor: end; }
 .road .end0, .road .end1 { font: 14px var(--text); fill: var(--paint-soft); }
 .end1 { text-anchor: end; }
+.narrow { display: none; }
 .queue { fill: var(--queue); }
 .lead { fill: var(--lead); }
 .unknown { fill: url(#unknown); stroke: var(--queue); }
 .hatch { fill: var(--queue); }
-.empty { fill: none; stroke: var(--queue); stroke-dasharray: 22 16; }
 .warn { fill: var(--lead); stroke: var(--lead); stroke-width: 2; stroke-linejoin: round; }
 .bang { stroke: #1c2023; stroke-width: 2.4; stroke-linecap: round; fill: none; }
 .mark { stroke: var(--paint); stroke-opacity: .28; stroke-width: 2; stroke-dasharray: 22 16; }
@@ -57,7 +57,7 @@ figcaption button { background: none; border: 0; padding: 4px 0; color: var(--pa
 
 #advice { margin-top: 40px; scroll-margin-top: 20px; }
 .tips { margin: 14px 0 0; padding: 0; list-style: none; display: grid; gap: 22px; }
-.tips p { max-width: 44em; }
+.tips p { max-width: 44em; text-wrap: pretty; }
 .links { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; font-size: 15px; color: var(--soft); }
 .button, .tools button { display: inline-block; padding: 7px 16px; border: 0; border-radius: 6px; background: var(--ink); color: var(--ground); text-decoration: none; font-size: 15px; line-height: 1.5; }
 .raw { margin-top: 28px; color: var(--soft); font-size: 15px; }
@@ -96,15 +96,17 @@ figcaption button { background: none; border: 0; padding: 4px 0; color: var(--pa
 .past { margin-top: 64px; }
 .past details { border-top: 1px solid var(--line); }
 .past h2 { margin-bottom: 14px; }
-.past details:last-child { border-bottom: 1px solid var(--line); }
+.past > details:last-child { border-bottom: 1px solid var(--line); }
 .past summary { cursor: pointer; padding: 12px 0; }
 .past summary span { color: var(--soft); margin-left: 10px; }
 .past ul { list-style: none; margin: 0; padding: 0 0 18px; }
-.past li { display: grid; grid-template-columns: 56px minmax(0, 13em) 5.5em minmax(0, 1fr); gap: 0 16px; padding: 5px 0; }
-.past time, .past .t { font-variant-numeric: tabular-nums; }
+.past li { display: grid; grid-template-columns: 56px minmax(0, 12em) 5.5em minmax(0, 1fr); gap: 0 16px; padding: 5px 0; }
+.past time, .past .t { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .past time, .past .w { color: var(--soft); }
 .past li b { font-weight: 600; overflow-wrap: anywhere; }
 .past .w { overflow-wrap: anywhere; }
+
+.older > details { margin-left: 22px; }
 
 footer { margin-top: 56px; padding-bottom: 48px; font-size: 14px; color: var(--soft); }
 
@@ -112,6 +114,8 @@ footer { margin-top: 56px; padding-bottom: 48px; font-size: 14px; color: var(--s
   .week { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 620px) {
+  .wide { display: none; }
+  .narrow { display: inline; }
   .past li { grid-template-columns: 52px minmax(0, 1fr) auto; padding: 8px 0; gap: 0 12px; }
   .past .w { grid-column: 2 / -1; }
   .plate h2 { font-size: 27px; }

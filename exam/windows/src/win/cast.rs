@@ -205,14 +205,22 @@ fn culprit(o: Orders) -> Result<Play, String> {
                     let starter = |_| {
                         let exe = exe.clone();
                         std::thread::spawn(move || {
+                            let mut pids = Vec::new();
                             while qpc() < end {
                                 let child = std::process::Command::new(&exe).arg("25").stdin(std::process::Stdio::null()).spawn();
-                                let _ = child.map(|mut c| c.wait());
+                                if let Ok(mut c) = child {
+                                    pids.push(Json::from(i64::from(c.id())));
+                                    let _ = c.wait();
+                                }
                             }
+                            pids
                         })
                     };
                     if !o.silent {
-                        together((0..3 * n).map(starter).collect());
+                        let all: Vec<_> = (0..3 * n).map(starter).collect();
+                        let pids = all.into_iter().filter_map(|t| t.join().ok()).flatten().collect();
+                        // For the scorer: a name can no longer be looked up once the child is gone.
+                        println!("{}", Json::obj([("children", Json::Arr(pids))]));
                     }
                 })
             })

@@ -241,6 +241,12 @@ pub fn kind(raw: &str) -> Kind {
     PROGRAMS.iter().find(|p| p.0 == k).map_or(Other, |p| p.3)
 }
 
+/// Is the program in our table? If not, its name comes from the user's computer and may be private.
+pub fn known(raw: &str) -> bool {
+    let k = key(raw);
+    PROGRAMS.iter().any(|p| p.0 == k)
+}
+
 /// What an ordinary person calls this program. Never empty; an unknown name is at most 24 columns wide.
 pub fn program(raw: &str, lang: Lang) -> String {
     let k = key(raw);

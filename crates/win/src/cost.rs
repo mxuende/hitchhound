@@ -132,6 +132,13 @@ fn job(rounds: u32, spin: u32) -> (f64, u64) {
     ((qpc() - start) as f64 / freq() as f64, pairs as u64 * rounds as u64 * 2)
 }
 
+/// For `record --load`: the worst case for a recorder, nothing but hand-overs, until `end`.
+pub fn load(end: std::time::Instant) {
+    while std::time::Instant::now() < end {
+        job(2_000, 100);
+    }
+}
+
 /// `slowdown --pairs N`: the same work without and with the recording, in the order AB BA AB ...
 pub fn slow(args: &[String]) -> Result<Vec<String>, String> {
     let pairs: usize = option(args, "--pairs").and_then(|s| s.parse().ok()).unwrap_or(40);

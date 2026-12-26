@@ -79,7 +79,7 @@ pub struct Mode {
 }
 
 impl Mode {
-    /// `rec`, or a comma list: off two switch waking nocmd tgid drivers calls clock=x mb=n live live=ms
+    /// `rec`, or a comma list: off two switch waking names tgid drivers calls clock=x mb=n live live=ms
     pub fn new(name: &str) -> Result<Mode, String> {
         let mut s = Setup { name: "lagcam_cost", ..Default::default() };
         let mut events = rec::EVENTS.to_vec();
@@ -97,7 +97,7 @@ impl Mode {
                     "waking" => events = vec!["sched/sched_waking"],
                     "drivers" => events.extend(rec::DRIVERS),
                     "calls" => events.extend(["raw_syscalls/sys_enter", "raw_syscalls/sys_exit"]),
-                    "nocmd" => s.record_cmd = false,
+                    "names" => s.record_cmd = true,
                     "tgid" => s.record_tgid = true,
                     "live" => live = Some(1000),
                     _ => return Err(format!("unknown word: {w}")),
@@ -233,13 +233,26 @@ impl Dial {
         let cpus = rec::cpu_count();
         // about two events per turn: one wake-up, one switch
         let turn_ns = if rate == 0 { 0.0 } else { 2e9 * cpus as f64 / rate as f64 };
-        let units = (((turn_ns - 1500.0) / work_ns()).max(0.0)) as u64;
-        let turns = (ms as f64 * 1e6 / turn_ns.max(1500.0) / 2.0) as u32;
+        let mut units = (((turn_ns - 1500.0) / work_ns()).max(0.0)) as u64;
+        let mut turns = ((ms as f64 * 1e6 / turn_ns.max(1500.0) / 2.0) as u32).max(1);
+        // the first guess is off because hand-overs cost time too: try, correct, twice
+        for _ in 0..2 {
+            let d = Dial::with(units, turns);
+            let per_turn = (0..7).map(|_| d.block().1).fold(f64::MAX, f64::min) / f64::from(turns) / 2.0;
+            if rate > 0 {
+                units = (units as f64 * turn_ns / per_turn) as u64;
+            }
+            turns = ((ms as f64 * 1e6 / if rate > 0 { turn_ns } else { per_turn } / 2.0) as u32).max(1);
+        }
+        Dial::with(units, turns)
+    }
+    fn with(units: u64, turns: u32) -> Dial {
+        let cpus = rec::cpu_count();
         let s = Arc::new(Shared {
             go: AtomicU32::new(0),
             left: AtomicU32::new(0),
             turn: (0..cpus).map(|_| AtomicU32::new(0)).collect(),
-            turns: turns.max(1),
+            turns,
             units,
             cpu_ns: AtomicU64::new(0),
             wall_ns: AtomicU64::new(0),
@@ -390,7 +403,8 @@ impl Drop for Soak {
 
 // ---------- pairs ----------
 
-/// Runs `pairs` pairs of (off, on) in random order. Gives per pair (off, on, events during on, seconds of on).
+/// Rounds of four blocks, off-on-on-off or the other way round (random), so that a machine that is
+/// slowly getting faster or slower cancels out. Gives per round (off, on, events during on, seconds of on).
 fn pairs(m: &Mode, n: usize, secs: f64, mut block: impl FnMut() -> f64) -> Vec<(f64, f64, f64, f64)> {
     let mut r = Rng(now() | 1);
     let mut v = vec![];
@@ -399,17 +413,17 @@ fn pairs(m: &Mode, n: usize, secs: f64, mut block: impl FnMut() -> f64) -> Vec<(
     while v.len() < n && now() < end && !sys::stopped() {
         let first = r.below(2) == 1;
         let (mut off, mut on, mut ev, mut took) = (0.0, 0.0, 0.0, 0.0);
-        for k in [first, !first] {
+        for k in [first, !first, !first, first] {
             m.on(k);
             // let the kernel finish patching itself before the clock starts
             std::thread::sleep(Duration::from_millis(2));
             if k {
                 let (c, t) = (m.count(), now());
-                on = block();
-                took = (now() - t) as f64 / 1e9;
-                ev = (m.count() - c) as f64;
+                on += block() / 2.0;
+                took += (now() - t) as f64 / 1e9;
+                ev += (m.count() - c) as f64;
             } else {
-                off = block();
+                off += block() / 2.0;
             }
         }
         m.on(false);
@@ -440,31 +454,29 @@ pub fn dial(rate: u64, mode: &str, secs: f64, ms: u64, raw: Option<&str>) -> Res
     let mut wall = vec![];
     let v = pairs(&m, 100_000, secs, || { let (c, w) = d.block(); wall.push(w); c });
     save(raw, &format!("dial {rate} {mode}"), &v);
-    let cpus = rec::cpu_count() as f64;
     let slow: Vec<f64> = v.iter().map(|p| p.1 / p.0 - 1.0).collect();
-    let per: Vec<f64> = v.iter().filter(|p| p.2 > 0.0).map(|p| (p.1 - p.0) / p.2).collect();
+    let per: Vec<f64> = v.iter().filter(|p| p.2 > 0.0).map(|p| (p.1 - p.0) * 2.0 / p.2).collect();
     let rate = summary(&v.iter().map(|p| p.2 / p.3).collect::<Vec<_>>()).0;
     let (n, a, b) = summary(&per);
     let live = m.live.as_ref().map(|l| format!("; reader {:.0} ns/event of its own", l.cpu_ns.load(Relaxed) as f64 / l.events.load(Relaxed).max(1) as f64)).unwrap_or_default();
-    Ok(format!("dial {rate:.0}/s {mode}: {} pairs, block {:.1} ms, slower by {}, per event {n:.0} ns [{a:.0} .. {b:.0}]{live} (cpus {cpus})\n", v.len(), summary(&wall).0 / 1e6, pct(&slow)))
+    Ok(format!("dial {rate:.0}/s {mode}: {} rounds, block {:.1} ms, slower by {}, per event {n:.0} ns [{a:.0} .. {b:.0}]{live}\n", v.len(), summary(&wall).0 / 1e6, pct(&slow)))
 }
 
 /// `cost soak <idle|office|heavy> <mode>`: share of the whole machine that recording takes away.
 pub fn soak(load: &str, mode: &str, secs: f64, ms: u64, raw: Option<&str>) -> Result<String, String> {
     let (wakes, us) = match load { "idle" => (0, 0.0), "office" => (1700, 100.0), "busy" => (7000, 100.0), "heavy" => (20_000, 80.0), _ => return Err("load: idle, office, busy or heavy".into()) };
+    let cpus = rec::cpu_count() as f64;
+    // by the timetable: the work itself plus about 5 microseconds around every wake-up
+    let free = 1.0 - wakes as f64 * (us + 5.0) / 1e6 / cpus;
     let m = Mode::new(mode)?;
-    // the empty machine tells how much one second of the whole machine is worth
-    let empty = Soak::new(0, 0.0, ms);
-    let full = (0..5).map(|_| empty.block(ms)).fold(0.0, f64::max);
-    drop(empty);
     let s = Soak::new(wakes, us, ms);
     let v = pairs(&m, 100_000, secs, || s.block(ms));
     save(raw, &format!("soak {load} {mode}"), &v);
-    let lost: Vec<f64> = v.iter().map(|p| (p.0 - p.1) / full).collect();
+    let lost: Vec<f64> = v.iter().map(|p| (1.0 - p.1 / p.0) * free).collect();
     let rate = summary(&v.iter().map(|p| p.2 / p.3).collect::<Vec<_>>()).0;
-    let per: Vec<f64> = v.iter().filter(|p| p.2 > 0.0).map(|p| (p.0 - p.1) / full * p.3 * 1e9 * rec::cpu_count() as f64 / p.2).collect();
+    let per: Vec<f64> = v.iter().filter(|p| p.2 > 0.0).map(|p| (1.0 - p.1 / p.0) * free * p.3 * 1e9 * cpus / p.2).collect();
     let (n, a, b) = summary(&per);
-    Ok(format!("soak {load} {mode}: {} pairs of {ms} ms, {rate:.0} events/s, takes {} of the whole machine, per event {n:.0} ns [{a:.0} .. {b:.0}], machine otherwise {:.0}% free\n", v.len(), pct(&lost), summary(&v.iter().map(|p| p.0 / full).collect::<Vec<_>>()).0 * 100.0))
+    Ok(format!("soak {load} {mode}: {} rounds of {ms} ms, {rate:.0} events/s, takes {} of the whole machine, per event {n:.0} ns [{a:.0} .. {b:.0}], machine otherwise {:.0}% free\n", v.len(), pct(&lost), free * 100.0))
 }
 
 /// `cost job <mode> <seconds> <shell command>`: any real job, wall time.
@@ -481,5 +493,5 @@ pub fn job(mode: &str, secs: f64, cmd: &str, raw: Option<&str>) -> Result<String
     }
     save(raw, &format!("job {mode}"), &v);
     let slow: Vec<f64> = v.iter().map(|p| p.1 / p.0 - 1.0).collect();
-    Ok(format!("job {mode}: {} pairs of {:.0} ms, {:.0} events/s, slower by {}\n", v.len(), summary(&v.iter().map(|p| p.0 / 1e6).collect::<Vec<_>>()).0, summary(&v.iter().map(|p| p.2 / p.3).collect::<Vec<_>>()).0, pct(&slow)))
+    Ok(format!("job {mode}: {} rounds of {:.0} ms, {:.0} events/s, slower by {}\n", v.len(), summary(&v.iter().map(|p| p.0 / 1e6).collect::<Vec<_>>()).0, summary(&v.iter().map(|p| p.2 / p.3).collect::<Vec<_>>()).0, pct(&slow)))
 }

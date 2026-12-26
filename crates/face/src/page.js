@@ -15,11 +15,11 @@
   if (!save || !sign) return;
   save.hidden = hint.hidden = false;
   sign.querySelectorAll(".who").forEach(function (b) {
-    var name = b.textContent;
     b.onclick = function () {
-      var hide = b.getAttribute("aria-pressed") !== "true";
-      b.setAttribute("aria-pressed", hide);
-      b.textContent = hide ? hint.dataset.hidden : name;
+      var other = b.dataset.other;
+      b.dataset.other = b.textContent;
+      b.textContent = other;
+      b.setAttribute("aria-pressed", b.getAttribute("aria-pressed") !== "true");
     };
   });
   // Draws the sign, and only the sign, into a picture. Nothing leaves the page.

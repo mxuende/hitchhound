@@ -14,6 +14,8 @@ const MAX_RATIO: usize = 32;
 /// An event this many ticks older than the start of its buffer is a leftover from the
 /// buffer's last use, in space that was taken but not filled when the buffer was saved.
 const LEFTOVER: u64 = 1_000_000;
+/// No buffer covers more ticks than this (a day and more at 10 MHz).
+const LONGEST: u64 = 1 << 40;
 /// `Event::hook` of events that are not kernel events.
 pub const NO_HOOK: u16 = 0xffff;
 /// `Event::tid` when the header does not say.
@@ -202,7 +204,8 @@ impl<'a> File<'a> {
         let mut seen: Vec<(u64, u16, usize)> = vec![];
         let (mut at, mut lost_at) = (0, None);
         while at + BUF <= bytes.len() {
-            let Some(h) = head(bytes, at) else {
+            // After damage any bytes might pass for a header, so an event must follow it too.
+            let Some(h) = head(bytes, at).filter(|h| lost_at.is_none() || event_follows(&bytes[at..], h)) else {
                 // Damaged header: look for the next buffer. Packed buffers have any length.
                 lost_at.get_or_insert(at);
                 at += if f.packed > 0 { 1 } else { step - at % step };
@@ -224,10 +227,16 @@ impl<'a> File<'a> {
             } else {
                 raw
             };
-            if let Some(first) = first_time(start) {
+            let mut first = first_time(start);
+            if first.is_none() && !h.packed {
+                // A hole at the start: the buffer begins with the first event behind it.
+                let raw = &raw[..h.used.min(size)];
+                first = resume(raw, BUF, 0).and_then(|at| event(raw, at, 0)).map(|(e, _)| e.ts);
+            }
+            if let Some(first) = first {
                 seen.push((h.seq, h.cpu, f.buffers.len()));
                 f.buffers.push(Buffer { at, size, used: h.used, packed: h.packed, cpu: h.cpu, first, lossy: h.lossy });
-            } else if h.used > BUF && start.get(BUF..BUF + 4).is_some_and(not_filler) {
+            } else if h.used > BUF && (h.packed || start.get(BUF..BUF + 4).is_some_and(not_filler)) {
                 f.damaged += 1;
                 f.skipped += size as u64;
             }
@@ -328,10 +337,17 @@ impl<'a> File<'a> {
                     Cow::Owned(d) => event(d, o.at, o.cpu).map(|(e, n)| (e, None, n)),
                 };
                 let Some((e, still, next)) = next else {
-                    // Between the last event and the end there is nothing or filler.
-                    if o.data.get(o.at..o.at + 4).is_some_and(not_filler) {
+                    // Between the last event and the end there is nothing or filler. Anything
+                    // else is damage, or space that was taken but not filled yet.
+                    let more = resume(&o.data, o.at, o.first);
+                    if more.is_some() || o.data.get(o.at..o.at + 4).is_some_and(not_filler) {
+                        let to = more.unwrap_or(o.data.len());
                         self.damaged += 1;
-                        self.skipped += (o.data.len() - o.at) as u64;
+                        self.skipped += (to - o.at) as u64;
+                    }
+                    if let Some(at) = more {
+                        o.at = at;
+                        continue;
                     }
                     o.data = Cow::Borrowed(&[]);
                     free.push(slot);
@@ -351,6 +367,30 @@ impl<'a> File<'a> {
             }
         }
     }
+}
+
+fn event_follows(b: &[u8], h: &Head) -> bool {
+    let mut few = vec![];
+    let start = if h.packed {
+        unpack(&b[BUF..], 8, &mut few);
+        &few[..]
+    } else {
+        &b[BUF..]
+    };
+    start.len() >= 8 && is_event(start)
+}
+
+/// The first bytes of an event of a kind we know.
+fn is_event(b: &[u8]) -> bool {
+    b[3] == 0xc0 && matches!(b[2], 1..=4 | 10 | 11 | 16..=21)
+}
+
+/// The next place behind `at` that looks like an event of the same buffer.
+fn resume(b: &[u8], at: usize, first: u64) -> Option<usize> {
+    let end = first.saturating_add(LONGEST);
+    (at + 8..b.len().saturating_sub(15)).step_by(8).find(|&at| {
+        is_event(&b[at..]) && event(b, at, 0).is_some_and(|(e, _)| e.ts >= first.max(1) && (first == 0 || e.ts <= end))
+    })
 }
 
 fn not_filler(b: &[u8]) -> bool {

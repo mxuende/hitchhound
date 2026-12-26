@@ -25,6 +25,7 @@ check                                 can this computer record? exit code 0 = ye
 watch [--log f.jsonl] [--seconds N]   the whole program without windows; prints \"ready\"
       [--always] [--no-limit] [--detector win32k|heartbeat|ask|both|all]
 record --seconds N --out x.etl        save what the memory ring holds after N seconds; names go to x.etl.names
+       [--load]                       meanwhile switch between threads as fast as possible
 explain x.etl [--stalls s.json]       one JSON line per stall; without stalls: what the recording holds
 cost --seconds N [--always]           what the program itself uses
 slowdown --pairs N                    how much the recording slows other work down";
@@ -119,7 +120,12 @@ fn record(args: &[String]) -> Result<Vec<String>, String> {
     let start = etw::stats(&names(false)[0]).unwrap_or_default();
     ready();
     let started = qpc();
-    std::thread::sleep(Duration::from_secs(seconds(args, 10)));
+    let time = Duration::from_secs(seconds(args, 10));
+    if args.iter().any(|a| a == "--load") {
+        cost::load(std::time::Instant::now() + time);
+    } else {
+        std::thread::sleep(time);
+    }
     let at = qpc();
     let saved = s.save(&out);
     let took = (qpc() - at) as f64 * 1000.0 / freq() as f64;

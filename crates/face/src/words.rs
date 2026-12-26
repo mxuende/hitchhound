@@ -75,7 +75,7 @@ pub fn spaced(s: &str) -> String {
 }
 
 /// "the disk ..." at the start of a sentence becomes "The disk ..."; program names keep their own spelling.
-fn starting(s: &str) -> String {
+pub fn starting(s: &str) -> String {
     for (small, big) in [("the ", "The "), ("a ", "A "), ("it ", "It "), ("something ", "Something "), ("everything ", "Everything ")] {
         if let Some(rest) = s.strip_prefix(small) {
             return format!("{big}{rest}");
@@ -131,6 +131,7 @@ pub fn did(how: How, lang: Lang) -> &'static str {
 /// The same for the culprits that are not somebody doing something.
 pub fn did_by(h: &Hiccup, lang: Lang) -> &'static str {
     match &h.verdict.culprit {
+        Culprit::Itself if h.victim.trim().is_empty() => lang.pick("停了一下", "stopped for a moment"),
         _ if is_itself(h) => match h.verdict.how {
             How::OwnWait => lang.pick("自己停下来等", "stopped to wait for itself"),
             How::OwnWork => lang.pick("自己埋头在忙", "was busy with its own work"),

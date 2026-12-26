@@ -80,6 +80,8 @@ struct Thread {
     awaiting: bool,
     fault: Option<(Ns, bool)>,
     frame: Ns,
+    /// When it was last woken: a picture is due from then on, whether or not a processor is free.
+    due: Ns,
 }
 
 #[derive(Default)]
@@ -183,7 +185,7 @@ impl Sim {
         let i = self.threads.len();
         let tid = 10_000 + 4 * i as u32;
         self.trace.threads.insert(tid, lagcam_core::model::Thread { pid, name: "t".into() });
-        self.threads.push(Thread { tid, prio, pinned: None, brain, msg: None, left: 0, then: None, ready: false, on: None, pending_io: 0, answers: 0, awaiting: false, fault: None, frame: 0 });
+        self.threads.push(Thread { tid, prio, pinned: None, brain, msg: None, left: 0, then: None, ready: false, on: None, pending_io: 0, answers: 0, awaiting: false, fault: None, frame: 0, due: 0 });
         self.at(at.max(self.now), Ev::Timer(i));
         i
     }
@@ -333,6 +335,7 @@ impl Sim {
     fn wake(&mut self, i: usize, by: Option<usize>) {
         let (target, by) = (self.threads[i].tid, by.map_or(Waker::Interrupt, |b| Waker::Thread(self.threads[b].tid)));
         self.emit(Kind::Wake { target, by });
+        self.threads[i].due = self.now;
         self.threads[i].ready = true;
         self.ready.push_back(i);
         let mine = |c: &usize| self.threads[i].pinned.map_or(true, |x| x == *c);
@@ -444,7 +447,7 @@ impl Sim {
                 None
             }
             Op::FrameStart => {
-                self.threads[i].frame = self.now;
+                self.threads[i].frame = self.threads[i].due;
                 None
             }
             Op::FrameEnd => {

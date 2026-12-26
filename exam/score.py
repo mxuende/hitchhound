@@ -92,6 +92,7 @@ def main():
     I=collections.defaultdict(list); [I[r['inc']].append(r) for r in R]
     inc=[(x[0]['cause'],max(BAD,key=lambda m:([r['mark'] for r in x].count(m),BAD.index(m))),x) for x in I.values()]
     table([(r['cause'],r['mark']) for r in R],'PER STALL (95% intervals in brackets)'); table([(c,m) for c,m,_ in inc],'PER INCIDENT, each counted once')
+    x=[r for r in R if r['mark']=='innocent']; print(f"\nof the {len(x)} stalls with an innocent accused: {sum(r['ans'][0]=='itself' for r in x)} times the frozen program itself, {sum(r['ans'][0]!='itself' for r in x)} times another program; said with 'Certain' {sum(r['sure']=='Certain' for r in x)} times")
     print('\nHOW FAR ITS OWN CERTAINTY CAN BE TRUSTED (how often the first name was right, whatever it said)')
     for s in('Certain','Likely','Unsure'): x=[r for r in R if (r['sure'] or 'Unsure')==s]; print(f'  {s:8} {len(x):4} stalls, right {pct(sum(r["guess"] for r in x),len(x))}')
     print('\nPASS LINES (docs/DESIGN.md)'); res={}

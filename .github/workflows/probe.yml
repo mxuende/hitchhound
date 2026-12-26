@@ -3,6 +3,8 @@
 # 2. Does a snapshot contain context switches and wake-ups, and does Windows' own tool count the same?
 # 3. How many events per second are there, and how many seconds fit into 32 MB?
 # 4. How many processors, and which Windows?
+# The second job tries out the program itself: which freezes it notices, and what it costs. It
+# prints raw answers and only fails if the program cannot be built.
 name: probe
 
 on:
@@ -127,8 +129,9 @@ jobs:
           measure() {
             ./lagcam.exe record --seconds 20 --out "$1.etl" | tr -d '\r' | grep '^{' | tee "$1.json"
             ./lagcam.exe explain "$1.etl" | tr -d '\r' | tee "$1-what.json"
-            # The reader counts what is inside the events; Windows puts a header of 16 bytes before each.
-            ./etlinfo.exe "$1.etl" --all | tr -d '\r' | awk '$3 == "bytes" { n += $1; b += $2 + 16 * $1 } END { print n + 0, b + 0 }' > "$1-sum.txt"
+            # The reader counts what is inside the events; Windows puts a header of 16 bytes
+            # before each and rounds up to a multiple of 8.
+            ./etlinfo.exe "$1.etl" --all | tr -d '\r' | awk '$3 == "bytes" { n += $1; b += $1 * 8 * int(($2 / $1 + 16 + 7) / 8) } END { print n + 0, b + 0 }' > "$1-sum.txt"
             read -r events bytes < "$1-sum.txt"
             jq -rn --slurpfile r "$1.json" --slurpfile w "$1-what.json" --arg what "$1" --argjson events "$events" --argjson bytes "$bytes" '
               $r[0] as $r | $w[0] as $w | ($w.seconds) as $s
@@ -158,5 +161,68 @@ jobs:
             probe/snapshot.etl.names
             probe/*.txt
             probe/*.json
+          retention-days: 7
+          if-no-files-found: warn
+
+  program:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: |
+          cargo build --release --locked --manifest-path crates/win/Cargo.toml
+          cargo build --release --locked --manifest-path crates/win/Cargo.toml --example freeze
+          mkdir -p probe
+          cp target/release/lagcam.exe target/release/examples/freeze.exe probe/
+          ./probe/lagcam.exe help
+
+      - name: Which freezes are noticed, with and without somebody at the mouse
+        if: always()
+        working-directory: probe
+        run: |
+          look() {
+            timeout 80 ./lagcam.exe watch --log "$1.jsonl" --seconds 45 --no-limit --detector all > "$1-watch.txt" 2>&1 &
+            sleep 2
+            timeout 60 ./freeze.exe --ms 600 --every 11000 --count 3 $2 > "$1-truth.txt" 2>&1 || echo "freeze.exe ended with $?"
+            wait || true
+            echo "== $1: what the program said"; cat "$1-watch.txt"
+            echo "== $1: the truth"; cat "$1-truth.txt"
+            echo "== $1: the log, uncut"; cat "$1.jsonl"
+          }
+          look with-mouse --input
+          look without-mouse ""
+
+      # From here on nothing else may run beside the measurement.
+      - name: What the program itself uses
+        if: always()
+        working-directory: probe
+        run: |
+          timeout 150 ./lagcam.exe cost --seconds 60 || echo "ended with $?"
+          timeout 150 ./lagcam.exe cost --seconds 60 --always || echo "ended with $?"
+
+      - name: How much it slows other work
+        if: always()
+        working-directory: probe
+        run: timeout 240 ./lagcam.exe slowdown --pairs 20 || echo "ended with $?"
+
+      - name: How far back the memory reaches at the highest load
+        if: always()
+        working-directory: probe
+        run: |
+          timeout 90 ./lagcam.exe record --seconds 20 --load --out heavy.etl || echo "ended with $?"
+          timeout 90 ./lagcam.exe explain heavy.etl || echo "ended with $?"
+
+      - name: Keep the raw answers
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: program-windows
+          path: |
+            probe/*.txt
+            probe/*.jsonl
           retention-days: 7
           if-no-files-found: warn

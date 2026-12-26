@@ -31,7 +31,7 @@ pub struct Setup<'a> {
 
 impl Default for Setup<'_> {
     fn default() -> Self {
-        Setup { name: "lagcam", total_kb: 32 * 1024, events: EVENTS.to_vec(), clock: "mono", record_cmd: true, record_tgid: false }
+        Setup { name: "lagcam", total_kb: 32 * 1024, events: EVENTS.to_vec(), clock: "mono", record_cmd: false, record_tgid: false }
     }
 }
 
@@ -88,10 +88,16 @@ impl Rec {
         put("tracing_on", "0")?;
         put("trace_clock", s.clock)?;
         put("options/overwrite", "1")?;
-        // This switch has no file of its own in a private recording, and it reaches into the recordings
-        // of others that are running right now. So we touch it only when asked to (cost measurements).
         if !s.record_cmd {
+            // The kernel's own list of thread names costs more than all the rest together, and our
+            // events carry the names anyway. Switching it off here also switches it off in recordings
+            // of others that are running right now, so set it again for them before ours starts.
             put("trace_options", "norecord-cmd")?;
+            let all = PathBuf::from(ROOT).join("trace_options");
+            if fs::read_to_string(&all).is_ok_and(|o| o.lines().any(|l| l == "record-cmd")) {
+                let _ = fs::write(&all, "norecord-cmd");
+                let _ = fs::write(&all, "record-cmd");
+            }
         }
         put("options/record-tgid", if s.record_tgid { "1" } else { "0" })?;
         // the kernel adds a few pages of its own per processor; stay under the promise

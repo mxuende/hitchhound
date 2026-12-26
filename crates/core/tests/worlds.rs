@@ -114,10 +114,10 @@ fn world(seed: u64, cause: &str) -> Case {
         let special = match what.as_str() {
             "own computing" if bad => Some(vec![Op::Cpu(r.range(120, 400) * MS)]),
             "own sleep" if bad => Some(vec![Op::Sleep(r.range(120, 400) * MS)]),
-            "own reading" if bad => Some((0..150).map(|_| Op::Read { dev: 0, kb: 1024, n: 1 }).collect()),
+            "own reading" if bad => Some((0..r.range(300, 700)).map(|_| Op::Read { dev: 0, kb: 1024, n: 1 }).collect()),
             "own worker" if bad => Some(vec![Op::Send { to: own, cost: MS, kb: 0, reply: true }, Op::Await]),
             "network" if bad => Some(vec![Op::Net(r.range(120, 400) * MS)]),
-            "memory" if bad => Some((0..120).map(|k| if k % 8 == 0 { Op::Cpu(200 * US) } else { Op::Fault { swap: k % 3 != 0 } }).collect()),
+            "memory" if bad => Some((0..900).map(|k| if k % 8 == 0 { Op::Cpu(200 * US) } else { Op::Fault { swap: k % 3 != 0 } }).collect()),
             "driver" if bad && hurt < 1 => {
                 hurt += 1;
                 Some(vec![Op::DriverHere(r.range(120, 300) * MS), Op::Cpu(2 * MS)])
@@ -184,7 +184,7 @@ fn world(seed: u64, cause: &str) -> Case {
     let jitter = |r: &mut Rng| r.range(0, 5) * MS;
     match cause {
         "hog" => {
-            for k in 0..r.range(2 * cpus as u64, 5 * cpus as u64) {
+            for k in 0..r.range(10 * cpus as u64, 20 * cpus as u64) {
                 let pid = more(&mut s, k);
                 s.thread(pid, normal + r.range(0, 4) as i16, t0 + jitter(&mut r), repeat(vec![Op::Cpu(r.range(5, 40) * MS)], t0 + d));
             }
@@ -207,7 +207,7 @@ fn world(seed: u64, cause: &str) -> Case {
         "lock computing" => drop(s.thread(p, normal, t0, list(vec![Op::Lock(1), Op::Cpu(d), Op::Unlock(1)]))),
         "lock reading" => {
             let mut v = vec![Op::Lock(1)];
-            v.extend((0..r.range(60, 150)).map(|_| Op::Read { dev: 0, kb: 1024, n: 1 }));
+            v.extend((0..r.range(300, 600)).map(|_| Op::Read { dev: 0, kb: 1024, n: 1 }));
             v.push(Op::Unlock(1));
             s.thread(p, normal, t0, list(v));
         }
@@ -229,7 +229,7 @@ fn world(seed: u64, cause: &str) -> Case {
             }
         }
         "flood without answers" => drop(s.thread(p, normal, t0, repeat(vec![Op::Cpu(20 * US), Op::Send { to: ask, cost: r.range(12, 30) * MS, kb: 0, reply: false }], t0 + d))),
-        "flood that reads" => drop(s.thread(p, normal, t0, repeat(vec![Op::Cpu(20 * US), Op::Send { to: ask, cost: 300 * US, kb: 8192, reply: false }], t0 + d))),
+        "flood that reads" => drop(s.thread(p, normal, t0, repeat(vec![Op::Cpu(20 * US), Op::Send { to: ask, cost: 300 * US, kb: 32768, reply: false }], t0 + d))),
         "helper asks a flooded helper" => drop(s.thread(p, normal, t0, repeat(vec![Op::Cpu(20 * US), Op::Send { to: ask2, cost: r.range(12, 30) * MS, kb: 0, reply: false }], t0 + d))),
         "helper needs a lock" => drop(s.thread(p, normal, t0, list(vec![Op::Lock(3), Op::Sleep(d), Op::Unlock(3)]))),
         "slow helper" | "sleepy helper" => truth = "service.exe",
@@ -244,7 +244,7 @@ fn world(seed: u64, cause: &str) -> Case {
         "writes by a kernel worker" => {
             let k = s.process("kworker/u8:3", true);
             let ch = s.chan(4);
-            let n = if s.disks[0].lanes == 1 { 16 } else { 96 };
+            let n = if s.disks[0].lanes == 1 { 24 } else { 300 };
             s.thread(k, normal, start, Box::new(move |_, _, m| if m.is_some() { Op::Read { dev: 0, kb: 2048, n } } else { Op::Recv(ch) }));
             s.thread(p, normal, t0, repeat(vec![Op::Cpu(100 * US), Op::Send { to: ch, cost: 0, kb: 0, reply: false }], t0 + d));
         }
@@ -365,4 +365,25 @@ fn holes_make_it_careful() {
     let t = total(&all);
     let n = (t.right + t.innocent + t.wrong + t.unsure) as f64;
     assert!(t.innocent as f64 <= 0.05 * n, "innocents accused");
+}
+
+#[test]
+#[ignore]
+fn look() {
+    for cause in ["hog", "pinned hog"] {
+        for w in 0..4 {
+            let c = world(1 + w * 7919, cause);
+            let n = c.trace.events.len();
+            let mut by: BTreeMap<String, u64> = BTreeMap::new();
+            let mut cur: BTreeMap<u16, (u32, u64)> = BTreeMap::new();
+            for e in &c.trace.events {
+                if let Kind::Switch { cpu, prev, next, .. } = e.kind {
+                    if let Some((_, a)) = cur.insert(cpu, (next, e.t)) {
+                        *by.entry(c.trace.processes[&c.trace.threads[&prev].pid].name.clone()).or_default() += (e.t - a) / MS;
+                    }
+                }
+            }
+            println!("{cause} {w}: {n} events, stalls {:?}, cpus {}, {by:?}", c.stalls.iter().map(|s| (s.1 - s.0) / MS).collect::<Vec<_>>(), c.trace.cpus);
+        }
+    }
 }

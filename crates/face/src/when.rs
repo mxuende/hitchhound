@@ -78,6 +78,11 @@ pub fn took(ns: u64, lang: Lang) -> String {
     }
 }
 
+/// For lists: "1.2 s" in English.
+pub fn took_short(ns: u64, lang: Lang) -> String {
+    took(ns, lang).replace(" seconds", " s").replace(" second", " s").replace("less than", "under")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,6 +118,7 @@ mod tests {
         assert_eq!((zh(9960), zh(59_400), zh(59_600)), ("10 秒".into(), "59 秒".into(), "1 分钟".into()));
         assert_eq!((en(1000), en(2000), en(65_000)), ("1 second".into(), "2 seconds".into(), "1 min 5 s".into()));
         assert_eq!(zh(3_900_000), "1 小时 5 分");
+        assert_eq!((took_short(0, Lang::En), took_short(1_000_000_000, Lang::En)), ("under 0.1 s".into(), "1 s".into()));
         assert!(!took(u64::MAX, Lang::En).is_empty());
     }
 
