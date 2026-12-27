@@ -74,7 +74,7 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | No real product is the villain in an example | ✅ examples in the program, pictures on the front page |
 | English first, other languages as translations | ✅ front page, this list and the program: one text file per language, ten languages. A missing or broken line appears in English (test `a_broken_file_loses_only_its_broken_lines`) |
 | The program speaks the language of Windows, the menu can change it | 🔧 ✅ the finished program under Wine in German, Japanese, Traditional Chinese, and Italian, which has no file and falls back to English; ✅ test `the_language_follows_windows`; ⬜ a Windows that is not English |
-| Texts fit in every language | ✅ the note on Windows Server 2025 in ten languages ([run](https://github.com/mxuende/hitchhound/actions/runs/52169527236)); the page at 1200, 360 and 320 points in Chromium, nothing sticks out, only long program names lose their middle in a narrow window |
+| Texts fit in every language | ✅ the note on Windows Server 2025 in ten languages, buttons side by side ([run](https://github.com/mxuende/hitchhound/actions/runs/52170620208)); the page at 1200, 360 and 320 points in Chromium, nothing sticks out, only long program names lose their middle in a narrow window |
 
 ## 6. Safety and privacy
 | Detail | State |
