@@ -468,14 +468,24 @@ impl Watch {
         }
     }
 
+    /// How long the window in front has owed us an answer.
+    fn owed_ms(&self) -> u64 {
+        let since = self.hub.s.asking.lock().unwrap_or_else(|e| e.into_inner()).0;
+        if since == 0 { 0 } else { qpc_ms(qpc().saturating_sub(since), freq()) }
+    }
+
     fn beat(&mut self) {
         let now = awake_clock_ms();
         let late = now.saturating_sub(self.last + BEAT_MS);
         self.last = now;
         self.look_at_front();
         self.look_closer();
-        self.free.push_back((qpc(), free_memory().0));
-        self.free.drain(..self.free.len().saturating_sub(600));
+        // Something may be going on. Otherwise once a second must do: these two were a fifth of what we cost.
+        let uneasy = late >= BEAT_MS / 2 || self.owed_ms() >= BEAT_MS / 2;
+        if uneasy || self.beats % 10 == 0 {
+            self.free.push_back((qpc(), free_memory().0));
+            self.free.drain(..self.free.len().saturating_sub(600));
+        }
         // Windows' report has the true beginning, and the front window has a side of its own when everything stood
         // still. So ask for the reports first and decide a little later.
         let patience = {
@@ -509,8 +519,8 @@ impl Watch {
         if self.beats % 2 == 0 {
             unsafe { SetEvent(self.hub.s.ask.0) };
         }
-        if self.beats % 3 == 0 {
-            self.flush(); // Windows itself would hand over its reports only once a second
+        if uneasy && self.beats % 2 == 0 {
+            self.flush(); // Windows itself hands over its reports only once a second
         }
         self.proceed(); // nothing waits most of the time, and then this costs nothing
         if self.beats % 10 != 0 {
@@ -534,13 +544,6 @@ impl Watch {
         self.notes.push(tables::memory(false).0);
         self.notes.drain(..self.notes.len().saturating_sub(2));
         self.note_us = (qpc() - t) * 1_000_000 / freq();
-        if self.hub.cfg.log.is_some() {
-            let before = own_memory_kb();
-            let t = qpc();
-            give_back();
-            let us = (qpc() - t) * 1_000_000 / freq();
-            self.hub.cfg.log(&format!("{{\"t\":\"own memory\",\"kb\":{before:?},\"after\":{:?},\"us\":{us}}}", own_memory_kb()));
-        }
     }
 
     /// Room for a recording, in case the disk fills up.
@@ -732,6 +735,11 @@ impl Watch {
             hub.s.pace.store(qpc_ms(qpc().saturating_sub(saved.0), freq()), Relaxed);
             hub.s.busy.store(false, Relaxed);
             unsafe { SetEvent(hub.s.bell.0) }; // others may be waiting
+            let before = hub.cfg.log.is_some().then(own_memory_kb);
+            give_back();
+            if let Some(b) = before {
+                hub.cfg.log(&format!("{{\"t\":\"own memory\",\"kb\":{b:?},\"after\":{:?}}}", own_memory_kb()));
+            }
             trim();
         });
         if let Err(e) = spawned {
@@ -759,7 +767,8 @@ impl Watch {
                     self.sessions = None; // another tool stopped our session: begin again
                     self.follow_pause();
                 }
-                Err(e.text)
+                let full = matches!(e.rc, ERROR_DISK_FULL | ERROR_HANDLE_DISK_FULL);
+                Err(if full { format!("{}: {}", crate::setup::FULL, e.text) } else { e.text })
             }
         }
     }
@@ -861,7 +870,7 @@ fn unexplained(hub: &Hub, hwnd: isize, found: &[Found], why: &str) {
         let after = qpc_ms(qpc().saturating_sub(f.to), freq());
         hub.cfg.log(&format!("{{\"t\":\"stall\",\"stall\":0,{},{},\"complete\":false,\"why\":{},\"verdict_after_ms\":{after}}}", found_json(f), verdict_json(&verdict), quote(why)));
         let victim = if f.name.is_empty() { "?".into() } else { f.name.clone() }; // empty would mean the whole computer
-        let hiccup = Hiccup { at: local_now() - (after / 1000) as i64, victim, verdict, complete: false, no_room: why.starts_with("the system disk is full") };
+        let hiccup = Hiccup { at: local_now() - (after / 1000) as i64, victim, verdict, complete: false, no_room: why.starts_with(crate::setup::FULL) };
         fresh.push(Fresh { hiccup, starting: f.starting, again: f.again });
     }
     tell(hwnd, fresh);

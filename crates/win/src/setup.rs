@@ -94,6 +94,8 @@ pub struct Room {
     bytes: u64,
 }
 
+/// How this reason begins; the page has a sentence of its own for it.
+pub const FULL: &str = "the system disk is full";
 /// This much stays free on the disk whatever we do.
 pub const SPARE: u64 = 10 << 20;
 /// Only who has this much left will not miss what we set aside.
@@ -139,7 +141,7 @@ impl Room {
             }
             self.take_back();
         }
-        Err(format!("the system disk is full: {} MB free, a recording needs {}", before >> 20, (self.bytes + SPARE) >> 20))
+        Err(format!("{FULL}: {} MB free, a recording needs {}", before >> 20, (self.bytes + SPARE) >> 20))
     }
 }
 
