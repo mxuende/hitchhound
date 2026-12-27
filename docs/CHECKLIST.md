@@ -10,9 +10,9 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | Detail | State |
 | --- | --- |
 | Right when it names a cause, at least 99% | ❌ secret exam 98.5% in round 2 (95.8% in round 1); real Windows 88 of 90 in the second full run (90 of 110 in the first), then 45 of 45 in a short run with the 11 hardest scenes ([run](https://github.com/mxuende/hitchhound/actions/runs/52093141060)) |
-| No innocent program blamed | ❌ secret exam 4 times in round 2 (9 in round 1); ❌ real Windows 2 of 152, both times our own program; changed since, then 0 of 102 in the short run; a full run is to follow |
+| No innocent program blamed | ❌ secret exam 4 times in round 2 (9 in round 1); 🔧 real Windows 2 of 152, both times our own program; after the repair 0 of 102 on nine causes, full run to be repeated |
 | A program that froze itself is not blamed on others | ❌ secret exam 4 of 82 in round 2 (7 of 78 in round 1); ✅ real Windows 30 of 30 (second full run) |
-| "Not sure" in at most 20% | ❌ secret exam 34.6% in round 2 (17% in round 1); real Windows 31.6%, in the short run with the hardest scenes 52 of 102 |
+| "Not sure" in at most 20% | ❌ secret exam 34.6% in round 2 (17% in round 1); real Windows 31.6%, then 51% on nine hard causes |
 | Right for random people with random habits, not only for causes we thought of ([how](TESTPLAN.md#random-people-line-10)) | ⬜ 100 people |
 | Tells apart: clock, network, disk, another program | 🔧 measured on six machines |
 | Gaps in a recording make it less sure, never wrong | 🔧 |
