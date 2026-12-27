@@ -15,7 +15,7 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | "Not sure" in at most 20% | ❌ secret exam 34.6% in round 2 (17% in round 1); real Windows 31.6% |
 | Tells apart: clock, network, disk, another program | 🔧 measured on six machines |
 | Gaps in a recording make it less sure, never wrong | 🔧 |
-| Names the plug-in, input method or right-click add-on inside a program | 🔧 experiment running; today it only says "inside this program" |
+| Names the plug-in, input method or right-click add-on inside a program | 🔧 not built in; the experiment named 270 of 270 planted DLLs and never a wrong one in 822 freezes (docs/ETL.md); real add-ons not tried yet |
 | Names the network drive, printer or disk | ⬜ |
 | The 3 real complaints where our design would be wrong (driver of a backup drive, storage driver, folder watcher) | ⬜ |
 

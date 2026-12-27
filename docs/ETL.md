@@ -208,3 +208,55 @@ Speed and memory, measured with nothing else running (release build, each file r
 | 32 MB, built with the shortest events only, 1.13 million of them | 108 ms | 79 MB, 2.5 times |
 
 For real files the time depends on how many events the reader uses, not on the size.
+
+## Which DLL inside a frozen program holds it up? An experiment
+
+Not built in yet. `examples/stacks.rs` (workflow `waits`, job `stacks`) plants DLLs in a program with a window and lets
+it freeze for 1.2 seconds. Once a freeze has lasted 300 ms, extra recording is switched on, and off again when the
+window answers.
+
+What was compared:
+
+- **recorded stacks**: Windows adds the stack to every context switch and to 1000 samples a second. A thread that comes
+  back from a wait brings the stack of the whole wait, even if the wait began before the recording of stacks was
+  switched on. Between two switches a thread cannot have been anywhere else.
+- **stacks of wake-ups**: they show who woke the thread, not what it waited for. No use here.
+- **looking from outside**: pause the thread, read its stack, let it go on.
+
+An address becomes a file with one question to Windows (`GetMappedFileName`), about 0.7 ms for everything one run
+needs. The file that counts is the innermost one that is not a part of Windows. Files of Windows are recognised by
+their owner (Windows' own installer), so a foreign file in System32 is still foreign. A DLL in the folder of the program belongs
+to the program. A DLL is named if it had the thread for at least 60% of the freeze, and if the wait was not ended by a
+thread of the same program that was busy with something else.
+
+Results on Server 2022, Server 2025 and Windows 11 on ARM, quiet and with every processor busy, and with a 32-bit
+program on the first two. 5 rounds of each case, 822 freezes in all:
+
+| | right | not sure | wrong |
+|---|---|---|---|
+| a planted DLL is the reason (it sleeps, computes, waits for a server, has a busy thread, was brought in by a hook, sits in System32) | 270 | 0 | 0 |
+| no DLL is the reason (also: a DLL is only loaded, only passes the call on, or waits for the program's own thread) | 526 | 26 | 0 |
+
+All 26 are one case: the program sleeps for 60% of the freeze and the DLL for 40%. An earlier run had 5 wrong answers of
+830. The evaluation had mistaken a reused thread number for the old thread; the numbers above are from after that was fixed.
+
+From outside, on 64-bit: 260 of 300 right, 23 wrong, because it sees only the one thread. If a DLL is not named when a
+thread of the same program ended the wait, it is 240 right, 57 not sure and 3 wrong. On a busy computer it once held the thread for 203 ms, because Windows gave our program no processor in between. If our program died at that
+moment, the thread would stay paused for good. We should not do this.
+
+What the stack also tells is the call, from the names Windows' ntdll.dll exports:
+
+| looks the same in the switches | the stack says |
+|---|---|
+| sleeping / waiting for a server that does not answer | `NtDelayExecution` / `NtWaitForSingleObject` through mswsock.dll and ws2_32.dll: told apart every time |
+| trying a locked file again and again / only pausing | both `NtDelayExecution`; the file events tell them apart: 18 refused opens with the name of the file per freeze, against none |
+| a helper computes for us / is busy for somebody else | both `NtReadFile`: not told apart |
+
+Cost while it is on, nothing otherwise: switching on takes 0.02 to 0.03 ms (0.8 at most), off 0.1 ms (up to 156 ms on a busy computer).
+Each context switch costs 20 to 47 microseconds more on 64-bit Windows and 3 on ARM. The computers at rest had 300 to
+2200 switches a second, which makes 0.1 to 5% of one processor. Two threads per processor that wake each
+other without pause become 86 to 91% slower. So it must stay off when there are too many switches. Pure computing
+becomes up to 4% slower, which is about the noise of the measurement. The recording grows by 0.1 to 1 MB a second.
+
+Not tried: programs whose code is made while they run (.NET, Java, browsers), real shell extensions and input methods,
+protected programs. A freeze that has not ended yet has no stack of its last wait.
