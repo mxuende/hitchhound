@@ -8,7 +8,7 @@ use crate::sys::*;
 use crate::{closer, cost, logic, setup, tables, tray};
 use lagcam_core::model::Kind;
 use lagcam_face::{Hiccup, PRODUCT};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -105,12 +105,7 @@ fn analyze(args: &[String]) -> Result<Vec<String>, String> {
     step();
     let file = args.first().ok_or("no file")?;
     let lost = [1, 2].map(|i| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(0));
-    // Opening and reading are timed apart: a virus scanner looks at a new file when somebody opens it.
-    let t = Instant::now();
-    let mut open = std::fs::File::open(file).map_err(|e| format!("{file}: {e}"))?;
-    let open_ms = t.elapsed().as_millis();
-    let mut bytes = Vec::new();
-    open.read_to_end(&mut bytes).map_err(|e| format!("{file}: {e}"))?;
+    let bytes = Whole::read(file).map_err(|e| format!("{file}: {e}"))?;
     let size = bytes.len();
     step();
     let mut r = explain::open(&bytes, &known, lost, args.get(3).and_then(|s| s.parse().ok()))?;
@@ -165,7 +160,7 @@ fn analyze(args: &[String]) -> Result<Vec<String>, String> {
             continue;
         }
         let (n, a, x) = (t.n, &t.a, &t.x);
-        out.push(format!("J\t{n}\t{},\"complete\":{},\"file_bytes\":{size},\"helper_peak_mb\":{:.0},\"helper_ms\":{},\"steps_ms\":{steps:?},\"open_ms\":{open_ms},\"helper_cpu_ms\":{},\"threads_handles_kb\":{:?},\"questions_removed\":{},\"questions_kept\":{:?},\"memory\":{{{memory}}},\"free\":{},\"why\":{}{closer},\"recording\":{{{}}}", verdict_json(&x.verdict), x.complete, peak_mb(), t.ms, my_cpu_ms(), parent, q.removed, [q.shared, q.busy, q.long], t.free, quote(&x.notes), explain::summary(&r)));
+        out.push(format!("J\t{n}\t{},\"complete\":{},\"file_bytes\":{size},\"helper_peak_mb\":{:.0},\"helper_ms\":{},\"steps_ms\":{steps:?},\"helper_cpu_ms\":{},\"threads_handles_kb\":{:?},\"questions_removed\":{},\"questions_kept\":{:?},\"memory\":{{{memory}}},\"free\":{},\"why\":{}{closer},\"recording\":{{{}}}", verdict_json(&x.verdict), x.complete, peak_mb(), t.ms, my_cpu_ms(), parent, q.removed, [q.shared, q.busy, q.long], t.free, quote(&x.notes), explain::summary(&r)));
         // An empty name means the whole computer. A program that has ended is still in the recording.
         let named = || r.r.trace.processes.get(&a.pid).map_or("?".to_string(), |p| p.name.clone());
         let victim = match (t.desktop, t.name.as_str()) {
