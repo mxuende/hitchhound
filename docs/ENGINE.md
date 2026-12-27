@@ -26,7 +26,7 @@ Every moment is charged to exactly one name. Processes of the same program count
 | slow disk | our request took more than five times as long as all open requests together can explain |
 | memory | pages were read back from swap space, or at least two other programs lost time to pages coming back. One page without a file name proves nothing |
 | network | a network driver ended the wait, and no program on this computer that had itself just been reached through the network was running at that moment |
-| driver | a driver routine sat on the processor. A wait that merely ended through a device driver is `Unsure`, unless a part of the system that ran just before had been kept from the processor; then whoever kept it is charged |
+| driver | a driver routine sat on the processor. A wait that merely ended through a device driver is `Unsure`, unless a part of the system or another thread of the frozen program ran just before and had been kept from the processor for most of the wait; then whoever kept it is charged |
 | itself | it computed, read its own files, asked a helper many quick questions, or slept with a plain sleep |
 
 ## What is never taken as proof
@@ -36,6 +36,7 @@ Every moment is charged to exactly one name. Processes of the same program count
 * **Being ended.** If a thread is woken and only exits, somebody closed the program. That says nothing about why it hung.
 * **The system as the culprit at the disk.** Kernel workers write what programs left behind. If exactly one program set the worker to work, that program is named, otherwise nobody.
 * **csrss.exe, dwm.exe and the like.** They pass on what the clock, the mouse or the screen says. The engine looks at what they were waiting for.
+* **The next customer of an idle helper.** If a helper waits until another customer asks, that customer did not hold it up.
 * **A thread below a driver routine.** While the routine runs the thread stands still, so the wake-up was the driver's.
 
 ## Missing events
@@ -44,6 +45,8 @@ Some gaps prove themselves: a thread goes on after a wait without having been wo
 * the recording does not cover the whole stall,
 * more than one event in a thousand was lost, or any was lost and there is a gap in the stall,
 * three or more processors have a gap at the same moment.
+
+Windows runs small driver routines all the time. If a Windows recording of a second or more shows none at all, drivers are invisible in it, and time that a thread seems to have computed proves nothing.
 
 If any event was lost, `Certain` is not given.
 
@@ -62,7 +65,7 @@ These limits were chosen by hand and checked on invented and practice recordings
 ## What it cannot do
 * Say who has a file open or who never answered, if nothing in the recording shows it.
 * Tell a slow helper from a huge order.
-* Notice a loss that leaves no trace, for example when all driver events are missing and nothing says so.
+* Notice a loss that leaves no trace, for example when all events of one processor are missing for a while and its story fits together again afterwards.
 * Name the program that uses up the memory; it only says that memory was short.
 
 ## Names it knows

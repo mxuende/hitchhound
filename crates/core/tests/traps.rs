@@ -546,3 +546,36 @@ fn whoever_ends_a_hanging_program_is_not_the_reason_that_it_hung() {
         expect_not(&v, "taskmgr.exe");
     }
 }
+
+#[test]
+fn a_helper_is_not_held_up_by_its_next_customer() {
+    // Both programs keep asking the helper. Our last question is missing in the recording, so the helper seems to
+    // idle until music.exe asks again. That does not make music.exe the reason.
+    let mut d = Draw::new(3);
+    let (app, svc, music) = (d.program("app.exe"), d.program("service.exe"), d.program("music.exe"));
+    for i in 0..10 {
+        for (k, who) in [app, music].into_iter().enumerate() {
+            let t = 20.0 * i as f64 + 10.0 * k as f64;
+            d.run(k as u16, who, t, t + 0.1, WAIT).wake(t + 0.05, svc, who).run(2, svc, t + 0.1, t + 1.0, WAIT).wake(t + 0.95, who, svc);
+        }
+    }
+    d.run(0, app, 200.0, 200.1, WAIT).woken_by(399.0, music, Waker::Timer).run(1, music, 399.0, 400.0, WAIT).wake(399.9, svc, music);
+    d.run(2, svc, 400.0, 401.0, WAIT).wake(400.9, app, svc).run(0, app, 401.0, 402.0, WAIT);
+    let v = d.ask(app, 200.1, 401.0);
+    assert_eq!(v.sure, Unsure, "{v:#?}");
+}
+
+#[test]
+fn windows_without_a_single_driver_routine_is_blind_for_drivers() {
+    // every Windows recording is full of small driver routines; without them a driver may have taken the time
+    for seen in [true, false] {
+        let mut d = Draw::new(1);
+        let app = d.program("app.exe");
+        d.run(0, app, 0.0, 1500.0, WAIT);
+        if seen {
+            d.driver(0, 100.0, 100.01, "USBXHCI.SYS");
+        }
+        let v = d.ask(app, 200.0, 1400.0);
+        assert_eq!((name(&v.culprit).as_str(), v.sure), ("itself", if seen { Certain } else { Unsure }), "{v:#?}");
+    }
+}

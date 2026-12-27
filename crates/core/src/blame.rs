@@ -253,7 +253,7 @@ impl<'a> Blame<'a> {
         let w = &self.ix.threads[th as usize].woken;
         let k = w.partition_point(|w| self.ix.wakes[*w as usize].t <= r.a.saturating_add(MS / 5));
         let was = self.guessing;
-        self.guessing |= w.get(k).is_some_and(|w| self.ix.wakes[*w as usize].t.saturating_add(MS / 5) < r.b);
+        self.guessing |= self.ix.blind_for_drivers() || w.get(k).is_some_and(|w| self.ix.wakes[*w as usize].t.saturating_add(MS / 5) < r.b);
         self.own(th, a, b, len(a, b) - stolen, How::OwnWork, at, q);
         self.guessing = was;
     }
@@ -377,7 +377,7 @@ impl<'a> Blame<'a> {
         if !relay && by < SPECIAL {
             // whoever poked a helper that only passes things on need not have anything to do with us
             let was = self.guessing;
-            self.guessing |= q.owner != NOBODY || why == Why::Sleep;
+            self.guessing |= q.owner != NOBODY || why == Why::Sleep || self.next_customer(th, by, q);
             let how = if self.asked(th, by, g0, tw) || self.usually_asks(th, by) { How::SlowAnswer } else { How::HeldLock };
             let n = self.step(at, self.actor(by), how);
             let deeper = Quest { asker: th, since: a, until: tw, depth: q.depth + 1, strict: false, owner: NOBODY, owner_depth: 0 };
@@ -444,12 +444,12 @@ impl<'a> Blame<'a> {
         self.guessing = was;
     }
 
-    /// Part of the system that ran just before `tw` and had been waiting for a processor for most of `g0..tw`:
+    /// Part of the system, or another thread of the frozen program, that ran just before `tw` and had been waiting for a processor for most of `g0..tw`:
     /// the thread, its runs before and after, and since when it was ready.
     fn starved_helper(&self, g0: Ns, tw: Ns) -> Option<(Th, Option<Run>, Run, Ns)> {
         let ix = self.ix;
         let half = tw.saturating_sub(g0) / 2;
-        let late = (0..ix.cpus.len()).flat_map(|c| ix.on_cpu(c, tw.saturating_sub(2 * MS).max(g0), tw)).filter(|r| r.a > g0 && r.a < tw && (self.passes_on(r.th) || ix.sort(r.th) == Sort::Kernel));
+        let late = (0..ix.cpus.len()).flat_map(|c| ix.on_cpu(c, tw.saturating_sub(2 * MS).max(g0), tw)).filter(|r| r.a > g0 && r.a < tw && (self.passes_on(r.th) || ix.sort(r.th) == Sort::Kernel || ix.prog(r.th) == self.me));
         late.filter_map(|r| {
             let me = &ix.threads[r.th as usize];
             let k = me.runs.partition_point(|x| ix.runs[*x as usize].a < r.a);
@@ -460,6 +460,18 @@ impl<'a> Blame<'a> {
             };
             (r.a.saturating_sub(since.max(g0)) > half).then_some((r.th, before, *r, since))
         }).min_by_key(|x| x.3)
+    }
+
+    /// Do both `by` and the one who waits for `th` keep asking `th`? Then `th` was idle until its next customer came,
+    /// and that customer did not hold it up: the question it should have been working on is missing.
+    fn next_customer(&mut self, th: Th, by: Th, q: Quest) -> bool {
+        let ix = self.ix;
+        if q.asker >= SPECIAL || ix.prog(by) == ix.prog(q.asker) {
+            return false;
+        }
+        self.serves(ix.prog(th), ix.prog(by));
+        let r = &self.relations[&ix.prog(th)];
+        [by, q.asker].iter().all(|x| r.with.get(&ix.prog(*x)).is_some_and(|x| x.came >= 3.0 && x.came > 4.0 * x.went))
     }
 
     /// `th` slept from `g0` to `tw`; we look at `a..b` of it.

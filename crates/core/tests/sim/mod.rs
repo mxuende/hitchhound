@@ -151,7 +151,7 @@ pub struct Sim {
 
 impl Sim {
     pub fn new(seed: u64, cpus: usize) -> Sim {
-        let mut trace = Trace { cpus: cpus as u16, strings: ["tcpip.sys", "nvlddmkm.sys", "C:\\pagefile.sys", "softirq NET_RX", "storport.sys", "virtio4-req.0"].map(String::from).to_vec(), ..Default::default() };
+        let mut trace = Trace { cpus: cpus as u16, strings: ["tcpip.sys", "nvlddmkm.sys", "C:\\pagefile.sys", "softirq NET_RX", "storport.sys", "virtio4-req.0", "USBXHCI.SYS"].map(String::from).to_vec(), ..Default::default() };
         trace.threads.insert(0, Thread0());
         trace.processes.insert(0, Process { name: "Idle".into(), ..Default::default() });
         Sim {
@@ -237,6 +237,13 @@ impl Sim {
             }
         }
         self.now = until;
+        if !self.linux {
+            // Windows is never without small driver routines
+            let first = self.trace.events.first().map_or(0, |e| e.t);
+            for k in 0..(until - first) / (16 * MS) {
+                self.trace.events.push(Event { t: first + (k + 1) * 16 * MS, kind: Kind::Driver { cpu: 0, took: 5 * US, module: 6 } });
+            }
+        }
         self.trace.events.sort_by_key(|e| e.t);
     }
 

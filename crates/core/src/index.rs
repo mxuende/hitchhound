@@ -443,6 +443,10 @@ impl<'a> Index<'a> {
         let k = l.partition_point(|h| h.1 <= a);
         l[k..].iter().take_while(|h| h.0 < b).map(|h| h.1.min(b).saturating_sub(h.0.max(a))).sum()
     }
+    /// Windows runs driver routines all the time. A recording of a second or more without any does not show them.
+    pub fn blind_for_drivers(&self) -> bool {
+        !self.small_is_important && self.routines.is_empty() && self.end - self.start >= 1_000_000_000
+    }
     /// Was a processor already busy with something when its story begins, and is that after `t`?
     pub fn begins_late(&self, t: Ns) -> bool {
         self.cpus.iter().filter_map(|c| c.first()).map(|r| self.runs[*r as usize]).any(|r| r.prio == NO_PRIO && r.b > t && self.sort(r.th) != Sort::Idle)
