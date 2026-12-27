@@ -152,6 +152,8 @@ pub struct Blame<'a> {
     budget: u32,
     relations: Map<Prog, Relations>,
     speeds: Map<u32, (Speed, Speed)>,
+    /// How long requests of a kind (disk, writing, size) take while nobody else wants anything from the disk.
+    alone: Map<(u32, bool, u32), Option<f64>>,
     soft: bool,
     pokers: Map<(Th, Prog), bool>,
     /// The time in question was slept, not worked.
@@ -191,6 +193,7 @@ impl<'a> Blame<'a> {
             budget: STEPS,
             relations: Map::default(),
             speeds: Map::default(),
+            alone: Map::default(),
             clients: Map::default(),
             many: Map::default(),
             parents: Map::default(),
@@ -1393,7 +1396,10 @@ impl<'a> Blame<'a> {
         // Whoever takes up a processor or the disk does so on its own account, unless one of those it spoke to had come
         // to it with something: to have told somebody something does not make it a servant.
         let with = self.relations.get(&p).map(|r| &r.with);
-        let served = |f: &Client| !q.strict || with.and_then(|w| w.get(&f.prog)).is_some_and(|x| x.came >= 1.0);
+        let came = |c: Prog| with.and_then(|w| w.get(&c)).is_some_and(|x| x.came >= 1.0);
+        // If a customer set it to work and it never stopped since, orders may have come that left no trace.
+        let on_order = starter.is_some_and(|s| came(ix.prog(s)));
+        let served = |f: &Client| !q.strict || came(f.prog) || on_order && f.trust > 0.5;
         // Whoever asked at least once may be a customer, however often the helper told it something of its own accord.
         let asked = |f: &Client| f.answers >= 3 && with.and_then(|w| w.get(&f.prog)).is_some_and(|x| x.came >= 1.0 && x.went <= 3.0 * x.came);
         let theirs: f64 = found.iter().filter(|f| served(f)).map(|f| if f.trust > 0.3 || asked(f) { f.ns } else { f.ns * f.trust }).sum();
@@ -1606,6 +1612,50 @@ impl<'a> Blame<'a> {
         s
     }
 
+    /// How long do requests like `io` usually take when no other program has one at the same time? What it would have taken
+    /// anyway is nobody else's fault, however much the others wanted meanwhile: many disks do several things at once.
+    fn usual_alone(&mut self, io: &Io) -> Option<f64> {
+        let size = |bytes: u32| (bytes >> 14).max(1).ilog2();
+        let key = (io.dev, io.write, size(io.bytes));
+        if let Some(known) = self.alone.get(&key) {
+            return *known;
+        }
+        let ix = self.ix;
+        let (mut before, mut during) = (vec![], vec![]);
+        let d = ix.devs.get(&io.dev).map_or(&[][..], |d| &d.ios[..]);
+        // the latest end of all requests so far, whose it was, and the latest of anybody else
+        let (mut last, mut whose, mut other) = (0, None, 0);
+        for (k, i) in d.iter().enumerate() {
+            let x = ix.ios[*i as usize];
+            if x.a >= self.to {
+                break;
+            }
+            let p = Some(ix.prog(x.th));
+            let foreign = if whose == p { other } else { last };
+            let next = d[k + 1..].iter().take(50).map(|i| ix.ios[*i as usize]).take_while(|y| y.a < x.b).any(|y| Some(ix.prog(y.th)) != p);
+            if x.done && x.bytes > 0 && (x.dev, x.write, size(x.bytes)) == key && foreign <= x.a && !next {
+                if x.b <= self.from {
+                    before.push(len(x.a, x.b));
+                } else if x.a >= self.from && foreign.saturating_add(x.b - x.a) <= x.a {
+                    // what others wanted just before may still keep the disk busy
+                    during.push(len(x.a, x.b));
+                }
+            }
+            if whose == p {
+                last = last.max(x.b);
+            } else if x.b > last {
+                (last, whose, other) = (x.b, p, last);
+            } else {
+                other = other.max(x.b);
+            }
+        }
+        let v = if before.len() >= 5 { &mut before } else { &mut during };
+        v.sort_by(f64::total_cmp);
+        let usual = (v.len() >= 5).then(|| v[v.len() / 2]);
+        self.alone.insert(key, usual);
+        usual
+    }
+
     /// Everybody's demand on the disk while `io` was under way, in ns of disk time on the slowest usual disk;
     /// the sum of it on the fastest; and how many bytes others than the asker wanted.
     fn demand(&mut self, io: &Io, since: Ns, tw: Ns) -> (Vec<User>, f64, u64) {
@@ -1725,8 +1775,12 @@ impl<'a> Blame<'a> {
         // between "clearly the queue" and "clearly the disk" we do not know
         let was = self.guessing;
         self.guessing |= idle || if slow { took < 5.0 * total + 2e6 } else if slower { bytes < 256e3 } else { took > 3.0 * least + 2e6 && !self.worked_off(io.dev, since, tw) };
+        let mine: f64 = users.iter().filter(|u| u.who == own || u.who == Actor::Prog(self.me) || u.hand == th).map(|u| u.ns).sum::<f64>() / total;
+        // of all this time others can only have caused what it took longer than usual
+        let theirs = if slow { 1.0 - mine } else { (1.0 - mine).min(self.usual_alone(&io).map_or(1.0, |usual| (1.0 - usual / took).max(0.0))) };
+        let part = |mine_too: bool| if mine_too { (1.0 - theirs) / mine.max(1e-9) } else { theirs / (1.0 - mine).max(1e-9) };
         for u in users {
-            let ns = span * explained * u.ns / total;
+            let ns = span * explained * u.ns / total * part(u.who == own || u.who == Actor::Prog(self.me) || u.hand == th);
             if u.who == own || u.who == Actor::Prog(self.me) || u.hand == th {
                 self.own(th, a, b, ns, How::OwnWait, at, q);
             } else if u.flag {
@@ -1763,7 +1817,12 @@ impl<'a> Blame<'a> {
             let me = self.actor(th);
             let others: f64 = users.iter().filter(|u| !u.flag && u.who != me).map(|u| u.ns).sum();
             let pages: f64 = users.iter().filter(|u| u.flag).map(|u| u.ns).sum();
-            if others > 0.5 * len(g0, tw) && others > 3.0 * pages {
+            // what this disk usually needs tells more than any estimate of what the others wanted
+            let hindered = match self.usual_alone(&x) {
+                Some(usual) => others > 0.0 && usual < 0.5 * len(x.a.min(g0), tw),
+                None => others > 0.5 * len(g0, tw),
+            };
+            if hindered && others > 3.0 * pages {
                 return self.disk(th, io, g0, tw, a, b, at, q);
             }
         }

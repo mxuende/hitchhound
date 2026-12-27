@@ -73,6 +73,7 @@ pub struct Io {
     pub th: Th,
     pub dev: u32,
     pub bytes: u32,
+    pub write: bool,
     pub done: bool,
     pub paging: bool,
     pub file: Option<Str>,
@@ -282,13 +283,13 @@ impl<'a> Index<'a> {
                         ix.threads[by as usize].wakes.push(n);
                     }
                 }
-                Kind::IoStart { id, tid, dev, bytes, file, .. } => {
+                Kind::IoStart { id, tid, dev, bytes, write, file } => {
                     let th = ix.add_thread(tid, &mut names);
                     if let Some(x) = acted.get_mut(th as usize) {
                         *x = t.min(*x);
                     }
                     let n = ix.ios.len() as u32;
-                    ix.ios.push(Io { a: t, b: Ns::MAX, th, dev, bytes, done: false, paging: false, file });
+                    ix.ios.push(Io { a: t, b: Ns::MAX, th, dev, bytes, write, done: false, paging: false, file });
                     ix.threads[th as usize].ios.push(n);
                     ix.devs.entry(dev).or_default().ios.push(n);
                     open.insert((dev, id), n);

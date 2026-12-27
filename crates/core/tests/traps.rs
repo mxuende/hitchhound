@@ -995,3 +995,31 @@ fn the_notes_say_why_it_is_not_sure() {
 fn stall_of(victim: Tid, from: f64, to: f64) -> Stall {
     Stall { victim, from: ms(from), to: ms(to) }
 }
+
+/// Two programs start at the same time and read their own files, page by page. The disk serves several at once, so the
+/// other one costs little or nothing, however much it reads. Only what a read takes longer than usual is its fault.
+#[test]
+fn a_program_that_starts_beside_another_waits_for_its_own_files() {
+    let play = |longer: f64| {
+        let mut d = Draw::new(4);
+        let (app, other) = (d.program("app.exe"), d.program("other.exe"));
+        d.free(13_700, 16_384);
+        for i in 0..8 {
+            // before the other one comes, a read takes 1 ms
+            d.loads(0, app, 10.0 + 4.0 * i as f64, 1, 1.0, "C:\\App\\app.dll");
+        }
+        // the other one reads far more, and has a request at the disk all the time
+        d.loads(1, other, 60.0, 900, 3.0, "C:\\Other\\other.dll");
+        for i in 0..900 {
+            d.disk(other, 60.0 + 4.0 * i as f64, 64.5 + 4.0 * i as f64, 512);
+        }
+        d.loads(0, app, 100.0, 250, longer, "C:\\App\\app.dll");
+        d.run(0, app, 100.0 + 250.0 * (1.0 + longer), 110.0 + 250.0 * (1.0 + longer), WAIT);
+        d.ask(app, 100.0, 100.0 + 250.0 * (1.0 + longer))
+    };
+    let v = play(1.1);
+    assert!(v.culprit == Culprit::Itself && v.sure >= Likely, "{v:#?}");
+    // now each read takes twelve times as long: that is the other one's doing
+    let v = play(12.0);
+    assert!(name(&v.culprit) == "other.exe" || v.sure == Unsure, "{v:#?}");
+}

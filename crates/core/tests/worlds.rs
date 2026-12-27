@@ -528,6 +528,8 @@ fn world(seed: u64, cause: &str) -> Case {
         // orders that find the helper busy and want no answer leave no trace at all
         c if c.starts_with("others") && c.ends_with("without answers") => true,
         "slow helper" | "hung window" | "sleepy helper" | "every answer slow" | "own huge order" => true,
+        // dear questions or a slow helper? Earlier questions tell, but this program never asked one alone
+        c if c.starts_with("own questions") => each >= 8 * MS && !known,
         _ => false,
     };
     Case { hidden, victim: s.tid(victim), truth: truth.into(), stalls, trace: s.trace }
