@@ -540,6 +540,10 @@ fn disk(s: &mut Stage, r: &mut Report) {
             }
             let Some(w) = running.as_mut() else { break };
             v.front();
+            let more = "C:\\r\\ballast2.bin";
+            if free("C:\\") >> 20 > keep_mb + 8 {
+                let _ = fill(more, keep_mb << 20); // Windows gave something back again
+            }
             // Nobody's disk may be filled up by us: the least that is free at any moment, the largest our files get
             let stop = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
             let see = stop.clone();
@@ -558,10 +562,11 @@ fn disk(s: &mut Stage, r: &mut Report) {
             stop.store(1, std::sync::atomic::Ordering::Relaxed);
             let (least, ours) = watcher.join().unwrap_or((0, 0));
             let told = w.lines().iter().skip(said).filter(|l| l.contains("\"stall\"") && l.contains("disk is full")).count() as u32;
-            // 34 MB are needed to write normally and to leave 10 MB alone
-            let spared = if from >= 34 << 10 { least >= 10 << 10 } else { least + (1 << 10) >= from };
+            // 34 MB are needed to write normally and to leave 10 MB alone. The rest of Windows writes a little too, up to 2 MB were seen;
+            // a recording of ours would be 13 to 24 MB.
+            let spared = if from >= 34 << 10 { least >= 10 << 10 } else { least + (4 << 10) >= from };
             let good = if early { a.right == 4 } else { ours == 0 && told >= a.unsure && a.answered() == 4 };
-            let _ = std::fs::remove_file(ballast_file);
+            let _ = (std::fs::remove_file(ballast_file), std::fs::remove_file(more));
             room();
             // the disk of such a machine can be busy for a minute after that; there must be an answer, however late
             let b = patient(s, w, &mut v, 1, "space again");
@@ -1062,6 +1067,7 @@ fn misc(s: &mut Stage, r: &mut Report) {
     sleep(5000); // 300 programs that end at once are a load of their own
 
     r.step("the clock jumps");
+    println!("  virus protection is watching: {}", run("powershell", &["-NoProfile", "-Command", "(Get-MpComputerStatus).RealTimeProtectionEnabled"]).1.trim());
     let mut sum = Sum::default();
     let mut moved = 0;
     for hours in [1i64, -1, -1, 1] {

@@ -93,6 +93,20 @@ pub fn run(lagcam: &str, how: &str, minutes: usize) -> bool {
         r.check(&format!("soak-{name}"), b <= most, format!("start={a:.1} end={b:.1} allowed={most:.1}"));
     };
     same("private-kb", &|m| m.u.private_kb, 300.0, 0.1);
+    // What Windows keeps for us after we gave it back may swing; what we really use may not grow. One line a minute, in KB.
+    let own: Vec<(Vec<u64>, Vec<u64>)> = w.lines().iter().filter(|l| l.contains("\"own memory\"")).map(|l| (list(l, "kb"), list(l, "after"))).collect();
+    println!("own memory each minute, all/held/in use (after giving back):");
+    for part in own.chunks(10) {
+        println!("  {}", part.iter().map(|(a, b)| format!("{}/{}/{} ({}/{}/{})", at(a, 0), at(a, 1), at(a, 2), at(b, 0), at(b, 1), at(b, 2))).collect::<Vec<_>>().join(" "));
+    }
+    let used = |k: usize| own.iter().skip(k * round).take(round).map(|x| at(&x.0, 2)).sum::<u64>() as f64 / round as f64;
+    let (a, b) = (used(1), used((own.len() / round).saturating_sub(1)));
+    r.check("soak-memory-in-use", own.len() + 2 >= minutes && a > 0.0 && b <= a * 1.1, format!("lines={} start={a:.1} end={b:.1} allowed={:.1}", own.len(), a * 1.1));
+    let mut same = |name: &str, f: &dyn Fn(&Minute) -> u64, extra: f64, part: f64| {
+        let (a, b) = (mean(1, f), mean(rounds - 1, f));
+        let most = a * (1.0 + part) + extra;
+        r.check(&format!("soak-{name}"), b <= most, format!("start={a:.1} end={b:.1} allowed={most:.1}"));
+    };
     same("handles", &|m| m.u.handles as u64, 4.0, 0.0);
     same("windows-objects", &|m| (m.u.gdi + m.u.user) as u64, 4.0, 0.0);
     same("threads", &|m| m.u.threads as u64, 1.0, 0.0);
@@ -104,4 +118,14 @@ pub fn run(lagcam: &str, how: &str, minutes: usize) -> bool {
     r.check("soak-clean-end", code == Some(0) && left.is_empty(), format!("exit={code:?} left=[{left}]"));
     println!("SOAK {how}: {} passed, {} failed", r.passed, r.failed);
     r.failed == 0
+}
+
+/// The numbers of `"name":[1,2,3]`.
+fn list(line: &str, name: &str) -> Vec<u64> {
+    let Some((_, rest)) = line.split_once(&format!("\"{name}\":[")) else { return vec![] };
+    rest.split(']').next().unwrap_or("").split(',').filter_map(|x| x.trim().parse().ok()).collect()
+}
+
+fn at(v: &[u64], i: usize) -> u64 {
+    v.get(i).copied().unwrap_or(0)
 }

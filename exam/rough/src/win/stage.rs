@@ -441,7 +441,7 @@ impl Watch {
                     // where the time went: a list such as [12,30,80] is cut out as it stands
                     let steps = l.find("\"steps_ms\":").map_or("", |a| &l[a + 11..a + 11 + l[a + 11..].find(']').map_or(0, |n| n + 1)]);
                     let n = |k: &str| number(&l, "", k);
-                    println!("  slow {what}: {after} ms; noticed by {}, looked after {} ms, saved in {} ms, helper {} ms (processor {} ms, who/read/parse {steps}), file {} KB", value(&l, "", "by").unwrap_or_default(), n("look_after_ms"), n("saved_ms"), n("helper_ms"), n("helper_cpu_ms"), n("file_bytes") >> 10);
+                    println!("  slow {what}: {after} ms; noticed by {}, looked after {} ms, saved in {} ms, helper {} ms (processor {} ms, who/read/parse {steps}, only opening it {} ms), file {} KB", value(&l, "", "by").unwrap_or_default(), n("look_after_ms"), n("saved_ms"), n("helper_ms"), n("helper_cpu_ms"), n("open_ms"), n("file_bytes") >> 10);
                 }
                 judge(&l, &t.who)
             }
