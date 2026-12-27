@@ -99,6 +99,10 @@ pub enum PartOf {
     TheProgram,
     /// Somebody else put it there: an input method, a right-click entry, a hook.
     Others,
+    /// The same, but programs that have nothing to do with the frozen one have it loaded as well, or nobody could look.
+    /// Such a file may only stand between a program and Windows and pass every call on (sandbox, overlay, protection):
+    /// then what looks like its waiting is the program's own.
+    Everywhere,
 }
 
 /// Windows refused a file to a thread because another program has it open, and said who that is.
