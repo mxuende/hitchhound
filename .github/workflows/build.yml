@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['crates/**', 'exam/windows/**', 'Cargo.*', '.github/workflows/build.yml']
+    paths: ['crates/**', 'exam/windows/**', 'Cargo.*', '.cargo/**', '.github/workflows/build.yml']
 
 permissions:
   contents: read
@@ -54,6 +54,8 @@ jobs:
           cp target/release/lagcam.exe out/
           ls -l out/lagcam.exe
           sha256sum out/lagcam.exe
+          echo "libraries it needs: $(grep -aoiE '[a-z0-9_-]+\.dll' out/lagcam.exe | tr 'A-Z' 'a-z' | sort -u | tr '\n' ' ')"
+          if grep -qaiE 'vcruntime|msvcp|ucrtbase|api-ms-win-crt' out/lagcam.exe; then echo "needs a runtime that a fresh Windows may not have"; exit 1; fi
       - name: Does it start, and does its own check pass?
         timeout-minutes: 2
         run: timeout 60 ./out/lagcam.exe check
