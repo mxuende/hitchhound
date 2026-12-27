@@ -18,7 +18,7 @@ on:
         description: Minutes of the long run, 0 for none
         type: choice
         default: "0"
-        options: ["0", "20", "60"]
+        options: ["0", "20", "60", "300"]
       damage:
         description: "Break the program on purpose first, to see that the checks notice; empty for not"
         type: string
@@ -131,7 +131,7 @@ jobs:
         how: [watch, tray]
     name: soak ${{ matrix.system.name }} ${{ matrix.how }}
     runs-on: ${{ matrix.system.os }}
-    timeout-minutes: 85
+    timeout-minutes: 350
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -140,4 +140,4 @@ jobs:
         env:
           MINUTES: ${{ inputs.soak }}
           HOW: ${{ matrix.how }}
-        run: timeout 4800 ./rough.exe soak --lagcam lagcam.exe --minutes "$MINUTES" --how "$HOW"
+        run: timeout $((MINUTES * 60 + 1200)) ./rough.exe soak --lagcam lagcam.exe --minutes "$MINUTES" --how "$HOW"

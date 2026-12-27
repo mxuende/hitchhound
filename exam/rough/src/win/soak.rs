@@ -34,6 +34,7 @@ pub fn run(lagcam: &str, how: &str, minutes: usize) -> bool {
     let mut all: Vec<Minute> = vec![];
     let mut before = usage(w.p.pid).unwrap_or_default();
     let causes = ["sleep", "held", "hog", "spin", "held-spin"];
+    let mut unsure = causes.map(|c| (c, 0));
     let mut n = 0;
     println!("minute load private_kb working_kb handles gdi user threads cpu_ms files recording_kb lost");
     for m in 0..minutes {
@@ -56,7 +57,9 @@ pub fn run(lagcam: &str, how: &str, minutes: usize) -> bool {
             let c = causes[n % causes.len()];
             n += 1;
             let t = s.freeze(&mut v, c, 600, &format!("culprit{}.exe", n % 7), 2000);
+            let old = sum.unsure;
             w.said(&t, 6000, &mut sum, &format!("minute {m} {load} {c}"));
+            unsure[(n - 1) % causes.len()].1 += sum.unsure - old;
             sleep(6000);
         }
         drop(p);
@@ -73,13 +76,17 @@ pub fn run(lagcam: &str, how: &str, minutes: usize) -> bool {
     }
     r.check("soak-alive", w.alive() && all.len() == minutes, format!("minutes={}", all.len()));
     r.check("soak-never-wrong", sum.wrong == 0 && sum.missed == 0 && sum.answered() as usize >= n * 9 / 10, format!("freezes={n} {}", sum.text()));
-    // the second round against the last one: by then everything has been used once
-    let rounds = all.len() / ROUND;
+    // The second round against the last one: by then everything has been used once. In a run of hours, hours are compared.
+    let round = if minutes >= 180 { 60 } else { ROUND };
+    let rounds = all.len() / round;
+    let hours: Vec<u64> = all.chunks(60).map(|h| h.iter().map(|m| m.u.private_kb).sum::<u64>() / h.len() as u64).collect();
+    println!("private memory, average of every hour in KB: {hours:?}");
+    println!("not sure, by cause: {unsure:?} of {}", n / causes.len());
     if rounds < 3 {
         r.check("soak-long-enough", false, format!("{rounds} rounds"));
         return false;
     }
-    let mean = |k: usize, f: &dyn Fn(&Minute) -> u64| all[k * ROUND..(k + 1) * ROUND].iter().map(f).sum::<u64>() as f64 / ROUND as f64;
+    let mean = |k: usize, f: &dyn Fn(&Minute) -> u64| all[k * round..(k + 1) * round].iter().map(f).sum::<u64>() as f64 / round as f64;
     let mut same = |name: &str, f: &dyn Fn(&Minute) -> u64, extra: f64, part: f64| {
         let (a, b) = (mean(1, f), mean(rounds - 1, f));
         let most = a * (1.0 + part) + extra;

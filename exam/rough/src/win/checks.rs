@@ -515,31 +515,67 @@ fn disk(s: &mut Stage, r: &mut Report) {
     }
     s.sweep();
 
-    r.step("the disk is full");
+    // Started while there was room, the program has put a file aside whose place it uses later. Started on a full disk it has not.
     let ballast_file = "C:\\r\\ballast.bin";
-    if let Some(mut w) = go(s, r, "disk-full", &[]) {
-        for keep_mb in [0u64, 1, 6, 20] {
+    for (early, sizes) in [(true, &[40u64, 20, 0][..]), (false, &[20, 0])] {
+        let when = if early { "" } else { "-started-late" };
+        r.step(&format!("the disk is full{}", if early { "" } else { " before the program starts" }));
+        let mut running = if early { go(s, r, "disk-full", &[]) } else { None };
+        if early {
+            sleep(5000);
+        }
+        for keep_mb in sizes {
             let (mut made, mut left) = (Ok(()), u64::MAX);
             for _ in 0..4 {
                 let _ = std::fs::remove_file(ballast_file); // Windows may have given back other space in the meantime
                 made = fill(ballast_file, keep_mb << 20);
                 sleep(300);
-                left = free("C:\\") >> 20;
-                if left <= keep_mb + 30 {
+                left = free("C:\\") >> 10;
+                if left >> 10 <= keep_mb + 8 {
                     break;
                 }
             }
-            let a = rounds(s, &w, &mut v, &two, 2, 700, &format!("{left} MB free"));
+            if !early {
+                running = go(s, r, "disk-full-started-late", &[]);
+            }
+            let Some(w) = running.as_mut() else { break };
+            v.front();
+            // Nobody's disk may be filled up by us: the least that is free at any moment, the largest our files get
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let see = stop.clone();
+            let from = free("C:\\") >> 10;
+            let watcher = std::thread::spawn(move || {
+                let (mut least, mut most) = (u64::MAX, 0);
+                while see.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+                    least = least.min(free("C:\\") >> 10);
+                    most = most.max(leftovers().iter().map(|f| f.1 >> 10).sum::<u64>());
+                    sleep(1);
+                }
+                (least, most)
+            });
+            let said = w.lines().len();
+            let a = rounds(s, w, &mut v, &two, 2, 700, &format!("{} MB free", left >> 10));
+            stop.store(1, std::sync::atomic::Ordering::Relaxed);
+            let (least, ours) = watcher.join().unwrap_or((0, 0));
+            let told = w.lines().iter().skip(said).filter(|l| l.contains("\"stall\"") && l.contains("disk is full")).count() as u32;
+            // 34 MB are needed to write normally and to leave 10 MB alone
+            let spared = if from >= 34 << 10 { least >= 10 << 10 } else { least + (1 << 10) >= from };
+            let good = if early { a.right == 4 } else { ours == 0 && told >= a.unsure && a.answered() == 4 };
             let _ = std::fs::remove_file(ballast_file);
             room();
             // the disk of such a machine can be busy for a minute after that; there must be an answer, however late
-            let b = patient(s, &w, &mut v, 1, "space again");
-            let files: Vec<_> = leftovers().into_iter().filter(|f| f.0.contains('\\')).collect();
-            r.check(&format!("disk-full-{keep_mb}-mb"), made.is_ok() && left <= keep_mb + 30 && a.wrong + b.wrong == 0 && b.answered() == 1 && w.alive(), format!("made={made:?} free_mb={left} full: {} | space again: {} | files={files:?}", a.text(), b.text()));
+            let b = patient(s, w, &mut v, 1, "space again");
+            let files: Vec<_> = leftovers().into_iter().filter(|f| f.0.ends_with(".etl")).collect();
+            r.check(&format!("disk-full-{keep_mb}-mb{when}"), made.is_ok() && from >> 10 <= keep_mb + 8 && spared && good && files.is_empty() && a.wrong + b.wrong == 0 && b.answered() == 1 && w.alive(), format!("free_kb={from} least_free_kb={least} largest_files_of_ours_kb={ours} said_that_the_disk_is_full={told} full: {} | space again: {} | files={files:?} made={made:?}", a.text(), b.text()));
+            if !early {
+                running.take().into_iter().for_each(|w| clean_end(s, r, &format!("disk-full-{keep_mb}-mb-started-late-clean-end"), w));
+            }
         }
-        clean_end(s, r, "disk-full-clean-end", w);
+        if let Some(w) = running {
+            clean_end(s, r, "disk-full-clean-end", w);
+        }
+        s.sweep();
     }
-    s.sweep();
 
     r.step("the disk fills up in the middle of saving");
     if let Some(mut w) = go(s, r, "disk-fills-up", &["--ring-kb", "131072"]) {
@@ -1157,7 +1193,7 @@ fn guard(s: &mut Stage, r: &mut Report) {
             sleep(1500);
             let left = s.left();
             if main {
-                swept += !(left.contains("recording") || left.contains("process")) as u32; // a file may wait for the next start
+                swept += left.is_empty() as u32; // the guard also removes the files, within 3 s and without a new start
                 seen = left;
             } else {
                 // it goes on as if nothing had happened, and looks after itself again
@@ -1312,32 +1348,33 @@ fn home(s: &mut Stage, r: &mut Report) {
         (true, String::new())
     });
 
-    // The user is switched away and comes back. Last, because the way back needs help from Windows' own account.
+    // The user is switched away and comes back. GitHub's machines log their user on again at once, so that has to be off.
+    const LOGON: &str = "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon";
+    let auto = |on: &str| run("reg", &["add", LOGON, "/v", "AutoAdminLogon", "/t", "REG_SZ", "/d", on, "/f"]).0;
+    auto("0");
+    // Last, because the way back needs help from Windows' own account.
     let id = unsafe {
         let mut n = 0;
         windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(std::process::id(), &mut n);
         n
     };
     run("schtasks", &["/create", "/f", "/ru", "SYSTEM", "/sc", "once", "/st", "00:00", "/tn", "rough-back", "/tr", &format!("tscon {id} /dest:console")]);
-    run("schtasks", &["/create", "/f", "/ru", "SYSTEM", "/sc", "once", "/st", "00:00", "/tn", "rough-away", "/tr", &format!("tsdiscon {id}")]);
-    test(s, r, &mut w, "user-switched-in-a-freeze", "", &mut |_| {
+    test(s, r, &mut w, "user-switched-in-a-freeze", "not the window in front", &mut |_| {
         let before = session_state();
         let mut how = leave_screen();
         let mut states = vec![];
-        for _ in 0..100 {
+        let mut away_ms = 0;
+        for _ in 0..200 {
             let x = session_state();
             if states.last() != Some(&x) {
                 states.push(x);
             }
+            away_ms += (x == 4) as u32 * 10;
             sleep(10);
         }
         how += &format!("; states {states:?}; {}", run("qwinsta", &[]).1.split_whitespace().collect::<Vec<_>>().join(" "));
-        if session_state() == 0 {
-            how += &format!("; as SYSTEM: {}", run("schtasks", &["/run", "/tn", "rough-away"]).1);
-            sleep(2000);
-        }
-        let away = session_state();
-        (before == 0 && away == 4, format!("session {id}: state {before} -> {away}, {how}"))
+        // 0 = at the screen, 4 = switched away
+        (before == 0 && away_ms > 0, format!("session {id}: state {before}, away for {away_ms} ms or more, {how}"))
     }, &mut |_| {
         let (_, said) = run("schtasks", &["/run", "/tn", "rough-back"]);
         for _ in 0..50 {
@@ -1350,6 +1387,6 @@ fn home(s: &mut Stage, r: &mut Report) {
         (session_state() == 0, format!("state {}, {said}", session_state()))
     });
     run("schtasks", &["/delete", "/f", "/tn", "rough-back"]);
-    run("schtasks", &["/delete", "/f", "/tn", "rough-away"]);
+    auto("1");
     clean_end(s, r, "home-clean-end", w);
 }
