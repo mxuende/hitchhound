@@ -50,6 +50,7 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | Detail | State |
 | --- | --- |
 | Double-click to install, administrator rights asked once | 🔧 |
+| Starts on a fresh Windows, nothing else to install | ✅ it needs only libraries that are part of Windows, checked at every build ([run](https://github.com/mxuende/hitchhound/actions/runs/52166849129)) |
 | Nothing left after removing it | 🔧 |
 | Updates keep history and settings | ⬜ |
 | Pause, resume, start with Windows | 🔧 |
