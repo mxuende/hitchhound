@@ -15,6 +15,7 @@ fn look(pid: u32) -> String {
 pub fn main(dir: &Path) -> i32 {
     step("facts", 180);
     let _ = std::fs::create_dir_all(dir);
+    println!("F {}", like_home());
     println!("F rights: debug {}", privilege("SeDebugPrivilege"));
     let every = [Do::Class(IDLE_PRIORITY_CLASS), Do::Eco, Do::Io(0), Do::Memory(1)];
 

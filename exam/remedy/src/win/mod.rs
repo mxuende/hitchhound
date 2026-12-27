@@ -43,6 +43,7 @@ pub fn main(a: &[String]) -> i32 {
         Some("run") => {
             let dir = PathBuf::from(opt("--dir", r"D:\rem"));
             let _ = std::fs::create_dir_all(&dir);
+            println!("{}", act::like_home());
             unsafe {
                 SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
                 SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);

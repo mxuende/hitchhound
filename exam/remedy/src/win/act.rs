@@ -138,6 +138,15 @@ pub fn undo(was: &[Was]) -> usize {
     left
 }
 
+/// GitHub starts everything with low disk and memory priority and below normal; whatever we start inherits that.
+/// At home a program starts with normal values, so take those first.
+pub fn like_home() -> String {
+    let h = unsafe { GetCurrentProcess() };
+    let was = state(h);
+    let bad: Vec<String> = [Do::Class(NORMAL_PRIORITY_CLASS), Do::Io(2), Do::Memory(5)].into_iter().filter_map(|d| set(h, d, was)).collect();
+    format!("started with {was:?}, now {:?} {}", state(h), bad.join(", "))
+}
+
 /// What "memory cleaner" programs do: take the memory from everybody and throw away what Windows kept ready.
 pub fn cleaner() -> String {
     let mut n = 0;
