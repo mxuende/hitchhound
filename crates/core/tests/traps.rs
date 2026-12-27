@@ -686,3 +686,98 @@ fn a_disk_that_got_a_lot_to_do_is_not_called_slow_by_itself() {
         assert!(certain || !matches!(v.culprit, Culprit::SlowDisk { .. }) || v.sure == Unsure, "{v:#?}");
     }
 }
+
+/// A window waits for `boss.exe` (or not) and is poked meanwhile. Times in ms.
+struct Pokes {
+    d: Draw,
+    app: Tid,
+    t: f64,
+}
+impl Pokes {
+    fn new(asks: Option<Tid>, mut d: Draw, app: Tid) -> Pokes {
+        d.run(0, app, 0.0, 1.0, WAIT);
+        if let Some(x) = asks {
+            d.wake(0.95, x, app);
+        }
+        Pokes { d, app, t: 1.0 }
+    }
+    /// Woken at `t`, runs for a moment, perhaps answers, goes back to waiting.
+    fn poke(&mut self, t: f64, by: Waker, answers: Option<Tid>) {
+        self.d.woken_by(t, self.app, by).run(0, self.app, t + 0.02, t + 0.12, WAIT);
+        if let Some(x) = answers {
+            self.d.wake(t + 0.08, x, self.app);
+        }
+        self.t = t;
+    }
+    fn end(mut self, t: f64, by: Tid) -> Verdict {
+        self.d.wake(t, self.app, by).run(0, self.app, t + 0.05, t + 6.0, WAIT);
+        self.d.ask(self.app, 1.0, t + 3.0)
+    }
+}
+
+#[test]
+fn a_waiting_window_that_is_poked_still_waits_for_the_same() {
+    let scene = || {
+        let mut d = Draw::new(5);
+        let (app, boss, shell, us) = (d.program("app.exe"), d.program("boss.exe"), d.program("explorer.exe"), d.program("other.exe"));
+        // they all live on processors of their own; the boss sleeps with the window's message unanswered
+        d.run(2, shell, 0.0, 900.0, WAIT).run(3, us, 0.0, 900.0, WAIT);
+        (d, app, boss, shell, us)
+    };
+    // asked before the wait began: whatever comes in between, the wait is for the boss
+    let (mut d, app, boss, shell, us) = scene();
+    d.run(1, boss, 1.0, 1.5, SLEEP).woken_by(600.0, boss, Waker::Timer).run(1, boss, 600.0, 600.5, WAIT);
+    let mouse = Waker::Driver(d.text("mouclass.sys"));
+    let mut p = Pokes::new(Some(boss), d, app);
+    for i in 0..40 {
+        p.poke(10.0 + 14.0 * i as f64, [Waker::Thread(us), mouse, Waker::Thread(shell)][i % 3], [Some(us), None, Some(shell)][i % 3]);
+    }
+    expect(&p.end(600.2, boss), "boss.exe", How::SlowAnswer, Likely);
+    // the boss was busy, so our question left no trace; but everybody in between got an answer: they wanted something from us
+    let (mut d, app, boss, shell, us) = scene();
+    d.run(1, boss, 0.0, 0.5, SLEEP).woken_by(600.0, boss, Waker::Timer).run(1, boss, 600.0, 600.5, WAIT);
+    let mut p = Pokes::new(None, d, app);
+    for i in 0..40 {
+        p.poke(10.0 + 14.0 * i as f64, Waker::Thread([us, shell][i % 2]), Some([us, shell][i % 2]));
+    }
+    expect(&p.end(600.2, boss), "boss.exe", How::HeldLock, Likely);
+    // the same with pokes that nobody answers: explorer.exe had the last long stretch, and that proves nothing
+    let (mut d, app, boss, shell, _) = scene();
+    d.run(1, boss, 0.0, 0.5, SLEEP).woken_by(600.0, boss, Waker::Timer).run(1, boss, 600.0, 600.5, WAIT);
+    let mut p = Pokes::new(None, d, app);
+    p.poke(540.0, Waker::Thread(shell), None);
+    let v = p.end(600.2, boss);
+    assert_eq!(v.sure, Unsure, "{v:#?}");
+}
+
+#[test]
+fn two_waits_one_after_the_other_are_not_one() {
+    // first a lock that a.exe has for 500 ms, then one that b.exe has for 100 ms; nobody is woken in between
+    let mut d = Draw::new(3);
+    let (app, a, b) = (d.program("app.exe"), d.program("a.exe"), d.program("b.exe"));
+    d.run(1, a, 0.0, 0.5, SLEEP).woken_by(500.0, a, Waker::Timer).run(1, a, 500.0, 500.5, WAIT);
+    d.run(2, b, 0.0, 0.5, SLEEP).woken_by(600.0, b, Waker::Timer).run(2, b, 600.0, 600.5, WAIT);
+    let mut p = Pokes::new(None, d, app);
+    p.poke(500.2, Waker::Thread(a), None);
+    let v = p.end(600.2, b);
+    assert!(v.sure == Unsure || name(&v.culprit) == "a.exe", "{v:#?}");
+    // two questions one after the other: the first answer took long, the second did not
+    let mut d = Draw::new(3);
+    let (app, a, b) = (d.program("app.exe"), d.program("a.exe"), d.program("b.exe"));
+    d.run(1, a, 1.0, 1.5, SLEEP).woken_by(500.0, a, Waker::Timer).run(1, a, 500.0, 500.5, WAIT);
+    d.run(2, b, 500.4, 500.6, SLEEP).woken_by(600.0, b, Waker::Timer).run(2, b, 600.0, 600.5, WAIT);
+    let mut p = Pokes::new(Some(a), d, app);
+    p.poke(500.2, Waker::Thread(a), Some(b));
+    expect(&p.end(600.2, b), "a.exe", How::SlowAnswer, Likely);
+}
+
+#[test]
+fn a_middleman_that_ends_after_its_answer_was_not_dying() {
+    // app waits for mid, mid for the lock of boss; mid answers and ends 50 ms later
+    let mut d = Draw::new(3);
+    let (app, mid, boss) = (d.program("app.exe"), d.program("mid.exe"), d.program("boss.exe"));
+    d.run(1, boss, 0.0, 0.5, SLEEP).run(0, app, 0.0, 1.0, WAIT).wake(0.9, mid, app).run(2, mid, 1.0, 1.5, WAIT);
+    d.woken_by(500.0, boss, Waker::Timer).run(1, boss, 500.0, 500.5, WAIT).wake(500.2, mid, boss).run(2, mid, 500.3, 500.8, WAIT);
+    d.wake(500.6, app, mid).run(0, app, 500.7, 503.0, WAIT).wake(550.0, mid, boss).run(2, mid, 550.1, 550.3, Off::Wait(Why::Exited));
+    expect(&d.ask(app, 1.0, 502.0), "boss.exe", How::HeldLock, Likely);
+}

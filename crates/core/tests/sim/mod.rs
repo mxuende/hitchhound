@@ -52,6 +52,9 @@ pub enum Op {
     /// Wait for the answer to a message sent with `reply`.
     Await,
     Answer(usize),
+    /// Wake a thread that waits for an answer or a lock, as every message to a window does. It takes note (or answers)
+    /// and goes back to waiting for the same. `by`: a hardware interrupt does it, not this thread.
+    Poke { to: usize, answer: bool, by: Option<Waker> },
     /// Something outside the computer takes this long.
     Net(Ns),
     Fault { swap: bool },
@@ -78,6 +81,9 @@ struct Thread {
     pending_io: u32,
     answers: u32,
     awaiting: bool,
+    locking: Option<usize>,
+    /// What it still has to do before its own program goes on.
+    again: Vec<Op>,
     fault: Option<(Ns, bool)>,
     frame: Ns,
     /// When it was last woken: a picture is due from then on, whether or not a processor is free.
@@ -191,7 +197,7 @@ impl Sim {
         let i = self.threads.len();
         let tid = 10_000 + 4 * i as u32;
         self.trace.threads.insert(tid, lagcam_core::model::Thread { pid, name: "t".into() });
-        self.threads.push(Thread { tid, prio, pinned: None, brain, msg: None, left: 0, then: None, ready: false, on: None, pending_io: 0, answers: 0, awaiting: false, fault: None, frame: 0, due: 0 });
+        self.threads.push(Thread { tid, prio, pinned: None, brain, msg: None, left: 0, then: None, ready: false, on: None, pending_io: 0, answers: 0, awaiting: false, locking: None, again: vec![], fault: None, frame: 0, due: 0 });
         self.at(at.max(self.now), Ev::Timer(i));
         i
     }
@@ -289,6 +295,15 @@ impl Sim {
                     self.leave(i, c, off);
                     return false;
                 }
+            }
+            if let Some(op) = self.threads[i].again.pop() {
+                if let Op::Cpu(d) = op {
+                    self.threads[i].left = d;
+                } else {
+                    self.threads[i].left = 3 * US;
+                    self.threads[i].then = Some(op);
+                }
+                return true;
             }
             let msg = self.threads[i].msg.take();
             let op = (self.threads[i].brain)(&mut self.rng, self.now, msg);
@@ -397,12 +412,14 @@ impl Sim {
                     return None;
                 }
                 self.locks[l].queue.push_back(i);
+                self.threads[i].locking = Some(l);
                 Some(object)
             }
             Op::Unlock(l) => {
                 if self.locks[l].owner == Some(i) {
                     self.locks[l].owner = self.locks[l].queue.pop_front();
                     if let Some(n) = self.locks[l].owner {
+                        self.threads[n].locking = None;
                         self.wake(n, Some(i));
                     }
                 }
@@ -448,6 +465,29 @@ impl Sim {
                     self.threads[to].awaiting = false;
                     self.threads[to].answers -= 1;
                     self.wake(to, Some(i));
+                }
+                None
+            }
+            Op::Poke { to, answer, by } => {
+                let t = &mut self.threads[to];
+                let back = if std::mem::take(&mut t.awaiting) {
+                    Op::Await
+                } else if let Some(l) = t.locking.take() {
+                    self.locks[l].queue.retain(|x| *x != to);
+                    Op::Lock(l)
+                } else {
+                    // it is not waiting; whoever wants an answer has it at once
+                    self.threads[i].answers += u32::from(answer);
+                    return None;
+                };
+                t.again.push(back);
+                if answer {
+                    t.again.push(Op::Answer(i));
+                }
+                t.again.push(Op::Cpu(40 * US));
+                match by {
+                    Some(by) => self.hardware(to, by),
+                    None => self.wake(to, Some(i)),
                 }
                 None
             }

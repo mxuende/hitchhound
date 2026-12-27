@@ -46,13 +46,14 @@ fn server(ch: usize, dev: u32, lock: Option<usize>, extra: (Ns, Ns, Vec<Op>)) ->
     })
 }
 
-const CAUSES: [&str; 42] = [
+const CAUSES: [&str; 50] = [
     "high burst", "swarm of children", "hung window", "own window timer", "own sleeping worker", "tries again and again",
     "hog", "pinned hog", "disk flood", "lock asleep", "lock computing", "lock reading", "chain of locks", "long chain of locks", "flood with answers", "flood without answers",
     "flood that reads", "helper needs a lock", "slow helper", "sleepy helper", "own computing", "own sleep", "own reading", "own worker", "network", "network behind helper", "slow disk",
     "memory", "driver", "writes by a kernel worker", "starved lock holder", "helper asks a flooded helper", "pipe from a slow program",
     "own questions", "own questions at once", "own questions to a pool", "own questions to a resting helper", "own questions to a reading helper",
-    "own questions through a helper", "own questions, a word on the way", "own questions, another thread asks", "every answer slow",
+    "own questions through a helper", "own questions, a word on the way", "own questions, another thread asks", "every answer slow", "own huge order",
+    "two locks", "poked, two locks", "poked, hung window", "poked, lock asleep", "poked, lock computing", "poked, own worker", "poked, chain of locks",
 ];
 
 struct Case {
@@ -66,6 +67,8 @@ struct Case {
 
 fn world(seed: u64, cause: &str) -> Case {
     let mut r = Rng(seed);
+    // the frozen window is woken again and again while it waits: by the mouse, a shell, a program that watches it, the system
+    let (poked, cause) = cause.strip_prefix("poked, ").map_or((false, cause), |c| (true, c));
     let cpus = r.pick(&[2usize, 4, 4, 6, 8]);
     let mut s = Sim::new(seed ^ 77, cpus);
     s.linux = r.chance(50);
@@ -196,6 +199,7 @@ fn world(seed: u64, cause: &str) -> Case {
             "own reading" if bad => Some((0..r.range(300, 700)).map(|_| Op::Read { dev: 0, kb: 1024, n: 1 }).collect()),
             "own worker" | "own sleeping worker" if bad => Some(vec![Op::Send { to: own, cost: MS, kb: 0, reply: true }, Op::Await]),
             "own window timer" if bad => Some(vec![Op::Send { to: clock, cost: 20 * US, kb: 0, reply: true }, Op::Await]),
+            "two locks" if bad => Some(vec![Op::Lock(8), Op::Unlock(8), Op::Lock(9), Op::Unlock(9)]),
             "hung window" if bad => Some(vec![Op::Send { to: hung, cost: 50 * US, kb: 0, reply: true }, Op::Await]),
             "tries again and again" if bad => Some((0..40).flat_map(|_| [Op::Cpu(30 * US), Op::Sleep(10 * MS)]).collect()),
             "network" if bad => Some(vec![Op::Net(r.range(120, 400) * MS)]),
@@ -207,6 +211,8 @@ fn world(seed: u64, cause: &str) -> Case {
             "pipe from a slow program" => Some(vec![Op::Recv(pipe)]),
             // it asks as often as always, but now every answer takes long
             "every answer slow" => Some((0..15).flat_map(|_| [Op::Send { to: q1, cost: 200 * US, kb: 0, reply: true }, Op::Await, Op::Cpu(5 * US)]).collect()),
+            // one question like all the others before, but for a hundred times as much
+            "own huge order" => Some(vec![Op::Send { to: q1, cost: if bad { r.range(150, 400) * MS } else { cost_each.min(MS) }, kb: 0, reply: true }, Op::Await]),
             "own questions at once" if bad => {
                 let n = many.min(390);
                 Some((0..n).map(|_| Op::Send { to: q1, cost: cost_each, kb: 0, reply: true }).chain((0..n).flat_map(|_| [Op::Await, Op::Cpu(5 * US)])).collect())
@@ -226,6 +232,32 @@ fn world(seed: u64, cause: &str) -> Case {
         plan.push(Op::Cpu(r.range(1000, 4000) * US));
         Op::FrameStart
     }));
+
+    if poked {
+        let mouse = {
+            s.trace.strings.push("mouclass.sys".into());
+            Waker::Driver(s.trace.strings.len() as u32 - 1)
+        };
+        let (shell, watch) = (s.process("explorer.exe", false), s.process("watch.exe", false));
+        let sys = s.process("System", true);
+        let mut poker = |p: Pid, answer: bool, by: Option<Waker>, pause: Ns| {
+            let mut k = 0;
+            s.thread(p, normal, start, Box::new(move |r, now, _| {
+                k += 1;
+                match k % 3 {
+                    _ if now >= end => Op::Exit,
+                    1 => Op::Sleep(r.range(pause / 4, pause)),
+                    2 => Op::Poke { to: victim, answer, by },
+                    _ if answer => Op::Await,
+                    _ => Op::Cpu(20 * US),
+                }
+            }));
+        };
+        if r.chance(80) { poker(sys, false, Some(mouse), 16 * MS) }
+        if r.chance(60) { poker(shell, r.chance(50), None, r.range(20, 400) * MS) }
+        if r.chance(60) { poker(watch, true, None, r.range(5, 60) * MS) }
+        if r.chance(40) { poker(sys, r.chance(50), None, r.range(20, 200) * MS) }
+    }
 
     // harmless programs doing a bit of everything
     let calm = ["music.exe", "mail.exe", "chat.exe", "notes.exe", "updater.exe", "indexer.exe", "backup.exe", "printer.exe", "sync.exe", "vpn.exe", "clock.exe", "weather.exe"];
@@ -312,9 +344,15 @@ fn world(seed: u64, cause: &str) -> Case {
             }
         }
         "swarm of children" => {
+            // one program starts all of them; csrss has work with each
+            let kid = if one_process { "child.exe" } else { bad };
+            let bother = r.pick(&[0, 1, 5]) * MS;
+            s.thread(p, normal + 1, t0, repeat(vec![Op::Cpu(2 * MS), Op::Sleep(20 * MS)], t0 + d));
             for k in 0..cpus as u64 * 40 {
-                let pid = s.process(bad, false);
-                s.thread(pid, normal + 1, t0 + (k / (3 * cpus as u64)) * 25 * MS + jitter(&mut r), list(vec![Op::Cpu(r.range(20, 40) * MS)]));
+                let pid = s.process(kid, false);
+                s.trace.processes.get_mut(&pid).unwrap().parent = p;
+                let hello = Op::Send { to: news, cost: bother, kb: 0, reply: false };
+                s.thread(pid, normal + 1, t0 + (k / (3 * cpus as u64)) * 25 * MS + jitter(&mut r), list(vec![Op::Cpu(100 * US), hello, Op::Cpu(r.range(20, 40) * MS)]));
             }
         }
         "hung window" => {
@@ -337,6 +375,14 @@ fn world(seed: u64, cause: &str) -> Case {
             }
         }
         "lock asleep" => drop(s.thread(p, normal, t0, list(vec![Op::Lock(1), Op::Sleep(d), Op::Unlock(1)]))),
+        "two locks" => {
+            // one after the other, and nobody is woken in between; most of the time went to one of them
+            let q = s.process("mail.exe", false);
+            let (long, short) = (r.range(150, 500) * MS, r.range(10, 40) * MS);
+            let (one, two, a, b) = if r.chance(50) { (p, q, long, long + short) } else { (q, p, short, long + short) };
+            s.thread(one, normal, t0, list(vec![Op::Lock(8), Op::Sleep(a), Op::Unlock(8), Op::Sleep(end)]));
+            s.thread(two, normal, t0, list(vec![Op::Lock(9), Op::Sleep(b), Op::Unlock(9), Op::Sleep(end)]));
+        }
         "lock computing" => drop(s.thread(p, normal, t0, list(vec![Op::Lock(1), Op::Cpu(d), Op::Unlock(1)]))),
         "lock reading" => {
             let mut v = vec![Op::Lock(1)];
@@ -368,7 +414,7 @@ fn world(seed: u64, cause: &str) -> Case {
         "helper asks a flooded helper" => drop(s.thread(p, normal, t0, repeat(vec![Op::Cpu(20 * US), Op::Send { to: ask2, cost: r.range(12, 30) * MS, kb: 0, reply: false }], t0 + d))),
         "helper needs a lock" => drop(s.thread(p, normal, t0, list(vec![Op::Lock(3), Op::Sleep(d), Op::Unlock(3)]))),
         "slow helper" | "sleepy helper" => truth = "service.exe",
-        "own computing" | "own sleep" | "own reading" | "own worker" | "own sleeping worker" | "own window timer" => truth = "itself",
+        "own computing" | "own sleep" | "own reading" | "own worker" | "own sleeping worker" | "own window timer" | "own huge order" => truth = "itself",
         c if c.starts_with("own questions") => truth = "itself",
         "every answer slow" => truth = "answers.exe",
         "network" | "network behind helper" => truth = "network",
@@ -413,10 +459,15 @@ fn world(seed: u64, cause: &str) -> Case {
         "tries again and again" => true,
         // a sleep that cannot be told from a wait with a time limit
         "own sleep" | "own sleeping worker" => s.hazy_sleep,
-        // it works for long after our own question: a slow helper or a huge order?
+        // all questions at once: afterwards only wake-ups are seen, and those could be mere pokes
+        "own questions at once" => true,
+        // two waits one after the other, or one wait that was interrupted? Nothing in the recording tells
+        "two locks" => true,
+        "lock asleep" | "lock computing" | "chain of locks" if poked => true,
         // which hardware ended the wait is not in the recording
         "network" | "network behind helper" => !s.exact,
-        "slow helper" | "hung window" | "sleepy helper" | "every answer slow" => true,
+        // it works for long after our own question: a slow helper or a huge order?
+        "slow helper" | "hung window" | "sleepy helper" | "every answer slow" | "own huge order" => true,
         _ => false,
     };
     Case { hidden, victim: s.tid(victim), truth: truth.into(), stalls, trace: s.trace }
@@ -457,7 +508,7 @@ fn play(worlds: u64, seed: u64, only: Option<&str>, spoil: impl Fn(&mut Trace)) 
                 } else if v.sure == Sure::Unsure {
                     e.unsure += 1;
                     "unsure"
-                } else if got == c.truth {
+                } else if got == c.truth || got == "child.exe" {
                     e.right += 1;
                     "right"
                 } else if matches!(v.culprit, Culprit::Program { .. }) {

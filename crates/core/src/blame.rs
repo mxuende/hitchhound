@@ -43,6 +43,8 @@ struct Pair {
     /// How long its questions usually took when the helper had nothing else to do: sum and number, before the stall.
     cost: f64,
     times: f64,
+    /// How many of its questions it waited for.
+    waited: f64,
 }
 #[derive(Default)]
 struct Relations {
@@ -102,6 +104,14 @@ enum Many {
     Ours(u8),
 }
 
+/// A wait that went on although `th` was woken in between: who ended it in the end, and from when to when it lasted.
+struct Real {
+    by: Th,
+    from: Ns,
+    to: Ns,
+    sure: bool,
+}
+
 pub struct Blame<'a> {
     ix: &'a Index<'a>,
     me: Prog,
@@ -120,9 +130,13 @@ pub struct Blame<'a> {
     pokers: Map<(Th, Prog), bool>,
     /// The time in question was slept, not worked.
     asleep: bool,
+    /// ... in one piece that takes up most of the wait we look at.
+    long_sleep: bool,
     /// Clients of a helper in a stretch of time, once found.
     clients: Map<(Th, Ns, Ns, bool), (Vec<(Th, f64, f64)>, f64)>,
     many: Map<(Th, Prog), Many>,
+    /// Who started all the short-lived processes of a program.
+    parents: Map<Prog, Prog>,
     bosses: Map<(Th, u32), (Actor, Th, bool)>,
     /// Per program: how new its processor use is, 0.3 (as always) to 1 (only now).
     fresh: Map<Prog, f64>,
@@ -150,13 +164,16 @@ impl<'a> Blame<'a> {
             speeds: Map::default(),
             clients: Map::default(),
             many: Map::default(),
+            parents: Map::default(),
             soft: false,
             pokers: Map::default(),
             asleep: false,
+            long_sleep: false,
             bosses: Map::default(),
             fresh: Map::default(),
         };
         b.compare_with_before(from, to);
+        b.find_parents();
         let q = Quest { asker: NOBODY, since: from, until: to, depth: 0, strict: false, owner: NOBODY, owner_depth: 0, many: Many::No };
         b.walk(victim, from.max(ix.start), to.min(ix.end), 0, q);
         b
@@ -309,7 +326,12 @@ impl<'a> Blame<'a> {
             }
             let was = self.guessing;
             self.guessing |= wake.is_none() || wake.is_some_and(|w| w.odd);
-            if known {
+            let real = if known { self.goes_on(th, k) } else { None };
+            if let Some(real) = real {
+                // only a poke: the wait went on afterwards
+                self.guessing |= !real.sure;
+                self.waiting(th, why, real.by, real.from, real.to, a, tw.min(b), at, q);
+            } else if known {
                 self.waiting(th, why, by, g0, tw, a, tw.min(b), at, q);
             } else {
                 self.guess(th, k, a, tw.min(b), at, q);
@@ -334,6 +356,104 @@ impl<'a> Blame<'a> {
         if tw.max(a) < b {
             self.ready(th, before, after, tw.max(a), b, at);
         }
+    }
+
+    /// The wait before run `k` was ended, but `th` only said a word and went on waiting. For whom does it really wait?
+    /// A window that waits for another one wakes up for every message, answers it, and goes on with the same wait.
+    /// `None`: it is no such wait. Two waits one after the other look much alike (first one lock, then the next), so
+    /// something must show that it is a single one: whoever ends it had been asked before it began, or
+    /// the others were answered, which means that they wanted something from `th` and not the other way round.
+    fn goes_on(&mut self, th: Th, k: usize) -> Option<Real> {
+        let first = (0..k).rev().take(2_000).find(|j| self.poke(th, *j).is_none()).map_or(0, |j| j + 1);
+        // the run in which the wait began is `first - 1`; pokes are the runs from `first` on
+        let last = (k..self.ix.threads[th as usize].runs.len()).take(2_000).find(|j| self.poke(th, *j).is_none())?;
+        if first == 0 || first > k {
+            return None;
+        }
+        let ix = self.ix;
+        let runs = &ix.threads[th as usize].runs;
+        let run = |k: usize| ix.runs[runs[k] as usize];
+        let began = run(first - 1);
+        let End::Wait(_) = began.end else { return None };
+        let ended = |k: usize| self.woken(th, run(k - 1).b, run(k).a, run(k - 1).a).filter(|w| !w.odd);
+        // whom did it ask just before?
+        let w = &ix.threads[th as usize].wakes;
+        let n = w.partition_point(|w| ix.wakes[*w as usize].t <= began.b);
+        let asked = n.checked_sub(1).map(|n| ix.wakes[w[n] as usize]).filter(|x| x.t >= began.a && began.b.saturating_sub(x.t) < MS / 2).map(|x| ix.prog(x.target));
+        let from = began.b;
+        if let Some(asked) = asked.filter(|p| ix.programs[*p as usize].sort == Sort::User) {
+            if let Some(w) = (k..=last).filter_map(ended).find(|w| w.by < SPECIAL && ix.prog(w.by) == asked) {
+                // the end is here: nothing special
+                return (ended(k).is_none_or(|x| x.t != w.t)).then_some(Real { by: w.by, from, to: w.t, sure: true });
+            }
+        }
+        if last == k {
+            return None;
+        }
+        let end = ended(last)?;
+        let here = ended(k)?;
+        if end.by < SPECIAL && here.by < SPECIAL && ix.prog(end.by) == ix.prog(here.by) {
+            return None;
+        }
+        // (Somebody it had asked before is no poker: that was an answer, and the next question to him.)
+        let answered = (k..last).all(|j| self.poke(th, j) == Some(true));
+        let passed_on = here.by >= SPECIAL || self.passes_on(here.by) || ix.sort(here.by) != Sort::User;
+        if answered {
+            return Some(Real { by: end.by, from, to: end.t, sure: self.steady(end.by, from, end.t) });
+        }
+        // A wait for one and then a wait for another, or a poke in the middle of one? If what comes after it is long, it matters.
+        let rest = len(here.t, end.t.min(self.to));
+        if rest < 2e6 || rest < 0.02 * len(self.from, self.to) || here.by < SPECIAL && self.asked(th, here.by, from, here.t) {
+            return None;
+        }
+        Some(if passed_on || self.poke(th, k) == Some(true) { Real { by: end.by, from, to: end.t, sure: false } } else { Real { by: here.by, from, to: here.t, sure: false } })
+    }
+
+    /// Did `th` do one and the same thing from `a` to `b`: one long sleep, one long wait, or computing without a break?
+    /// After every poke we queue up anew, so somebody may have come in between who did not hold us up for the whole time.
+    /// Whoever lives a life of its own meanwhile, with many short sleeps and waits, is such a one.
+    fn steady(&self, th: Th, a: Ns, b: Ns) -> bool {
+        if th >= SPECIAL {
+            return false;
+        }
+        let ix = self.ix;
+        let runs = &ix.threads[th as usize].runs;
+        let k = runs.partition_point(|r| ix.runs[*r as usize].b <= a);
+        let mut before = k.checked_sub(1).map(|k| ix.runs[runs[k] as usize]);
+        let (mut longest, mut busy) = (0.0f64, a);
+        for r in runs[k..].iter().take(5_000).map(|r| ix.runs[*r as usize]).take_while(|r| r.a < b) {
+            if before.is_none_or(|p| matches!(p.end, End::Wait(_))) {
+                longest = longest.max(len(before.map_or(a, |p| p.b).max(a), r.a));
+                busy = r.a.max(a);
+            }
+            longest = longest.max(len(busy, r.b.min(b)));
+            before = Some(r);
+        }
+        longest >= 0.9 * len(a, b)
+    }
+
+    /// Did `th` do nothing in its run `k` but take note of something and go back to waiting? `Some(true)`: it answered
+    /// the one that had woken it, and nobody else.
+    fn poke(&self, th: Th, k: usize) -> Option<bool> {
+        let ix = self.ix;
+        let me = &ix.threads[th as usize];
+        let run = |k: usize| ix.runs[me.runs[k] as usize];
+        let (before, r) = (run(k.checked_sub(1)?), run(k));
+        let same = matches!((before.end, r.end), (End::Wait(x), End::Wait(y)) if x == y && matches!(x, Why::Object | Why::Unknown));
+        if !same || r.b.saturating_sub(r.a) > 2 * MS || k + 1 >= me.runs.len() {
+            return None;
+        }
+        let inside = |l: &[u32], t: &dyn Fn(u32) -> Ns| { let n = l.partition_point(|i| t(*i) < r.a); l[n..].iter().take_while(|i| t(**i) <= r.b).count() };
+        if inside(&me.ios, &|i| ix.ios[i as usize].a) > 0 || me.faults.iter().rev().take(200).any(|f| f.1 >= r.a && f.0 <= r.b) {
+            return None;
+        }
+        let by = self.woken(th, before.b, r.a, before.a)?.by;
+        let n = me.wakes.partition_point(|w| ix.wakes[*w as usize].t < r.a);
+        let mut told = me.wakes[n..].iter().map(|w| ix.wakes[*w as usize]).take_while(|w| w.t <= r.b).peekable();
+        if told.peek().is_none() {
+            return Some(false);
+        }
+        (by < SPECIAL && ix.prog(by) != ix.prog(th) && told.all(|w| w.target == by)).then_some(true)
     }
 
     /// Who ended the wait `g0..g1`? The first wake-up counts; one that raced with falling asleep is accepted too.
@@ -497,29 +617,36 @@ impl<'a> Blame<'a> {
     #[allow(clippy::too_many_arguments)]
     fn sleep(&mut self, th: Th, g0: Ns, tw: Ns, a: Ns, b: Ns, at: usize, q: Quest) {
         let was = self.guessing;
-        self.guessing |= self.again_and_again(th, g0, tw);
+        // (a short sleep for each of our many questions is no search for something else)
+        self.guessing |= !matches!(q.many, Many::Ours(1..)) && self.again_and_again(th, g0, tw);
         self.asleep = true;
+        self.long_sleep = q.asker < SPECIAL && len(a, b) > 0.6 * len(q.since, q.until) && len(a, b) > 50e6;
         self.own(th, a, b, len(a, b), How::OwnWait, at, q);
-        self.asleep = false;
+        (self.asleep, self.long_sleep) = (false, false);
         self.guessing = was;
     }
 
     /// Does `th` do nothing more from its run `k` on but end? Dying takes many short runs (windows are closed,
-    /// other threads are waited for), so time and work count, not the number of runs.
+    /// other threads are waited for), so time and work count, not the number of runs. The clock wakes nobody who dies,
+    /// and a helper that still did its work for somebody was not dying: it has to be gone at once.
     fn only_exits(&self, th: Th, k: usize, victim: bool) -> bool {
         let ix = self.ix;
         let runs = &ix.threads[th as usize].runs;
         let runs = &runs[k.min(runs.len())..];
         let Some(first) = runs.first().map(|r| ix.runs[*r as usize].a) else { return false };
+        let limit = first.saturating_add(if victim { 200 } else { 10 } * MS);
         let mut worked = 0;
+        let mut before: Option<Run> = None;
         for r in runs.iter().take(5_000).map(|r| ix.runs[*r as usize]) {
+            let clock = before.filter(|p| matches!(p.end, End::Wait(_))).and_then(|p| self.woken(th, p.b, r.a, p.a)).is_some_and(|w| w.by == TIMER || w.by == INTERRUPT);
             worked += r.b.saturating_sub(r.a);
-            if worked >= 20 * MS || r.a > first.saturating_add(200 * MS) {
+            if worked >= 20 * MS || r.a > limit || clock {
                 return false;
             }
             if r.end == End::Wait(Why::Exited) {
                 return true;
             }
+            before = Some(r);
         }
         // the recording ends before it did anything of its own: it may have been about to end
         victim && ix.end < first.saturating_add(10 * MS) && worked < MS
@@ -726,12 +853,14 @@ impl<'a> Blame<'a> {
     /// The last value says whether only one program can be meant.
     fn behind(&mut self, th: Th, t: Ns, hops: u8) -> (Actor, Th, bool) {
         let ix = self.ix;
-        if ix.sort(th) != Sort::Kernel {
+        // csrss has work whenever a program starts or ends
+        let servant = ix.sort(th) == Sort::User && ix.programs[ix.prog(th) as usize].name.eq_ignore_ascii_case("csrss.exe");
+        if ix.sort(th) != Sort::Kernel && !servant {
             return (self.actor(th), th, true);
         }
         let me = &ix.threads[th as usize];
         let last = me.woken.partition_point(|w| ix.wakes[*w as usize].t <= t);
-        let mut found = (Actor::System, NOBODY, true);
+        let mut found = if servant { (self.actor(th), th, true) } else { (Actor::System, NOBODY, true) };
         let mut k = last;
         while k > 0 && last - k < 5_000 {
             k -= 1;
@@ -756,12 +885,39 @@ impl<'a> Blame<'a> {
         // It worked for several programs lately: the last one to wake it need not be the one it works for now.
         if let (Actor::Prog(p), true) = (found.0, last - k < 5_000) {
             let recent = me.woken[..k].iter().rev().map(|w| ix.wakes[*w as usize]).take(200).take_while(|w| t.saturating_sub(w.t) < 1_000 * MS);
-            found.2 &= !recent.filter(|w| w.by < SPECIAL && ix.sort(w.by) == Sort::User).any(|w| ix.prog(w.by) != p);
+            found.2 &= !recent.filter(|w| w.by < SPECIAL && ix.sort(w.by) == Sort::User).any(|w| !self.same_family(ix.prog(w.by), p));
         }
         if last > 0 {
             self.bosses.insert((th, last as u32 - 1), found);
         }
         found
+    }
+
+    /// A program that starts one short job after the other, and these jobs, are one party.
+    pub fn same_family(&self, a: Prog, b: Prog) -> bool {
+        a == b || self.parents.get(&a) == Some(&b) || self.parents.get(&b) == Some(&a) || self.parents.get(&a).is_some_and(|x| self.parents.get(&b) == Some(x))
+    }
+
+    /// Which programs started at least five processes of another one since shortly before the stall?
+    fn find_parents(&mut self) {
+        let ix = self.ix;
+        let of_pid: Map<Pid, Prog> = ix.threads.iter().map(|t| (t.pid, t.prog)).collect();
+        for (p, program) in ix.programs.iter().enumerate().filter(|(_, p)| p.sort == Sort::User && p.threads.len() >= 5) {
+            let mut born: Map<Pid, Ns> = Map::default();
+            for t in program.threads.iter().map(|t| &ix.threads[*t as usize]) {
+                let first = t.runs.first().map_or(Ns::MAX, |r| ix.runs[*r as usize].a);
+                born.entry(t.pid).and_modify(|x| *x = first.min(*x)).or_insert(first);
+            }
+            let mut by: Map<Prog, usize> = Map::default();
+            for pid in born.iter().filter(|x| *x.1 > self.from.saturating_sub(2_000 * MS).max(ix.start) && *x.1 < self.to).map(|x| x.0) {
+                if let Some(parent) = ix.trace.processes.get(pid).and_then(|x| of_pid.get(&x.parent)) {
+                    *by.entry(*parent).or_default() += 1;
+                }
+            }
+            if let Some((parent, _)) = by.into_iter().filter(|x| x.1 >= 5 && x.0 != p as Prog && ix.programs[x.0 as usize].sort == Sort::User).max_by_key(|x| (x.1, x.0)) {
+                self.parents.insert(p as Prog, parent);
+            }
+        }
     }
 
     // ---- somebody's own doing -------------------------------------------------------------
@@ -808,6 +964,10 @@ impl<'a> Blame<'a> {
             self.guessing = was;
             return;
         }
+        // A single sleep that takes up most of the wait is no pile of orders, whoever else may be queuing.
+        if self.long_sleep && q.many == Many::No {
+            return self.charge(at, th, ns);
+        }
         let mut left = 1.0;
         // one of many answers: what counts is whom it served during the whole stall, not during this one short wait
         let (clients, open) = self.clients(th, if q.many == Many::No { q } else { Quest { since: self.from, until: self.to, ..q } });
@@ -815,17 +975,29 @@ impl<'a> Blame<'a> {
             left -= part + guess;
             self.charge_client(at, client, how, ns * part, ns * guess);
         }
+        if open > 0.0 && !self.asleep && q.many == Many::No && self.own_account(th, q) {
+            let open = open.min(left).max(0.0);
+            self.charge(at, th, ns * (left - open).max(0.0));
+            let soft = std::mem::replace(&mut self.soft, true);
+            self.charge(at, th, ns * open);
+            self.soft = soft;
+            return;
+        }
         // it slept between two pokes; our wait was for something else
         if self.asleep && q.asker < SPECIAL && self.only_pokes(q.asker, th) {
             return self.charge_rest(at, th, ns, left, 1.0);
         }
         match q.many {
             Many::Ours(sure) => {
-                // Nobody else had it busy, and it answered us again and again.
+                // Others had their part of it. For the rest it answered us again and again.
                 let was = (self.guessing, self.soft);
-                self.guessing |= sure == 0 || left < 0.9;
+                // with quick answers all along there was no room for a pile of somebody else's orders
+                let open = if sure == 2 { 0.0 } else { open.min(left).max(0.0) };
+                self.guessing |= sure == 0;
                 self.soft |= sure == 1;
-                self.charge_me(at, How::KeptHelperBusy, ns * left.max(0.0));
+                self.charge_me(at, How::KeptHelperBusy, ns * (left - open).max(0.0));
+                self.guessing = true;
+                self.charge_me(at, How::KeptHelperBusy, ns * open);
                 (self.guessing, self.soft) = was;
                 return;
             }
@@ -837,6 +1009,27 @@ impl<'a> Blame<'a> {
             return self.charge_rest(at, th, ns, left, 1.0);
         }
         self.charge_rest(at, th, ns, left, open);
+    }
+
+    /// Is the helper `th` busy with something of its own? It began by the clock, after it had waited for orders in vain;
+    /// it has told nobody anything since; and all its other customers wait for their answers, so that none of them can have
+    /// left a pile of orders behind.
+    fn own_account(&mut self, th: Th, q: Quest) -> bool {
+        if q.asker >= SPECIAL || self.ordered(th, q) {
+            return false;
+        }
+        let ix = self.ix;
+        let (began, starter, whole) = self.busy_since(th, q.since);
+        let me = &ix.threads[th as usize];
+        let by_clock = ix.last_woken(th, began).is_some_and(|w| w.by == TIMER && !w.odd && began.saturating_sub(w.t) < 100 * MS);
+        let k = me.wakes.partition_point(|w| ix.wakes[*w as usize].t <= began);
+        let spoke = me.wakes[k..].first().is_some_and(|w| ix.wakes[*w as usize].t.saturating_add(MS / 10) < q.until);
+        if !whole || starter.is_some() || !by_clock || spoke || began >= q.until {
+            return false;
+        }
+        let (p, asker) = (ix.prog(th), ix.prog(q.asker));
+        self.serves(p, asker);
+        self.relations[&p].with.iter().all(|(c, x)| *c == asker || x.came == 0.0 || x.waited >= 0.8 * x.came)
     }
 
     /// Did the helper `th` start its work because the one who waits for it had asked?
@@ -881,7 +1074,15 @@ impl<'a> Blame<'a> {
         if n < 2 || longest > 0.6 * sum {
             return Many::No;
         }
-        if ix.prog(th) != self.me {
+        // Whoever wants many answers asks many times (a question to a helper that still runs leaves no trace, but not all
+        // of them can come at such a moment). Wake-ups without questions may be anything: pokes, or a wake-up by
+        // the clock that was put down to whoever was running at that moment.
+        let mine = me.wakes[me.wakes.partition_point(|w| ix.wakes[*w as usize].t < self.from.saturating_sub(MS))..].iter().map(|w| ix.wakes[*w as usize]);
+        let asked = mine.take_while(|x| x.t <= self.to).filter(|x| ix.prog(x.target) == p).count();
+        if ix.prog(th) == self.me && asked < 3.max(n / 10) {
+            return Many::Theirs;
+        }
+        if ix.prog(th) != self.me || !self.we_began(me, p) {
             return Many::Theirs;
         }
         let each = sum / n as f64;
@@ -893,6 +1094,38 @@ impl<'a> Blame<'a> {
             Some(u) => 2 * u8::from(each < 3.0 * u),
             None => u8::from(n >= 10 && each < 30e6),
         })
+    }
+
+    /// Questions and answers, or pokes that we answer? Both look the same: they wake us, we wake them, over and over. The
+    /// difference is who began. The first question finds a helper that had been waiting since before we were woken;
+    /// whoever pokes us waits only from then on.
+    fn we_began(&self, me: &Thr, p: Prog) -> bool {
+        let ix = self.ix;
+        let run = |j: usize| ix.runs[me.runs[j] as usize];
+        let k = me.woken.partition_point(|w| ix.wakes[*w as usize].t <= self.from);
+        let Some(first) = me.woken[k..].iter().map(|w| ix.wakes[*w as usize]).find(|x| x.by < SPECIAL && ix.prog(x.by) == p) else { return false };
+        let last = me.runs.partition_point(|r| ix.runs[*r as usize].b <= first.t);
+        for j in (0..last).rev().take(20_000) {
+            let r = run(j);
+            let n = me.woken.partition_point(|w| ix.wakes[*w as usize].t <= r.a);
+            let woken = n.checked_sub(1).map(|n| ix.wakes[me.woken[n] as usize]).filter(|w| j == 0 || w.t >= run(j - 1).a);
+            let n = me.wakes.partition_point(|w| ix.wakes[*w as usize].t < r.a);
+            let asked = me.wakes[n..].iter().map(|w| ix.wakes[*w as usize]).take_while(|w| w.t <= r.b).find(|w| ix.prog(w.target) == p);
+            let by_them = woken.is_some_and(|w| w.by < SPECIAL && ix.prog(w.by) == p);
+            match asked {
+                Some(_) if by_them => {}
+                Some(x) => {
+                    let them = &ix.threads[x.target as usize];
+                    let n = them.runs.partition_point(|r| ix.runs[*r as usize].b <= x.t);
+                    let since = n.checked_sub(1).map_or(0, |n| ix.runs[them.runs[n] as usize].b);
+                    return since < woken.map_or(r.a, |w| w.t);
+                }
+                // somebody else woke us in between, and we went on waiting
+                None if !by_them && r.b.saturating_sub(r.a) < 2 * MS => {}
+                None => return false,
+            }
+        }
+        false
     }
 
     fn charge_client(&mut self, at: usize, client: Th, how: How, ns: f64, guess: f64) {
@@ -1164,6 +1397,7 @@ impl<'a> Blame<'a> {
                 let e = r.with.entry(other).or_default();
                 if into {
                     e.came += 1.0;
+                    e.waited += f64::from(u8::from(self.then_waits_for(x.by, x.t, p)));
                     r.came += 1.0;
                 } else if e.came == 0.0 || self.then_waits_for(x.by, x.t, other) {
                     // whoever asks a question waits for the answer; whoever goes on has given one to its customer
@@ -1276,6 +1510,14 @@ impl<'a> Blame<'a> {
         (users, least, others)
     }
 
+    /// All bytes wanted from the disk in this time.
+    fn wanted(&self, dev: u32, since: Ns, tw: Ns) -> f64 {
+        let ix = self.ix;
+        let Some(d) = ix.devs.get(&dev) else { return 0.0 };
+        let k = d.reach.partition_point(|r| *r <= since);
+        d.ios[k..].iter().take(20_000).map(|i| ix.ios[*i as usize]).take_while(|x| x.a < tw).filter(|x| x.b > since).map(|x| x.bytes as f64).sum()
+    }
+
     /// Whatever the speed of the disk: was there a queue all the time, and did the disk work it off steadily?
     fn worked_off(&self, dev: u32, since: Ns, tw: Ns) -> bool {
         let ix = self.ix;
@@ -1327,11 +1569,14 @@ impl<'a> Blame<'a> {
             return self.lost_track(at, span);
         }
         // far slower than all the open requests together can explain: the disk itself
-        let slow = took > 3.0 * total + 2e6;
+        // Fast compared with what an ordinary disk needs for all that is not slow, even if it was faster before.
+        let bytes: f64 = self.wanted(io.dev, since, tw);
+        let slower = took > 3.0 * total + 2e6;
+        let slow = slower && took > 16e6 + bytes * 20.0;
         let explained = if slow { total / took } else { 1.0 };
         // between "clearly the queue" and "clearly the disk" we do not know
         let was = self.guessing;
-        self.guessing |= if slow { took < 5.0 * total + 2e6 } else { took > 3.0 * least + 2e6 && !self.worked_off(io.dev, since, tw) };
+        self.guessing |= if slow { took < 5.0 * total + 2e6 } else if slower { bytes < 256e3 } else { took > 3.0 * least + 2e6 && !self.worked_off(io.dev, since, tw) };
         for u in users {
             let ns = span * explained * u.ns / total;
             if u.who == own || u.who == Actor::Prog(self.me) || u.hand == th {

@@ -9,7 +9,7 @@ How a stall is marked. Sure = "Likely" or "Certain"; anything else, or culprit "
   right      named one of the accepted answers, or was not sure where the truth says nobody could be
   not sure   named nobody although it could have been known
   innocent   named a program that did not do it. Calling the frozen program guilty when it was not counts here too
-  wrong      any other wrong answer (memory, slow disk, system, network ... that was not it)
+  wrong      a name that is true but could only be guessed, or any other wrong answer (memory, slow disk, system, network ... that was not it)
 Several stalls of one incident are not independent: at most four of them are marked (drawn by lot),
 and the per-incident numbers count each incident once
 (one false answer spoils the whole incident; doubt about some of its stalls does not make a right name wrong), and the pass lines are shown for both."""
@@ -23,6 +23,7 @@ def mark(a,t):
     k,n=a.get('culprit','unknown'),a.get('name') or ''; acc=[tuple(x) for x in t['accept']]
     if a.get('sure') not in('Likely','Certain') or k=='unknown': return 'right' if t.get('unsure_ok') else 'notsure'
     if k in('program','memory') and (k,n) in acc or k not in('program','memory') and any(k==x[0] for x in acc): return 'right'
+    if [k,n] in t.get('real',[]): return 'wrong' # true, but nothing in the recording shows it: a lucky guess
     return 'innocent' if k in('program','itself') or k=='memory' and n else 'wrong'
 def worst(m):
     "one mark for a whole incident: a single false accusation spoils it; otherwise the commoner of right and not sure"

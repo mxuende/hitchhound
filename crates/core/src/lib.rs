@@ -111,7 +111,10 @@ fn judge(ix: &Index, b: &Blame, victim: Th, nobody: Verdict, stall: &Stall) -> V
     }
     let known: Vec<_> = shares.iter().filter(|s| s.0 != Actor::Nobody).collect();
     let Some(&&(who, first)) = known.first() else { return Verdict { shares: listed, ..nobody } };
-    let second = known.get(1).map_or(0.0, |s| s.1);
+    // a program and the short jobs it starts one after the other are one party; the one that did most stands for all
+    let party = |x: Actor| x == who || matches!((x, who), (Actor::Prog(a), Actor::Prog(c)) if a != me && c != me && b.same_family(a, c));
+    let first = known.iter().filter(|s| party(s.0)).map(|s| s.1).sum::<f64>().max(first);
+    let second = known.iter().filter(|s| !party(s.0)).map(|s| s.1).fold(0.0, f64::max);
     let unknown = took - known.iter().map(|s| s.1).sum::<f64>();
 
     // the heaviest path to the culprit is the story we tell
@@ -137,8 +140,8 @@ fn judge(ix: &Index, b: &Blame, victim: Th, nobody: Verdict, stall: &Stall) -> V
     }
 
     // To name somebody it takes a clear lead AND events that prove it. A guess in the deciding part ends in "not sure".
-    let guess: f64 = b.steps.iter().filter(|s| s.who == who).map(|s| s.guess).sum();
-    let soft: f64 = b.steps.iter().filter(|s| s.who == who).map(|s| s.soft).sum();
+    let guess: f64 = b.steps.iter().filter(|s| party(s.who)).map(|s| s.guess).sum();
+    let soft: f64 = b.steps.iter().filter(|s| party(s.who)).map(|s| s.soft).sum();
     let proven = first - guess;
     let lost = ix.trace.lost as f64 / ix.trace.events.len() as f64;
     let mut sure = if proven - soft >= 0.75 * took && second <= 0.25 * first && unknown <= 0.1 * took {
