@@ -46,11 +46,11 @@ for d in ${1//,/ }; do
     }
     std::fs::remove_dir(p)' ;;
     # the verdict comes late
-    slow) swap $W/cli.rs 'let known = tables::known(); // first' 'std::thread::sleep(std::time::Duration::from_secs(3)); let known = tables::known(); // first' ;;
+    slow) swap $W/cli.rs 'let known = tables::known(until); // first' 'std::thread::sleep(std::time::Duration::from_secs(3)); let known = tables::known(until); // first' ;;
     # a full disk is a reason to give up
     crash-when-full) swap $W/hub.rs 'return Err("the system disk is full: no room for a recording".into());' 'panic!("the disk is full");' ;;
     # holes in a recording are ignored
-    blind) swap $W/explain.rs 'if !covered {' 'if !covered && a.pid == u32::MAX {'; swap crates/core/src/lib.rs 'if lost > 0.0 {' 'if lost > 2.0 {'; true ;;
+    blind) swap $W/explain.rs 'if !covered {' 'if !covered && a.pid == u32::MAX {'; swap crates/core/src/lib.rs 'if lost > 0.001 || lost > 0.0 && torn > 0 || torn >= 3 || !covered ||' 'if' ;;
     *) echo "unknown: $d"; exit 1 ;;
   esac
 done

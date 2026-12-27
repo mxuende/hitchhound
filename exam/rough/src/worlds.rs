@@ -94,6 +94,16 @@ pub fn to_etl(t: &Trace, buffer: usize, extra: &dyn Fn(&mut builder::Buf)) -> (V
         }
     }
     e.buf(0, extra);
+    // Windows numbers a buffer when it begins it, so the numbers follow the time
+    let begun = |b: &builder::Buf| -> u64 {
+        let at = if matches!(b.events.get(2), Some(16 | 17)) { 8 } else { 16 };
+        b.events.get(at..at + 8).map_or(u64::MAX, |x| u64::from_le_bytes(x.try_into().unwrap()))
+    };
+    let mut order: Vec<usize> = (0..e.bufs.len()).collect();
+    order.sort_by_key(|i| begun(&e.bufs[*i]));
+    for (n, i) in order.into_iter().enumerate() {
+        e.bufs[i].seq = n as u64 + 1;
+    }
     let known = Known {
         processes: t.processes.iter().map(|(p, x)| (*p, x.clone())).collect(),
         threads: t.threads.iter().map(|(t, x)| (*t, x.pid)).collect(),
@@ -159,6 +169,9 @@ fn gone(c: &Case, end: Ns, reused: bool) -> Option<(Vec<u8>, Known)> {
 pub fn holes(worlds: u64, seed: u64, only: Option<&str>) -> bool {
     let mut tally = vec![[Tally::default(); 2]; holes::KINDS.len()];
     let mut etl = [Tally::default(); 5];
+    // Windows counts what it could not write, but says nothing about what a full ring overwrote, or about programs
+    // it no longer knows. The other holes cannot happen silently; the engine should still notice them.
+    let silent = |k: usize| matches!(k, 3 | 4 | 5 | 12);
     let mut full_wrong = 0;
     let mut answers = 0;
     let mut shown: HashMap<String, u32> = HashMap::new();
@@ -190,7 +203,10 @@ pub fn holes(worlds: u64, seed: u64, only: Option<&str>) -> bool {
                         for round in 0..3u64 {
                             let own = id ^ (k as u64) << 32 ^ (honest as u64) << 40 ^ round << 48 ^ s.0;
                             let t = holes::cut(&c.trace, &stall, k, honest, &mut crate::rng::Rng::new(own));
-                            let v = safe(&t, &stall);
+                            let mut v = safe(&t, &stall);
+                            if silent(k) && !reaches(&t, &stall) {
+                                v.sure = Sure::Unsure; // so does the program itself, see `answer` in crates/win/src/explain.rs
+                            }
                             if tally[k][honest as usize].add(&truth, &full, &v) {
                                 tell(format!("{k} {honest}"), format!(
                                     "WRONG after a hole: {cause}, seed {id}, stall {}..{} ms, hole \"{}\", {}, round {round}, {} of {} events left: wanted {}, got {} {:?} {:?} (full: {:?})",
@@ -229,9 +245,6 @@ pub fn holes(worlds: u64, seed: u64, only: Option<&str>) -> bool {
         }
     }
     println!("{answers} stalls in {worlds} worlds for each of {} causes; {full_wrong} wrong without any hole", if only.is_some() { 1 } else { CAUSES.len() });
-    // Windows counts what it could not write, but says nothing about what a full ring overwrote, or about programs
-    // it no longer knows. The other holes cannot happen silently; the engine should still notice them.
-    let silent = |k: usize| matches!(k, 3 | 4 | 5 | 12);
     let (mut bad, mut unlikely) = (0, 0);
     for honest in [1, 0] {
         println!("{}", if honest == 1 { "the recorder says how much is missing:" } else { "nobody knows that something is missing:" });
@@ -271,6 +284,17 @@ pub fn some_file(r: &mut crate::rng::Rng) -> (Vec<u8>, usize) {
         }
         m[r.below(40)].clone()
     })
+}
+
+/// Every processor has events from before the stall on, and the recording goes on until its end.
+fn reaches(t: &Trace, s: &Stall) -> bool {
+    let mut first: HashMap<u16, Ns> = HashMap::new();
+    for e in &t.events {
+        if let Kind::Switch { cpu, .. } | Kind::Driver { cpu, .. } = e.kind {
+            first.entry(cpu).or_insert(e.t);
+        }
+    }
+    first.values().all(|t| *t <= s.from) && t.events.last().is_some_and(|e| e.t >= s.to)
 }
 
 /// A crash is counted elsewhere (`fuzz`); here it is only no answer.

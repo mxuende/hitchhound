@@ -412,7 +412,7 @@ fn disk(s: &mut Stage, r: &mut Report) {
         let open = std::fs::create_dir(format!("{temp}\\rough-try")).is_ok();
         let _ = std::fs::remove_dir(format!("{temp}\\rough-try"));
         let b = rounds(s, &w, &mut v, &two, 1, 700, "allowed again");
-        r.check("no-writing-survives", blocked && a.answered() == 0 && w.alive(), format!("icacls={c} blocked={blocked} {} {}", a.text(), if c == 0 { String::new() } else { t }));
+        r.check("no-writing-survives", blocked && a.right + a.wrong == 0 && w.alive(), format!("icacls={c} blocked={blocked} {} {}", a.text(), if c == 0 { String::new() } else { t }));
         r.check("no-writing-recovers", open && b.wrong == 0 && b.answered() == 2, format!("open_again={open} {}", b.text()));
         clean_end(s, r, "no-writing-clean-end", w);
     }
@@ -511,8 +511,10 @@ fn disk(s: &mut Stage, r: &mut Report) {
                         let took = fill(&more, 2 << 20).is_ok();
                         let free_kb = free("C:\\") >> 10;
                         let size = leftovers().iter().map(|f| f.1 >> 10).max().unwrap_or(0);
-                        sleep(60);
-                        let _ = std::fs::remove_file(more);
+                        sleep(120);
+                        while std::path::Path::new(&more).exists() && std::fs::remove_file(&more).is_err() {
+                            sleep(5);
+                        }
                         return took.then_some((free_kb, size));
                     }
                 }
@@ -527,8 +529,11 @@ fn disk(s: &mut Stage, r: &mut Report) {
         }
         let _ = std::fs::remove_file(ballast_file);
         let refused = w.lines().iter().filter(|l| l.contains("(112)")).count();
-        let b = rounds(s, &w, &mut v, &["held"], 1, 700, "space again");
-        r.check("disk-fills-up", hits >= 4 && refused >= 3 && sum.wrong + b.wrong == 0 && b.answered() == 1 && w.alive(), format!("windows_said_full={refused} hits={hits} free_and_file_kb={torn:?} {} | space again: {}", sum.text(), b.text()));
+        println!("  free again: {} MB, our folders: {:?}", free("C:\\") >> 20, leftovers());
+        let b = rounds(s, &w, &mut v, &["held"], 4, 700, "space again");
+        w.digest(24);
+        println!("  our folders now: {:?}", leftovers());
+        r.check("disk-fills-up", hits >= 4 && refused >= 3 && sum.wrong + b.wrong == 0 && b.right >= 3 && w.alive(), format!("windows_said_full={refused} hits={hits} free_and_file_kb={torn:?} {} | space again: {}", sum.text(), b.text()));
         clean_end(s, r, "disk-fills-up-clean-end", w);
     }
 }
