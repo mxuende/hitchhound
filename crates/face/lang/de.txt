@@ -75,12 +75,14 @@ headline.later = {day}, {clock} Uhr: {program} war {time} lang eingefroren
 # "Not sure" must stay "not sure" in every language: do not make it sound more certain than here.
 verdict.sure = {program} kann nichts dafür: {story}.
 verdict.likely = {program} kann wahrscheinlich nichts dafür. Vermutlich war es so: {story}.
-# The same when there were others between the two ({story} begins with "it was waiting for").
-verdict.likely_chain = {program} kann wahrscheinlich nichts dafür. Vermutlich war es so: {story}.
+# The same when there were others between the two. {story} says who did it, {chain} who was waiting for whom.
+verdict.sure_chain = {program} kann nichts dafür: {story}. {chain}.
+verdict.likely_chain = {program} kann wahrscheinlich nichts dafür. Vermutlich war es so: {story}. {chain}.
 # The same three when the whole computer froze.
 verdict.computer.sure = {story}.
 verdict.computer.likely = Vermutlich war es so: {story}.
-verdict.computer.likely_chain = Vermutlich war es so: {story}.
+verdict.computer.sure_chain = {story}. {chain}.
+verdict.computer.likely_chain = Vermutlich war es so: {story}. {chain}.
 
 # When nobody can be named. {clue} is one of the clues below.
 unsure.clue = Wir konnten nicht herausfinden, wer es war, und nennen deshalb niemanden. Gesehen haben wir nur: {clue}.
@@ -88,46 +90,46 @@ unsure.no_clue = Wir konnten nicht herausfinden, wer es war, und nennen deshalb 
 # "it" is the program that froze.
 clue.processor = Der Prozessor war voll ausgelastet
 clue.disk = Die Festplatte war stark beschäftigt
-clue.in_use = Es hat auf etwas gewartet, das gerade benutzt wurde
-clue.no_answer = Es hat auf eine Antwort von anderswo gewartet
+clue.in_use = Das Programm hat auf etwas gewartet, das gerade benutzt wurde
+clue.no_answer = Das Programm hat auf eine Antwort von anderswo gewartet
 clue.memory = Der Arbeitsspeicher war knapp
 clue.hardware = Der Prozessor war mit Hardware beschäftigt
-clue.busy = Es war selbst beschäftigt
-clue.stood_still = Es stand still
+clue.busy = Das Programm war selbst beschäftigt
+clue.stood_still = Das Programm stand still
 
 # When the trouble was inside the frozen program. We cannot see whether the program did it or an add-on in it, so please
 # do not blame the program. {what} is one of the four below.
-inside.sure = Das Problem lag im Inneren ({program}): {what}. Ob es das Programm selbst war oder ein Add-on darin, können wir noch nicht sagen.
-inside.likely = Das Problem lag wahrscheinlich im Inneren ({program}): {what}. Ob es das Programm selbst war oder ein Add-on darin, können wir noch nicht sagen.
-inside.what.busy = Es war beschäftigt und hatte keine Zeit für Sie
-inside.what.waiting = Es hat auf etwas gewartet, zum Beispiel auf eine Datei
-inside.what.asked_too_much = Es hat einem Helfer zu viel auf einmal aufgetragen und musste warten
-inside.what.stuck = Es ist hängen geblieben
+inside.sure = {program} hatte im Inneren ein Problem: {what}. Ob es am Programm selbst lag oder an einem Add-on darin, können wir noch nicht sagen.
+inside.likely = Wahrscheinlich hatte {program} im Inneren ein Problem: {what}. Ob es am Programm selbst lag oder an einem Add-on darin, können wir noch nicht sagen.
+inside.what.busy = Das Programm war beschäftigt und hatte keine Zeit für Sie
+inside.what.waiting = Das Programm hat auf etwas gewartet, zum Beispiel auf eine Datei
+inside.what.asked_too_much = Das Programm hat einem Helfer zu viel auf einmal aufgetragen und musste warten
+inside.what.stuck = Das Programm ist hängen geblieben
 
 # When the whole computer froze and no program was behind it.
-nobody.sure = Wir haben kein Programm gesehen, das die Ursache war. Ob es Windows, ein Treiber oder die Hardware war, können wir noch nicht sagen.
-nobody.likely = Wahrscheinlich war kein Programm die Ursache. Ob es Windows, ein Treiber oder die Hardware war, können wir noch nicht sagen.
+nobody.sure = Wir haben kein Programm gesehen, das die Ursache war. Ob es an Windows, an einem Treiber oder an der Hardware lag, können wir noch nicht sagen.
+nobody.likely = Wahrscheinlich war kein Programm die Ursache. Ob es an Windows, an einem Treiber oder an der Hardware lag, können wir noch nicht sagen.
 
 # {story}: what {culprit} did. A whole sentence, without the full stop.
 # {culprit} and {program} are names from the end of this file, or names of programs on the user's computer. Names never
 # change their form, so write sentences in which they can stay as they are.
 # In these, "it" is the program that froze.
-story.it.processor = {culprit} hat den Prozessor belegt, und es kam nicht an die Reihe
-story.it.disk = {culprit} hat die Festplatte beschäftigt, und es musste sich hinten anstellen
-story.it.in_use = {culprit} hat etwas nicht freigegeben, worauf es gewartet hat
-story.it.helper = es war mit Arbeit beschäftigt, die {culprit} geschickt hat
-story.it.no_answer = es hat darauf gewartet, dass {culprit} antwortet
-story.it.memory = {culprit} hat den Arbeitsspeicher belegt, und es musste Daten von der Festplatte zurückholen
+story.it.processor = {culprit} hat den Prozessor belegt, und das Programm kam nicht an die Reihe
+story.it.disk = {culprit} hat die Festplatte beschäftigt, und das Programm musste sich hinten anstellen
+story.it.in_use = {culprit} hat etwas nicht freigegeben, worauf das Programm gewartet hat
+story.it.helper = das Programm war mit Arbeit beschäftigt, die {culprit} geschickt hat
+story.it.no_answer = das Programm hat darauf gewartet, dass {culprit} antwortet
+story.it.memory = {culprit} hat den Arbeitsspeicher belegt, und das Programm musste Daten von der Festplatte zurückholen
 story.it.hardware = {culprit} hat den Prozessor nicht freigegeben, und alles andere musste warten
-story.it.busy = {culprit} war mit eigener Arbeit beschäftigt, und es musste warten
-story.it.waiting = {culprit} hat selbst gewartet, also musste es mitwarten
-story.it.unknown = {culprit} hat es aufgehalten
-story.it.add_on_waiting = {culprit} hat darin auf etwas gewartet und es dadurch aufgehalten
-story.it.add_on_busy = {culprit} war darin beschäftigt und hat es dadurch aufgehalten
-story.it.add_on_stuck = {culprit} ist darin hängen geblieben und hat es dadurch aufgehalten
-story.it.slow_disk = es hat auf die Festplatte gewartet, die langsam war, obwohl kein Programm sie stark beansprucht hat
-story.it.short_memory = der Arbeitsspeicher war knapp, und es musste Daten von der Festplatte zurückholen
-story.it.network = es hat auf eine Antwort aus dem Netzwerk gewartet
+story.it.busy = {culprit} war mit eigener Arbeit beschäftigt, und das Programm musste warten
+story.it.waiting = {culprit} hat selbst gewartet, also musste das Programm mitwarten
+story.it.unknown = {culprit} hat das Programm aufgehalten
+story.it.add_on_waiting = {culprit} hat im Programm auf etwas gewartet und es dadurch aufgehalten
+story.it.add_on_busy = {culprit} war im Programm beschäftigt und hat es dadurch aufgehalten
+story.it.add_on_stuck = {culprit} ist im Programm hängen geblieben und hat es dadurch aufgehalten
+story.it.slow_disk = das Programm hat auf die Festplatte gewartet, die langsam war, obwohl kein Programm sie stark beansprucht hat
+story.it.short_memory = der Arbeitsspeicher war knapp, und das Programm musste Daten von der Festplatte zurückholen
+story.it.network = das Programm hat auf eine Antwort aus dem Netzwerk gewartet
 # The same, but the one who had to wait has a name, or is "everything else".
 story.other.processor = {culprit} hat den Prozessor belegt, und {program} kam nicht an die Reihe
 story.other.disk = {culprit} hat die Festplatte beschäftigt, und {program} musste sich hinten anstellen
@@ -146,13 +148,10 @@ story.other.slow_disk = {program} hat auf die Festplatte gewartet, die langsam w
 story.other.short_memory = der Arbeitsspeicher war knapp, und {program} musste Daten von der Festplatte zurückholen
 story.other.network = {program} hat auf eine Antwort aus dem Netzwerk gewartet
 
-# {story} when there were others in between. {rest} is a text from above, or the short one just below.
-chain.it.1 = es musste warten, bis {first} fertig war; {rest}
-chain.it.2 = es musste warten, bis {first} fertig war, {first} musste warten, bis {second} fertig war; {rest}
-chain.it.more = es musste warten, bis {first} fertig war, dahinter warteten {n} weitere der Reihe nach, und ganz am Ende: {rest}
-chain.computer.1 = der Computer musste warten, bis {first} fertig war; {rest}
-chain.computer.2 = der Computer musste warten, bis {first} fertig war, {first} musste warten, bis {second} fertig war; {rest}
-chain.computer.more = der Computer musste warten, bis {first} fertig war, dahinter warteten {n} weitere der Reihe nach, und ganz am Ende: {rest}
+# {chain}: who was waiting for whom. {n} = how many more stood between {first} and the one who did it.
+chain.1 = {program} musste warten, bis {first} fertig war
+chain.2 = {program} musste warten, bis {first} fertig war, und {first} musste warten, bis {second} fertig war
+chain.more = {program} musste warten, bis {first} fertig war, und davor standen noch {n} weitere in der Reihe
 
 # {did} is one of the texts below: "OneDrive" + "hogged the processor". Used in {rest} and in lists.
 who_did = {culprit} {did}
@@ -182,7 +181,7 @@ did.short_memory = war knapp
 did.network = hat lange nicht geantwortet
 
 # Added when memory was short.
-memory.grew = Am meisten zugenommen hatte bis dahin {program}.
+memory.grew = Am stärksten gewachsen war {program}.
 
 # How sure we are.
 sureness.sure = Da sind wir sicher
@@ -224,7 +223,7 @@ icon.nothing_yet = Noch keinen Hänger bemerkt
 icon.last = Letzter Hänger: {day}, {clock}
 icon.cannot_record = Die Aufzeichnung ließ sich nicht starten, daher bleibt offen, wer Hänger verursacht
 # Shown before Windows asks for permission. "Yes" is the button Windows shows.
-start.permission = Wenn ein Programm einfriert, sucht dieses hier nach dem Grund.\n\nWindows fragt gleich um Erlaubnis. Bitte wählen Sie „Ja“: Nur ein Administrator kann sehen, welches Programm auf welches wartet.\n\nDie Aufzeichnungen bleiben auf diesem Computer, es wird nie etwas gesendet. Entfernen können Sie es unter Einstellungen > Apps.
+start.permission = Wenn ein anderes Programm einfriert, sucht dieses hier nach dem Grund.\n\nWindows fragt gleich um Erlaubnis. Bitte wählen Sie „Ja“: Nur ein Administrator kann sehen, welches Programm auf welches wartet.\n\nDie Aufzeichnungen bleiben auf diesem Computer, es wird nie etwas gesendet. Entfernen können Sie es unter Einstellungen > Apps.
 
 
 # ------------------------------------------------------------ The page
@@ -272,13 +271,13 @@ known.clue = Zu dieser Zeit: {clue}.
 open.title = Was wir nicht wissen
 open.processor = Wer den Prozessor so ausgelastet hat.
 open.disk = Wer die Festplatte so beschäftigt hat.
-open.in_use = Wer das benutzt hat, was es brauchte.
-open.no_answer = Auf wessen Antwort es gewartet hat und warum keine kam.
+open.in_use = Wer das benutzt hat, was das Programm brauchte.
+open.no_answer = Auf wessen Antwort das Programm gewartet hat und warum keine kam.
 open.memory = Wer den Arbeitsspeicher belegt hat.
 open.hardware = Welche Hardware es war.
-open.busy = Ob es für sich selbst oder für andere gearbeitet hat.
-open.stood_still = Worauf es gewartet hat.
-open.unknown = Warum es stehen geblieben ist.
+open.busy = Ob das Programm für sich selbst oder für andere gearbeitet hat.
+open.stood_still = Worauf das Programm gewartet hat.
+open.unknown = Warum das Programm stehen geblieben ist.
 open.gap = Ein Teil dieser Aufzeichnung fehlt.
 next.title = Wie es weitergeht
 next.text = Sie müssen nichts tun. Der nächste Hänger wird ganz neu untersucht. Ohne Beweis sagen wir lieber, dass wir es nicht wissen, als das falsche Programm zu beschuldigen.
@@ -440,6 +439,9 @@ name.task_manager = der Task-Manager
 name.windows_error_reporting = die Windows-Fehlerberichterstattung
 name.windows_compatibility_check = die Windows-Kompatibilitätsprüfung
 name.windows_restore_points = der Windows-Wiederherstellungsdienst
+name.windows_settings = die Einstellungs-App von Windows
+name.windows_installer = der Windows Installer
+name.command_prompt = die Windows-Eingabeaufforderung
 name.windows_drive_optimizer = die Windows-Laufwerksoptimierung
 name.windows_security_scan = der Virenscan von Windows
 name.windows_security = die Windows-Sicherheit
@@ -448,6 +450,7 @@ name.linux_or_a_virtual_machine = Linux oder eine virtuelle Maschine
 name.linux_on_windows = Linux unter Windows
 name.virtual_machine = eine virtuelle Maschine
 name.edge_web_component = die Web-Komponente von Edge
+name.java = ein Java-Programm
 name.epic_games_launcher = der Epic Games Launcher
 name.nvidia_background_program = das NVIDIA-Hintergrundprogramm
 name.nvidia_app = die NVIDIA App

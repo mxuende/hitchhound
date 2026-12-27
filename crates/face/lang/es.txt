@@ -75,12 +75,14 @@ headline.later = {day} a las {clock}: {program} se bloqueó durante {time}
 # "Not sure" must stay "not sure" in every language: do not make it sound more certain than here.
 verdict.sure = {program} no tiene la culpa: {story}.
 verdict.likely = {program} probablemente no tiene la culpa: parece que {story}.
-# The same when there were others between the two ({story} begins with "it was waiting for").
-verdict.likely_chain = {program} probablemente no tiene la culpa: parece que {story}.
+# The same when there were others between the two. {story} says who did it, {chain} who was waiting for whom.
+verdict.sure_chain = {program} no tiene la culpa: {story}. {chain}.
+verdict.likely_chain = {program} probablemente no tiene la culpa. Parece que fue así: {story}. {chain}.
 # The same three when the whole computer froze.
 verdict.computer.sure = {story}.
 verdict.computer.likely = Parece que {story}.
-verdict.computer.likely_chain = Parece que {story}.
+verdict.computer.sure_chain = {story}. {chain}.
+verdict.computer.likely_chain = Parece que fue así: {story}. {chain}.
 
 # When nobody can be named. {clue} is one of the clues below.
 unsure.clue = No pudimos averiguar quién fue, así que no señalamos a nadie. Solo vimos esto: {clue}.
@@ -97,8 +99,8 @@ clue.stood_still = el programa estaba parado
 
 # When the trouble was inside the frozen program. We cannot see whether the program did it or an add-on in it, so please
 # do not blame the program. {what} is one of the four below.
-inside.sure = El problema estaba en el interior ({program}): {what}. Todavía no podemos saber si fue el propio programa o un complemento dentro de él.
-inside.likely = El problema estaba probablemente en el interior ({program}): {what}. Todavía no podemos saber si fue el propio programa o un complemento dentro de él.
+inside.sure = {program} tuvo un problema por dentro: {what}. Todavía no podemos saber si fue el propio programa o un complemento dentro de él.
+inside.likely = Probablemente {program} tuvo un problema por dentro: {what}. Todavía no podemos saber si fue el propio programa o un complemento dentro de él.
 inside.what.busy = estaba trabajando y no tenía tiempo para ti
 inside.what.waiting = se paró a esperar algo, por ejemplo un archivo
 inside.what.asked_too_much = le pidió demasiado de golpe a un ayudante y tuvo que esperar
@@ -146,13 +148,10 @@ story.other.slow_disk = {program} esperaba al disco, que iba lento aunque ningú
 story.other.short_memory = faltaba memoria y {program} tuvo que recuperar datos del disco
 story.other.network = {program} esperaba una respuesta de la red
 
-# {story} when there were others in between. {rest} is a text from above, or the short one just below.
-chain.it.1 = el programa esperaba a que {first} terminara, y {rest}
-chain.it.2 = el programa esperaba a que {first} terminara, {first} esperaba a que {second} terminara, y {rest}
-chain.it.more = el programa esperaba a que {first} terminara, detrás había {n} más en fila, y al final {rest}
-chain.computer.1 = el equipo esperaba a que {first} terminara, y {rest}
-chain.computer.2 = el equipo esperaba a que {first} terminara, {first} esperaba a que {second} terminara, y {rest}
-chain.computer.more = el equipo esperaba a que {first} terminara, detrás había {n} más en fila, y al final {rest}
+# {chain}: who was waiting for whom. {n} = how many more stood between {first} and the one who did it.
+chain.1 = {program} esperaba a que {first} terminara
+chain.2 = {program} esperaba a que {first} terminara, y {first} esperaba a que terminara {second}
+chain.more = {program} esperaba a que {first} terminara, y por delante había {n} más en fila
 
 # {did} is one of the texts below: "OneDrive" + "hogged the processor". Used in {rest} and in lists.
 who_did = {culprit} {did}
@@ -182,11 +181,11 @@ did.short_memory = se quedó corta
 did.network = tardó en responder
 
 # Added when memory was short.
-memory.grew = {program} era lo que más había crecido hasta entonces.
+memory.grew = {program} era lo que más había crecido.
 
 # How sure we are.
 sureness.sure = De esto estamos seguros
-sureness.inside = Hasta aquí es lo que podemos ver
+sureness.inside = Hasta aquí llega lo que podemos ver
 sureness.likely = Es probable, pero no seguro
 sureness.unsure = De esto no estamos seguros
 sureness.gaps = La grabación tiene huecos, así que tómalo con cautela
@@ -224,7 +223,7 @@ icon.nothing_yet = Aún no se ha visto ningún bloqueo
 icon.last = Último bloqueo: {day}, {clock}
 icon.cannot_record = No se pudo empezar a grabar, así que no podemos saber quién causa los bloqueos
 # Shown before Windows asks for permission. "Yes" is the button Windows shows.
-start.permission = Cuando un programa se bloquea, este busca quién lo causó.\n\nAhora Windows te pedirá permiso. Elige «Sí»: solo un administrador puede ver qué programa espera a cuál.\n\nLos registros se quedan en este equipo y nunca se envía nada. Para quitarlo, ve a Configuración > Aplicaciones.
+start.permission = Cuando otro programa se bloquea, este busca el motivo.\n\nAhora Windows te pedirá permiso. Elige «Sí»: solo un administrador puede ver qué programa espera a cuál.\n\nLos registros se quedan en este equipo y nunca se envía nada. Para quitarlo, ve a Configuración > Aplicaciones.
 
 
 # ------------------------------------------------------------ The page
@@ -284,7 +283,7 @@ next.title = Qué pasa ahora
 next.text = No tienes que hacer nada. El próximo bloqueo se examina desde cero. Sin pruebas, preferimos decir que no lo sabemos antes que culpar al programa equivocado.
 
 # The drawing: one bar for each program, with its name above and one of these below. Keep them short.
-bar.stood_still = estaba parado
+bar.stood_still = no avanzaba
 bar.somebody = Alguien desconocido
 bar.no_proof = faltan pruebas para dar un nombre
 bar.no_turn = no tuvo su turno
@@ -335,7 +334,7 @@ list.earlier = {n} días anteriores
 list.earlier.one = {n} día anterior
 list.row = {program} {time}, {what}
 list.unclear = Sin aclarar
-list.unclear_clue = Sin aclarar, {clue}
+list.unclear_clue = Sin aclarar: {clue}
 
 
 # ------------------------------------------------------------ What the user can do
@@ -345,7 +344,7 @@ tip.onedrive = Cuando necesites el equipo, haz clic derecho en la nube de OneDri
 tip.dropbox = Cuando necesites el equipo, haz clic en el icono de Dropbox, en la esquina de la pantalla, señala la barra de estado y pausa la sincronización durante 30 minutos, una hora o hasta mañana.
 tip.google_drive = Cuando necesites el equipo, haz clic en el icono de Google Drive, en la esquina de la pantalla, abre su menú de ajustes y elige pausar la sincronización. Acuérdate de reanudarla más tarde.
 tip.virus_scan = Protege tu equipo, así que déjalo activado. Puedes cambiarle la hora: abre el Programador de tareas, ve a Microsoft > Windows > Windows Defender y pon el análisis programado a una hora en la que no estés.
-tip.search = Está haciendo una lista de tus archivos para que puedas encontrarlos, y al terminar se calla. Si pasa una y otra vez, abre Configuración > Privacidad y seguridad > Búsqueda en Windows, elige «Clásico» o excluye las carpetas grandes que cambian mucho.
+tip.search = Está haciendo una lista de tus archivos para que puedas encontrarlos, y al terminar se queda tranquilo. Si pasa una y otra vez, abre Configuración > Privacidad y seguridad > Búsqueda en Windows, elige «Clásico» o excluye las carpetas grandes que cambian mucho.
 tip.update = Termina cuando se instala la actualización, así que normalmente no tienes que hacer nada. Si estás ocupado, pausa las actualizaciones unos días en Configuración > Windows Update. Reanúdalas después: cierran fallos de seguridad.
 tip.defrag = Puedes cambiar cuándo se ejecuta: busca «defrag» en la barra de tareas, ábrelo y elige «Cambiar configuración».
 tip.chrome = En Chrome, abre Configuración > Rendimiento y activa el ahorro de memoria. Las pestañas que llevas un rato sin mirar descansan y vuelven con un clic.
@@ -440,6 +439,9 @@ name.task_manager = el Administrador de tareas
 name.windows_error_reporting = el informe de errores de Windows
 name.windows_compatibility_check = la prueba de compatibilidad de Windows
 name.windows_restore_points = Restaurar sistema de Windows
+name.windows_settings = Configuración de Windows
+name.windows_installer = el instalador de Windows
+name.command_prompt = el símbolo del sistema de Windows
 name.windows_drive_optimizer = el optimizador de unidades de Windows
 name.windows_security_scan = el análisis de Seguridad de Windows
 name.windows_security = Seguridad de Windows
@@ -448,6 +450,7 @@ name.linux_or_a_virtual_machine = Linux o una máquina virtual
 name.linux_on_windows = Linux en Windows
 name.virtual_machine = una máquina virtual
 name.edge_web_component = el componente web de Edge
+name.java = un programa Java
 name.epic_games_launcher = el Epic Games Launcher
 name.nvidia_background_program = el programa en segundo plano de NVIDIA
 name.nvidia_app = la aplicación de NVIDIA

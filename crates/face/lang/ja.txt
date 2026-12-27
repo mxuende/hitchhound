@@ -74,12 +74,14 @@ headline.later = {day} {clock}、{program}が{time}固まりました
 # "Not sure" must stay "not sure" in every language: do not make it sound more certain than here.
 verdict.sure = {program}のせいではありません。{story}ためです。
 verdict.likely = {program}のせいではなさそうです。はっきりとは言えませんが、{story}ようです。
-# The same when there were others between the two ({story} begins with "it was waiting for").
-verdict.likely_chain = {program}のせいではなさそうです。はっきりとは言えませんが、{story}ようです。
+# The same when there were others between the two. {story} says who did it, {chain} who was waiting for whom.
+verdict.sure_chain = {program}のせいではありません。{story}ためです。{chain}のです。
+verdict.likely_chain = {program}のせいではなさそうです。はっきりとは言えませんが、{story}ようです。{chain}ようです。
 # The same three when the whole computer froze.
 verdict.computer.sure = 固まったのは、{story}ためです。
 verdict.computer.likely = はっきりとは言えませんが、{story}ようです。
-verdict.computer.likely_chain = はっきりとは言えませんが、{story}ようです。
+verdict.computer.sure_chain = 固まったのは、{story}ためです。{chain}のです。
+verdict.computer.likely_chain = はっきりとは言えませんが、{story}ようです。{chain}ようです。
 
 # When nobody can be named. {clue} is one of the clues below.
 unsure.clue = 何が原因か分からなかったので、名前は挙げません。分かったのは、{clue}ことだけです。
@@ -145,13 +147,10 @@ story.other.slow_disk = {program}はディスクを待っていたが、どの�
 story.other.short_memory = メモリが足りず、{program}はデータをディスクから読み直していた
 story.other.network = {program}はネットワークからの返事を待っていた
 
-# {story} when there were others in between. {rest} is a text from above, or the short one just below.
-chain.it.1 = アプリが{first}を待っていて、{rest}
-chain.it.2 = アプリが{first}を待ち、{first}が{second}を待っていて、{rest}
-chain.it.more = アプリが{first}を待ち、その先にさらに{n}個が並んでいて、最後は{rest}
-chain.computer.1 = パソコンが{first}を待っていて、{rest}
-chain.computer.2 = パソコンが{first}を待ち、{first}が{second}を待っていて、{rest}
-chain.computer.more = パソコンが{first}を待ち、その先にさらに{n}個が並んでいて、最後は{rest}
+# {chain}: who was waiting for whom. {n} = how many more stood between {first} and the one who did it.
+chain.1 = {program}は{first}を待っていた
+chain.2 = {program}は{first}を待ち、{first}は{second}を待っていた
+chain.more = {program}は{first}を待ち、その先にさらに{n}個が並んでいた
 
 # {did} is one of the texts below: "OneDrive" + "hogged the processor". Used in {rest} and in lists.
 who_did = {culprit}が{did}
@@ -200,7 +199,7 @@ note.keyboard = Ctrl+Shift+F9を押すと、このお知らせに移れます。
 
 # The very first note, right after installing. {n} is 3.
 hello.title = 準備ができました。見守りを始めます
-hello.text = アプリが固まって、原因をはっきり言えるときだけ、ここでお知らせします。1日に多くても{n}回です。マウスの遅れ、ゲームのカクつき、起動の遅さは、今のところ分かりません。記録がこのパソコンの外に出ることはありません。
+hello.text = アプリが固まって、原因をはっきり言えるときだけ、ここでお知らせします。1日に多くても{n}回です。マウスの遅れ、ゲームのカクつき、起動の遅さは、今のところ検出できません。記録がこのパソコンの外に出ることはありません。
 hello.example = 例を見る
 
 
@@ -229,7 +228,7 @@ start.permission = アプリが固まったとき、その原因を調べます�
 # ------------------------------------------------------------ The page
 
 page.example = 例：このページの内容はすべて作り物で、実際の記録ではありません。
-page.footer = {product} の記録は、このパソコンの中だけにあります。このページは{day} {clock}に書かれたもので、インターネットは必要ありません。
+page.footer = {product}の記録は、このパソコンの中だけにあります。このページは{day} {clock}に書かれたもので、インターネットは必要ありません。
 # Below the headline. {sureness} is one of the texts above.
 page.when = {day} {clock}。{sureness}。
 page.none_since = その後は見つかっていません。
@@ -249,10 +248,10 @@ quiet.days = {n}日間、フリーズは見つかっていません
 quiet.new_text = ふだんは気づかないほど静かです。アプリが固まったら、このページを開いてください。どのくらい続いたか、何が分かったか、何ができるかが見られます。
 quiet.days_text = {day}から見守っていますが、固まったアプリは見つかっていません。何もしなくて大丈夫です。
 quiet.road = フリーズの記録なし
-quiet.limits = マウスの遅れ、全画面のゲームのカクつき、パソコンの起動の遅さは、今のところ分かりません。パソコンがとても忙しいときは、フリーズを見落とすこともあります。
+quiet.limits = マウスの遅れ、全画面のゲームのカクつき、パソコンの起動の遅さは、今のところ検出できません。パソコンがとても忙しいときは、フリーズを見落とすこともあります。
 fact.when = お知らせするとき
 fact.when_text = 原因をはっきり言えるときだけ、画面の右下で短くお知らせします。はっきりしないものや、とても短いものではお邪魔しません。このページにだけ載せます。
-fact.limits = 分からないこと
+fact.limits = 検出できないこと
 fact.where = 記録の場所
 fact.where_text = このパソコンの中だけです。インターネットには一切つながず、ファイルやメッセージの中身も見ません。
 fact.icon = アイコンの場所
@@ -425,7 +424,7 @@ suspect.network = ネットワーク
 
 # Parts of Windows, and programs. Leave out the ones that have the same name in your language.
 name.windows_sign_in = Windowsのサインイン
-name.windows_background_service = Windowsの裏方サービス
+name.windows_background_service = Windowsのバックグラウンド サービス
 name.windows_desktop = Windowsのデスクトップ
 name.file_explorer = エクスプローラー
 name.windows_sound = Windowsのサウンド
@@ -437,6 +436,9 @@ name.task_manager = タスク マネージャー
 name.windows_error_reporting = Windowsのエラー報告
 name.windows_compatibility_check = Windowsの互換性チェック
 name.windows_restore_points = Windowsのシステムの復元
+name.windows_settings = Windowsの設定
+name.windows_installer = Windowsインストーラー
+name.command_prompt = Windowsのコマンド プロンプト
 name.windows_drive_optimizer = Windowsのドライブ最適化
 name.windows_security_scan = Windowsセキュリティのスキャン
 name.windows_security = Windowsセキュリティ
@@ -446,9 +448,10 @@ name.linux_on_windows = Windows上のLinux
 name.virtual_machine = 仮想マシン
 name.google_drive = Googleドライブ
 name.edge_web_component = Edgeのウェブ部品
+name.java = Javaのアプリ
 name.notepad = メモ帳
 name.epic_games_launcher = Epic Games Launcher
-name.nvidia_background_program = NVIDIAの裏方プログラム
+name.nvidia_background_program = NVIDIAのバックグラウンド プログラム
 name.nvidia_app = NVIDIAアプリ
 name.kaspersky = カスペルスキー
 

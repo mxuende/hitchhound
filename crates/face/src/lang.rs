@@ -334,9 +334,9 @@ pub(crate) mod tests {
         for lang in Lang::all() {
             for (a, b) in [
                 ("verdict.sure", "verdict.likely"),
-                ("verdict.sure", "verdict.likely_chain"),
+                ("verdict.sure_chain", "verdict.likely_chain"),
                 ("verdict.computer.sure", "verdict.computer.likely"),
-                ("verdict.computer.sure", "verdict.computer.likely_chain"),
+                ("verdict.computer.sure_chain", "verdict.computer.likely_chain"),
                 ("inside.sure", "inside.likely"),
                 ("nobody.sure", "nobody.likely"),
                 ("sureness.sure", "sureness.likely"),

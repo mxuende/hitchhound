@@ -80,12 +80,14 @@ headline.later = {day} at {clock}, {program} froze for {time}
 # "Not sure" must stay "not sure" in every language: do not make it sound more certain than here.
 verdict.sure = Not {program}'s fault: {story}.
 verdict.likely = Probably not {program}'s fault: it looks like {story}.
-# The same when there were others between the two ({story} begins with "it was waiting for").
-verdict.likely_chain = Probably not {program}'s fault: it looks like {story}.
+# The same when there were others between the two. {story} says who did it, {chain} who was waiting for whom.
+verdict.sure_chain = Not {program}'s fault: {story}. {chain}.
+verdict.likely_chain = Probably not {program}'s fault. It looks like this: {story}. {chain}.
 # The same three when the whole computer froze.
 verdict.computer.sure = {story}.
 verdict.computer.likely = It looks like {story}.
-verdict.computer.likely_chain = It looks like {story}.
+verdict.computer.sure_chain = {story}. {chain}.
+verdict.computer.likely_chain = It looks like this: {story}. {chain}.
 
 # When nobody can be named. {clue} is one of the clues below.
 unsure.clue = We could not tell who did it, so we name nobody. We only saw that {clue}.
@@ -151,13 +153,10 @@ story.other.slow_disk = {program} was waiting for the disk, which was slow altho
 story.other.short_memory = memory ran short, so {program} had to fetch things back from the disk
 story.other.network = {program} was waiting for an answer from the network
 
-# {story} when there were others in between. {rest} is a text from above, or the short one just below.
-chain.it.1 = it was waiting for {first}, and {rest}
-chain.it.2 = it was waiting for {first}, which was waiting for {second}, and {rest}
-chain.it.more = it was waiting for {first}, then {n} more in a row, and at the end {rest}
-chain.computer.1 = the computer was waiting for {first}, and {rest}
-chain.computer.2 = the computer was waiting for {first}, which was waiting for {second}, and {rest}
-chain.computer.more = the computer was waiting for {first}, then {n} more in a row, and at the end {rest}
+# {chain}: who was waiting for whom. {n} = how many more stood between {first} and the one who did it.
+chain.1 = {program} was waiting for {first}
+chain.2 = {program} was waiting for {first}, which was waiting for {second}
+chain.more = {program} was waiting for {first}, which had {n} more in a row ahead of it
 
 # {did} is one of the texts below: "OneDrive" + "hogged the processor". Used in {rest} and in lists.
 who_did = {culprit} {did}
@@ -467,6 +466,10 @@ name.task_manager = Task Manager
 name.windows_error_reporting = Windows error reporting
 name.windows_compatibility_check = the Windows compatibility check
 name.windows_restore_points = Windows restore points
+name.windows_settings = Windows Settings
+name.windows_installer = Windows Installer
+name.command_prompt = the Windows command prompt
+name.windows_terminal = Windows Terminal
 name.windows_drive_optimizer = the Windows drive optimizer
 name.windows_security_scan = the Windows Security scan
 name.windows_security = Windows Security
@@ -495,6 +498,10 @@ name.zoom = Zoom
 name.teams = Teams
 name.slack = Slack
 name.discord = Discord
+name.signal = Signal
+name.skype = Skype
+name.line = LINE
+name.kakaotalk = KakaoTalk
 name.telegram = Telegram
 name.whatsapp = WhatsApp
 name.sogou_input = Sogou Input
@@ -507,6 +514,7 @@ name.edge_web_component = the Edge web component
 name.firefox = Firefox
 name.brave = Brave
 name.opera = Opera
+name.vivaldi = Vivaldi
 name.360_browser = 360 Browser
 name.360_speed_browser = 360 Speed Browser
 name.qq_browser = QQ Browser
@@ -515,6 +523,21 @@ name.excel = Excel
 name.powerpoint = PowerPoint
 name.outlook = Outlook
 name.onenote = OneNote
+name.access = Microsoft Access
+name.libreoffice = LibreOffice
+name.thunderbird = Thunderbird
+name.obsidian = Obsidian
+name.notepad_plus_plus = Notepad++
+name.adobe_reader = Adobe Reader
+name.illustrator = Adobe Illustrator
+name.indesign = Adobe InDesign
+name.premiere_pro = Adobe Premiere Pro
+name.after_effects = Adobe After Effects
+name.autocad = AutoCAD
+name.solidworks = SolidWorks
+name.intellij_idea = IntelliJ IDEA
+name.pycharm = PyCharm
+name.java = a Java program
 name.wps_office = WPS Office
 name.wps_cloud = WPS Cloud
 name.wps_spreadsheets = WPS Spreadsheets
@@ -531,6 +554,19 @@ name.bandizip = Bandizip
 name.docker = Docker
 name.steam = Steam
 name.epic_games_launcher = the Epic Games Launcher
+name.ea_app = EA app
+name.ubisoft_connect = Ubisoft Connect
+name.riot_client = Riot Client
+name.league_of_legends = League of Legends
+name.battle_net = Battle.net
+name.roblox = Roblox
+name.itunes = iTunes
+name.vlc = VLC
+name.microsoft_photos = Microsoft Photos
+name.qbittorrent = qBittorrent
+name.amd_software = AMD Software
+name.corsair_icue = Corsair iCUE
+name.logitech_g_hub = Logitech G HUB
 name.wegame = WeGame
 name.netease_cloud_music = NetEase Cloud Music
 name.qq_music = QQ Music

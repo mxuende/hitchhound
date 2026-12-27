@@ -208,31 +208,28 @@ pub fn explain(h: &Hiccup, lang: Lang) -> String {
     let culprit = actor(h, lang).unwrap_or_default();
     let mid = between(h);
     let names: Vec<String> = mid.iter().map(|m| names::anyone(m, lang)).collect();
-    let short = || part(lang, "who_did", &[("culprit", &culprit), ("did", did_by(h, lang))]);
-
-    let verdict = match (&me, level, names.is_empty()) {
-        (Some(_), "likely", false) => "verdict.likely_chain".to_string(),
-        (Some(_), ..) => format!("verdict.{level}"),
-        (None, "likely", false) => "verdict.computer.likely_chain".to_string(),
-        (None, ..) => format!("verdict.computer.{level}"),
+    let verdict = format!("verdict.{}{level}{}", if me.is_some() { "" } else { "computer." }, if names.is_empty() { "" } else { "_chain" });
+    // Every text knows whether it begins a sentence or stands in the middle of one.
+    let tell = |place: &str| if begins_at(lang, &verdict, place) { say } else { part };
+    let way = story(&v.culprit, v.how);
+    let other = format!("story.other.{way}");
+    // "the disk needed something" makes no sense, so the plain words get the short form. So does the memory: the text
+    // gets long enough with who had grown the most.
+    let plain = matches!(v.culprit, Culprit::Memory { .. }) || mid.first().is_some_and(|m| matches!(*m, "disk" | "network" | "memory" | "system" | "unknown" | ""));
+    let told = match (&names[..], &me) {
+        ([], Some(_)) => tell("story")(lang, &format!("story.it.{way}"), &[("culprit", &culprit)]),
+        ([], None) => tell("story")(lang, &other, &[("culprit", &culprit), ("program", text(lang, "name.everything_else"))]),
+        ([m], _) if !plain => tell("story")(lang, &other, &[("culprit", &culprit), ("program", m)]),
+        _ => tell("story")(lang, "who_did", &[("culprit", &culprit), ("did", did_by(h, lang))]),
     };
-    // The story is the middle of a sentence or one of its own.
-    let first = begins_at(lang, &verdict, "story");
-    let tell = if first { say } else { part };
-    let who = if me.is_some() { "it" } else { "computer" };
-    let told = match &names[..] {
-        [] if me.is_some() => tell(lang, &format!("story.it.{}", story(&v.culprit, v.how)), &[("culprit", &culprit)]),
-        [] => tell(lang, &format!("story.other.{}", story(&v.culprit, v.how)), &[("culprit", &culprit), ("program", text(lang, "name.everything_else"))]),
-        [m] => {
-            // "the disk needed something" makes no sense, so the plain words get the short form.
-            let plain = matches!(mid[0], "disk" | "network" | "memory" | "system" | "unknown" | "");
-            let rest = if plain { short() } else { part(lang, &format!("story.other.{}", story(&v.culprit, v.how)), &[("culprit", &culprit), ("program", m)]) };
-            tell(lang, &format!("chain.{who}.1"), &[("first", m), ("rest", &rest)])
-        }
-        [a, b] => tell(lang, &format!("chain.{who}.2"), &[("first", a), ("second", b), ("rest", &short())]),
-        [a, others @ ..] => (if first { say_count } else { count })(lang, &format!("chain.{who}.more"), others.len() as u64 * 10, &[("first", a), ("rest", &short())]),
+    let who = me.as_deref().unwrap_or(text(lang, "name.whole_computer"));
+    let chain = match &names[..] {
+        [] => String::new(),
+        [a] => tell("chain")(lang, "chain.1", &[("program", who), ("first", a)]),
+        [a, b] => tell("chain")(lang, "chain.2", &[("program", who), ("first", a), ("second", b)]),
+        [a, others @ ..] => (if begins_at(lang, &verdict, "chain") { say_count } else { count })(lang, "chain.more", others.len() as u64 * 10, &[("program", who), ("first", a)]),
     };
-    let out = say(lang, &verdict, &[("program", me.as_deref().unwrap_or_default()), ("story", &told)]);
+    let out = say(lang, &verdict, &[("program", who), ("story", &told), ("chain", &chain)]);
     match &v.culprit {
         Culprit::Memory { biggest: Some(b) } => join(lang, &out, &say(lang, "memory.grew", &[("program", &names::program(b, lang))])),
         _ => out,
@@ -479,44 +476,44 @@ pub(crate) mod tests {
     }
 
     fn reads_well(all: &[Hiccup], lang: Lang) {
-            let mut seen = std::collections::HashSet::new();
-            let mut read = std::collections::HashSet::new();
-            for h in all {
-                let (a, b, c) = (headline_now(h, lang), explain(h, lang), headline_at(h, h.at + 90_000, lang));
-                for s in [&a, &b, &c] {
-                    if !read.insert(s.clone()) {
-                        continue;
-                    }
-                    let ctx = || format!("{lang:?} {h:?}\n{s}");
-                    assert!(!s.trim().is_empty(), "{}", ctx());
-                    assert!(!s.contains(['{', '}', '\n', '\t']) && !s.contains("  ") && !s.contains(".exe") && !s.contains("None"), "{}", ctx());
-                    assert_eq!(s.trim(), s.as_str());
-                    assert!(!jargon(lang).iter().any(|w| s.contains(w)), "{}", ctx());
-                    // A name with an article or a small letter at the start of a sentence, or twice the same word.
-                    let first = s.chars().next().unwrap();
-                    assert!(!first.is_lowercase(), "{}", ctx());
-                    for (x, y) in s.split(' ').zip(s.split(' ').skip(1)) {
-                        assert!(x != y || x.chars().any(char::is_numeric), "{}", ctx());
-                    }
-                    if lang == Lang::En {
-                        assert!(!s.chars().any(names::is_wide), "{}", ctx());
-                        assert!(!s.contains("memory ran short ran") && !s.contains("oo little memory"), "{}", ctx());
-                    } else if lang == Lang::Zh {
-                        assert!(!s.contains("慢自己") && !s.contains("不够用不够") && !s.contains("的的") && !s.contains("它它") && !s.contains("自己自己"), "{}", ctx());
-                    }
+        let mut seen = std::collections::HashSet::new();
+        let mut read = std::collections::HashSet::new();
+        for h in all {
+            let (a, b, c) = (headline_now(h, lang), explain(h, lang), headline_at(h, h.at + 90_000, lang));
+            for s in [&a, &b, &c] {
+                if !read.insert(s.clone()) {
+                    continue;
                 }
-                assert!(b.ends_with(['。', '.']), "{b}");
-                // The note on the screen is as wide as 52 letters and grows downwards; more than six lines are too many.
-                assert!(names::width(&a) <= 80 && names::width(&c) <= 95, "{a} | {c}");
-                assert!(names::width(&b) <= 300, "{} {b}", names::width(&b));
-                seen.insert(b);
+                let ctx = || format!("{lang:?} {h:?}\n{s}");
+                assert!(!s.trim().is_empty(), "{}", ctx());
+                assert!(!s.contains(['{', '}', '\n', '\t']) && !s.contains("  ") && !s.contains(".exe") && !s.contains("None"), "{}", ctx());
+                assert_eq!(s.trim(), s.as_str());
+                assert!(!jargon(lang).iter().any(|w| s.contains(w)), "{}", ctx());
+                // A name with an article or a small letter at the start of a sentence, or twice the same word.
+                let first = s.chars().next().unwrap();
+                assert!(!first.is_lowercase(), "{}", ctx());
+                for (x, y) in s.split(' ').zip(s.split(' ').skip(1)) {
+                    assert!(x != y || x.chars().any(char::is_numeric), "{}", ctx());
+                }
+                if lang == Lang::En {
+                    assert!(!s.chars().any(names::is_wide), "{}", ctx());
+                    assert!(!s.contains("memory ran short ran") && !s.contains("oo little memory"), "{}", ctx());
+                } else if lang == Lang::Zh {
+                    assert!(!s.contains("慢自己") && !s.contains("不够用不够") && !s.contains("的的") && !s.contains("它它") && !s.contains("自己自己"), "{}", ctx());
+                }
             }
-            assert!(seen.len() > 500, "{}", seen.len());
-            if std::env::var("SHOW").is_ok_and(|v| v == lang.code()) {
-                let mut all: Vec<_> = seen.into_iter().filter(|s| !s.contains("Acme") && !s.contains("averyvery")).collect();
-                all.sort();
-                println!("{}", all.join("\n"));
-            }
+            assert!(b.ends_with(['。', '.']), "{b}");
+            // The note on the screen is as wide as 52 letters and grows downwards; more than six lines are too many.
+            assert!(names::width(&a) <= 80 && names::width(&c) <= 95, "{a} | {c}");
+            assert!(names::width(&b) <= 300, "{} {b}", names::width(&b));
+            seen.insert(b);
+        }
+        assert!(seen.len() > 500, "{}", seen.len());
+        if std::env::var("SHOW").is_ok_and(|v| v == lang.code()) {
+            let mut all: Vec<_> = seen.into_iter().filter(|s| !s.contains("Acme") && !s.contains("averyvery")).collect();
+            all.sort();
+            println!("{}", all.join("\n"));
+        }
     }
 
     #[test]
@@ -564,11 +561,15 @@ pub(crate) mod tests {
         let en = |h: &Hiccup| explain(h, Lang::En);
         let a = h(program("OneDrive.exe"), How::HeldLock, Sure::Certain, &["SogouCloud.exe"]);
         assert_eq!(headline_now(&a, Lang::Zh), "刚才微信卡了 1.2 秒");
-        assert_eq!(zh(&a), "不是微信的错：它在等搜狗输入法，而 OneDrive 占着搜狗输入法要用的东西没放手。");
-        assert_eq!(en(&a), "Not WeChat's fault: it was waiting for Sogou Input, and OneDrive would not let go of something Sogou Input needed.");
+        assert_eq!(zh(&a), "不是微信的错：OneDrive 占着搜狗输入法要用的东西没放手。微信在等搜狗输入法。");
+        assert_eq!(en(&a), "Not WeChat's fault: OneDrive would not let go of something Sogou Input needed. WeChat was waiting for Sogou Input.");
         let b = h(program("MsMpEng.exe"), How::FloodedDisk, Sure::Likely, &[]);
         assert_eq!(zh(&b), "多半不是微信的错：看样子是 Windows 安全中心的扫描把硬盘堵住了，它只好在后面排队。");
         assert_eq!(en(&b), "Probably not WeChat's fault: it looks like the Windows Security scan kept the disk busy and it had to wait in line.");
+        // First who did it, then who was waiting for whom: one long sentence was too much.
+        let b2 = h(Culprit::Memory { biggest: None }, How::AteMemory, Sure::Likely, &["SogouCloud.exe", "OneDrive.exe"]);
+        assert_eq!(en(&b2), "Probably not WeChat's fault. It looks like this: the memory ran short. WeChat was waiting for Sogou Input, which was waiting for OneDrive.");
+        assert_eq!(zh(&b2), "多半不是微信的错。看样子是这样：内存不够用了。微信在等搜狗输入法，搜狗输入法又在等 OneDrive。");
         let c = h(Culprit::Itself, How::OwnWork, Sure::Certain, &[]);
         assert_eq!(zh(&c), "问题出在微信里面：它在埋头忙，顾不上理你。是它自己，还是装在它里面的插件，现在还看不出来。");
         let d = hiccup("", Culprit::Driver { module: "nvlddmkm.sys".into() }, How::DriverHeldCpu, Sure::Certain, &[]);

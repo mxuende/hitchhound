@@ -5,10 +5,15 @@
   --ground: #eef1f0; --ink: #1c2023; --soft: #525b61; --line: #c5cdcd;
   --road: #2b3035; --paint: #f4f6f5; --paint-soft: #c3cbd0; --queue: #8d989f; --lead: #ffc61a;
   --sign: #00694f;
-  --text: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
+  /* The same Chinese character is drawn differently in China, Taiwan, Japan and Korea. */
+  --east: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC";
+  --text: "Segoe UI Variable Text", "Segoe UI", var(--east), system-ui, sans-serif;
   /* Bahnschrift is the lettering of German road signs and comes with Windows. */
-  --signs: Bahnschrift, "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
+  --signs: Bahnschrift, var(--east), system-ui, sans-serif;
 }
+:root:lang(zh-TW) { --east: "Microsoft JhengHei UI", "Microsoft JhengHei", "PingFang TC", "Noto Sans CJK TC"; }
+:root:lang(ja) { --east: "Yu Gothic UI", "Meiryo UI", "Hiragino Sans", "Noto Sans CJK JP"; word-break: auto-phrase; }
+:root:lang(ko) { --east: "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans CJK KR"; word-break: keep-all; overflow-wrap: anywhere; }
 @media (prefers-color-scheme: dark) {
   :root { --ground: #1b1f22; --ink: #eceeed; --soft: #a9b2b7; --line: #3d454b; --road: #2f353a; }
 }

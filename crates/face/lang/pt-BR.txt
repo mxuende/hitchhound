@@ -75,12 +75,14 @@ headline.later = {day} às {clock}, {program} travou por {time}
 # "Not sure" must stay "not sure" in every language: do not make it sound more certain than here.
 verdict.sure = {program} não tem culpa: {story}.
 verdict.likely = {program} provavelmente não tem culpa: parece que {story}.
-# The same when there were others between the two ({story} begins with "it was waiting for").
-verdict.likely_chain = {program} provavelmente não tem culpa: parece que {story}.
+# The same when there were others between the two. {story} says who did it, {chain} who was waiting for whom.
+verdict.sure_chain = {program} não tem culpa: {story}. {chain}.
+verdict.likely_chain = {program} provavelmente não tem culpa. Parece que foi assim: {story}. {chain}.
 # The same three when the whole computer froze.
 verdict.computer.sure = {story}.
 verdict.computer.likely = Parece que {story}.
-verdict.computer.likely_chain = Parece que {story}.
+verdict.computer.sure_chain = {story}. {chain}.
+verdict.computer.likely_chain = Parece que foi assim: {story}. {chain}.
 
 # When nobody can be named. {clue} is one of the clues below.
 unsure.clue = Não conseguimos descobrir quem foi, por isso não apontamos ninguém. Só vimos isto: {clue}.
@@ -97,12 +99,12 @@ clue.stood_still = o programa estava parado
 
 # When the trouble was inside the frozen program. We cannot see whether the program did it or an add-on in it, so please
 # do not blame the program. {what} is one of the four below.
-inside.sure = O problema estava na parte interna ({program}): {what}. Ainda não dá para saber se foi o próprio programa ou um complemento dentro dele.
-inside.likely = O problema estava provavelmente na parte interna ({program}): {what}. Ainda não dá para saber se foi o próprio programa ou um complemento dentro dele.
-inside.what.busy = ele estava trabalhando e não tinha tempo para você
-inside.what.waiting = ele parou para esperar alguma coisa, por exemplo um arquivo
-inside.what.asked_too_much = ele pediu demais a um ajudante de uma só vez e teve de esperar
-inside.what.stuck = ele ficou preso
+inside.sure = {program} teve um problema por dentro: {what}. Ainda não dá para saber se foi o próprio programa ou um complemento dentro dele.
+inside.likely = Provavelmente {program} teve um problema por dentro: {what}. Ainda não dá para saber se foi o próprio programa ou um complemento dentro dele.
+inside.what.busy = o programa estava trabalhando e não tinha tempo para você
+inside.what.waiting = o programa parou para esperar alguma coisa, por exemplo um arquivo
+inside.what.asked_too_much = o programa pediu demais a um ajudante de uma só vez e teve de esperar
+inside.what.stuck = o programa ficou preso
 
 # When the whole computer froze and no program was behind it.
 nobody.sure = Não vimos nenhum programa causando isso. Ainda não dá para saber se foi o Windows, um driver ou o hardware.
@@ -146,13 +148,10 @@ story.other.slow_disk = {program} esperava o disco, que estava lento embora nenh
 story.other.short_memory = faltou memória e {program} teve de buscar dados de volta no disco
 story.other.network = {program} esperava uma resposta da rede
 
-# {story} when there were others in between. {rest} is a text from above, or the short one just below.
-chain.it.1 = o programa esperava {first} terminar, e {rest}
-chain.it.2 = o programa esperava {first} terminar, {first} esperava {second} terminar, e {rest}
-chain.it.more = o programa esperava {first} terminar, atrás vinham mais {n} em fila, e no fim {rest}
-chain.computer.1 = o computador esperava {first} terminar, e {rest}
-chain.computer.2 = o computador esperava {first} terminar, {first} esperava {second} terminar, e {rest}
-chain.computer.more = o computador esperava {first} terminar, atrás vinham mais {n} em fila, e no fim {rest}
+# {chain}: who was waiting for whom. {n} = how many more stood between {first} and the one who did it.
+chain.1 = {program} esperava {first}
+chain.2 = {program} esperava {first}, que esperava {second}
+chain.more = {program} esperava {first}, com mais {n} na fila à frente
 
 # {did} is one of the texts below: "OneDrive" + "hogged the processor". Used in {rest} and in lists.
 who_did = {culprit} {did}
@@ -170,7 +169,7 @@ did.unknown = fez os outros esperarem
 did.inside.waiting = parou para esperar por dentro
 did.inside.busy = estava trabalhando por dentro
 did.inside.asked_too_much = pediu demais a um ajudante
-did.inside.stuck = ficou preso por dentro
+did.inside.stuck = travou por dentro
 # An add-on, inside the program that froze.
 did.add_on.waiting = parou para esperar lá dentro
 did.add_on.busy = estava trabalhando lá dentro
@@ -224,7 +223,7 @@ icon.nothing_yet = Nenhum travamento notado ainda
 icon.last = Último travamento: {day}, {clock}
 icon.cannot_record = Não foi possível começar a gravar, por isso não dá para saber quem causa os travamentos
 # Shown before Windows asks for permission. "Yes" is the button Windows shows.
-start.permission = Quando um programa trava, este procura quem causou.\n\nO Windows vai pedir permissão agora. Escolha “Sim”: só um administrador pode ver qual programa espera por qual.\n\nOs registros ficam neste computador e nada é enviado. Para remover, vá em Configurações > Aplicativos.
+start.permission = Quando outro programa trava, este procura o motivo.\n\nO Windows vai pedir permissão agora. Escolha “Sim”: só um administrador pode ver qual programa espera por qual.\n\nOs registros ficam neste computador e nada é enviado. Para remover, vá em Configurações > Aplicativos.
 
 
 # ------------------------------------------------------------ The page
@@ -272,19 +271,19 @@ known.clue = Naquele momento, {clue}.
 open.title = O que não sabemos
 open.processor = Quem ocupava tanto o processador.
 open.disk = Quem ocupava tanto o disco.
-open.in_use = Quem estava usando o que ele precisava.
-open.no_answer = De quem ele esperava resposta e por que ela não veio.
+open.in_use = Quem estava usando o que o programa precisava.
+open.no_answer = De quem o programa esperava resposta e por que ela não veio.
 open.memory = Quem encheu a memória.
 open.hardware = Qual hardware foi.
-open.busy = Se ele trabalhava para si mesmo ou para outro.
-open.stood_still = O que ele estava esperando.
-open.unknown = Por que ele parou.
+open.busy = Se o programa trabalhava para si mesmo ou para outro.
+open.stood_still = O que o programa estava esperando.
+open.unknown = Por que o programa parou.
 open.gap = Falta uma parte desta gravação.
 next.title = O que acontece agora
 next.text = Você não precisa fazer nada. O próximo travamento é examinado do zero. Sem provas, preferimos dizer que não sabemos a culpar o programa errado.
 
 # The drawing: one bar for each program, with its name above and one of these below. Keep them short.
-bar.stood_still = estava parado
+bar.stood_still = não avançava
 bar.somebody = Alguém desconhecido
 bar.no_proof = faltam provas para dar um nome
 bar.no_turn = ficou sem a sua vez
@@ -312,7 +311,7 @@ week.one_inside = {n} deles dentro do mesmo programa
 week.one_reason = {n} deles pelo mesmo motivo
 week.some_program = Um programa
 week.others = Outros
-week.unknown = Sem resposta
+week.unknown = Sem explicação
 times = {n} vezes
 times.one = {n} vez
 week.dates = {from} a {to}
@@ -334,8 +333,8 @@ list.day = {times}, {time}
 list.earlier = {n} dias anteriores
 list.earlier.one = {n} dia anterior
 list.row = {program} {time}, {what}
-list.unclear = Sem resposta
-list.unclear_clue = Sem resposta, {clue}
+list.unclear = Sem explicação
+list.unclear_clue = Sem explicação: {clue}
 
 
 # ------------------------------------------------------------ What the user can do
@@ -440,6 +439,9 @@ name.task_manager = o Gerenciador de Tarefas
 name.windows_error_reporting = o relatório de erros do Windows
 name.windows_compatibility_check = o teste de compatibilidade do Windows
 name.windows_restore_points = a restauração do sistema do Windows
+name.windows_settings = o aplicativo Configurações do Windows
+name.windows_installer = o instalador do Windows
+name.command_prompt = o Prompt de Comando do Windows
 name.windows_drive_optimizer = o otimizador de unidades do Windows
 name.windows_security_scan = a verificação da Segurança do Windows
 name.windows_security = a Segurança do Windows
@@ -448,6 +450,7 @@ name.linux_or_a_virtual_machine = Linux ou uma máquina virtual
 name.linux_on_windows = Linux no Windows
 name.virtual_machine = uma máquina virtual
 name.edge_web_component = o componente web do Edge
+name.java = um programa Java
 name.epic_games_launcher = o Epic Games Launcher
 name.nvidia_background_program = o programa da NVIDIA em segundo plano
 name.nvidia_app = o aplicativo da NVIDIA

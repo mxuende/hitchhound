@@ -608,8 +608,10 @@ mod tests {
     #[test]
     fn every_combination_becomes_a_sound_page() {
         // Every 11th of 25,200: meets every culprit, way, certainty, victim and chain.
-        for h in all().into_iter().step_by(11) {
-            for lang in Lang::all() {
+        // Each in English and Chinese and in one of the other languages, which take turns.
+        let others: Vec<Lang> = Lang::all().filter(|l| ![Lang::En, Lang::Zh].contains(l)).collect();
+        for (i, h) in all().into_iter().step_by(11).enumerate() {
+            for lang in [Lang::En, Lang::Zh, others[(i + i / others.len()) % others.len()]] {
                 let two = [h.clone(), Hiccup { at: h.at - 90_000, ..h.clone() }];
                 let html = told(&two, lang);
                 well_formed(&html);

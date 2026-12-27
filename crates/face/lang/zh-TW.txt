@@ -74,12 +74,14 @@ headline.later = {day} {clock}，{program}卡住了 {time}
 # "Not sure" must stay "not sure" in every language: do not make it sound more certain than here.
 verdict.sure = 不是{program}的錯：{story}。
 verdict.likely = 多半不是{program}的錯：看起來是{story}。
-# The same when there were others between the two ({story} begins with "it was waiting for").
-verdict.likely_chain = 多半不是{program}的錯：看起來{story}。
+# The same when there were others between the two. {story} says who did it, {chain} who was waiting for whom.
+verdict.sure_chain = 不是{program}的錯：{story}。{chain}。
+verdict.likely_chain = 多半不是{program}的錯。看起來是這樣：{story}。{chain}。
 # The same three when the whole computer froze.
 verdict.computer.sure = {story}。
 verdict.computer.likely = 看起來是{story}。
-verdict.computer.likely_chain = 看起來{story}。
+verdict.computer.sure_chain = {story}。{chain}。
+verdict.computer.likely_chain = 看起來是這樣：{story}。{chain}。
 
 # When nobody can be named. {clue} is one of the clues below.
 unsure.clue = 沒查出是誰造成的，所以不點名。只看到{clue}。
@@ -145,13 +147,10 @@ story.other.slow_disk = {program}在等硬碟，硬碟自己慢了半拍，當�
 story.other.short_memory = 記憶體不夠用了，{program}的資料被擠到硬碟上，得一點一點搬回來
 story.other.network = {program}在等網路那頭回應，等了很久
 
-# {story} when there were others in between. {rest} is a text from above, or the short one just below.
-chain.it.1 = 它在等{first}，而{rest}
-chain.it.2 = 它在等{first}，{first}又在等{second}，而{rest}
-chain.it.more = 它在等{first}，後面還隔著 {n} 個程式，最後查到{rest}
-chain.computer.1 = 電腦在等{first}，而{rest}
-chain.computer.2 = 電腦在等{first}，{first}又在等{second}，而{rest}
-chain.computer.more = 電腦在等{first}，後面還隔著 {n} 個程式，最後查到{rest}
+# {chain}: who was waiting for whom. {n} = how many more stood between {first} and the one who did it.
+chain.1 = {program}在等{first}
+chain.2 = {program}在等{first}，{first}又在等{second}
+chain.more = {program}在等{first}，{first}前面還排著 {n} 個程式
 
 # {did} is one of the texts below: "OneDrive" + "hogged the processor". Used in {rest} and in lists.
 who_did = {culprit}{did}
@@ -441,6 +440,9 @@ name.task_manager = 工作管理員
 name.windows_error_reporting = Windows 錯誤報告
 name.windows_compatibility_check = Windows 相容性檢查
 name.windows_restore_points = Windows 系統還原
+name.windows_settings = Windows 設定
+name.windows_installer = Windows 安裝程式
+name.command_prompt = Windows 命令視窗
 name.windows_drive_optimizer = Windows 硬碟重組
 name.windows_security_scan = Windows 安全性的掃描
 name.windows_security = Windows 安全性
@@ -467,6 +469,7 @@ name.edge_web_component = Edge 網頁元件
 name.360_browser = 360 瀏覽器
 name.360_speed_browser = 360 極速瀏覽器
 name.qq_browser = QQ 瀏覽器
+name.java = 一個 Java 程式
 name.wps_cloud = WPS 雲端服務
 name.wps_spreadsheets = WPS 表格
 name.wps_presentation = WPS 簡報

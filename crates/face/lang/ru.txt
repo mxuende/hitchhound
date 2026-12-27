@@ -77,12 +77,14 @@ headline.later = {day} в {clock} — {program}: зависание на {time}
 # "Not sure" must stay "not sure" in every language: do not make it sound more certain than here.
 verdict.sure = {program} ни при чём: {story}.
 verdict.likely = {program}, скорее всего, ни при чём: похоже, {story}.
-# The same when there were others between the two ({story} begins with "it was waiting for").
-verdict.likely_chain = {program}, скорее всего, ни при чём: похоже, {story}.
+# The same when there were others between the two. {story} says who did it, {chain} who was waiting for whom.
+verdict.sure_chain = {program} ни при чём: {story}. {chain}.
+verdict.likely_chain = {program}, скорее всего, ни при чём. Похоже, было так: {story}. {chain}.
 # The same three when the whole computer froze.
 verdict.computer.sure = {story}.
 verdict.computer.likely = Похоже, {story}.
-verdict.computer.likely_chain = Похоже, {story}.
+verdict.computer.sure_chain = {story}. {chain}.
+verdict.computer.likely_chain = Похоже, было так: {story}. {chain}.
 
 # When nobody can be named. {clue} is one of the clues below.
 unsure.clue = Выяснить, кто это был, не удалось, поэтому мы никого не называем. Видно было только одно: {clue}.
@@ -99,8 +101,8 @@ clue.stood_still = программа стояла на месте
 
 # When the trouble was inside the frozen program. We cannot see whether the program did it or an add-on in it, so please
 # do not blame the program. {what} is one of the four below.
-inside.sure = Причина внутри ({program}): {what}. Была ли это сама программа или дополнение в ней, сказать пока нельзя.
-inside.likely = Причина, скорее всего, внутри ({program}): {what}. Была ли это сама программа или дополнение в ней, сказать пока нельзя.
+inside.sure = {program}: причина была внутри — {what}. Была ли это сама программа или дополнение в ней, сказать пока нельзя.
+inside.likely = {program}: причина, скорее всего, была внутри — {what}. Была ли это сама программа или дополнение в ней, сказать пока нельзя.
 inside.what.busy = программа была занята, и ей было не до вас
 inside.what.waiting = программа остановилась и чего-то ждала, например файл
 inside.what.asked_too_much = программа поручила помощнику слишком много сразу, и пришлось ждать
@@ -148,13 +150,10 @@ story.other.slow_disk = {program} — в ожидании диска, а он р
 story.other.short_memory = памяти не хватило, и данные пришлось возвращать с диска ({program})
 story.other.network = {program} — в ожидании ответа из сети
 
-# {story} when there were others in between. {rest} is a text from above, or the short one just below.
-chain.it.1 = программа ждала, когда ответит {first}; {rest}
-chain.it.2 = программа ждала, когда ответит {first}, дальше в очереди — {second}; {rest}
-chain.it.more = программа ждала, когда ответит {first}, дальше в очереди было ещё {n}, а в конце — {rest}
-chain.computer.1 = компьютер ждал, когда ответит {first}; {rest}
-chain.computer.2 = компьютер ждал, когда ответит {first}, дальше в очереди — {second}; {rest}
-chain.computer.more = компьютер ждал, когда ответит {first}, дальше в очереди было ещё {n}, а в конце — {rest}
+# {chain}: who was waiting for whom. {n} = how many more stood between {first} and the one who did it.
+chain.1 = {program} — в ожидании, когда ответит {first}
+chain.2 = {program} — в ожидании, когда ответит {first}, а дальше в очереди — {second}
+chain.more = {program} — в ожидании, когда ответит {first}, а дальше в очереди ещё {n}
 
 # {did} is one of the texts below: "OneDrive" + "hogged the processor". Used in {rest} and in lists.
 who_did = {culprit}: {did}
@@ -222,13 +221,13 @@ menu.language = Язык / Language
 menu.same_as_windows = Как в Windows
 menu.quit = Выход
 # What the icon says when the mouse rests on it. Together at most 90 letters.
-icon.watching = Слежу за зависаниями
+icon.watching = Следим за зависаниями
 icon.paused = Пауза, запись не ведётся
 icon.nothing_yet = Зависаний пока не замечено
 icon.last = Последнее зависание: {day}, {clock}
 icon.cannot_record = Запись не запустилась, поэтому узнать причину зависаний нельзя
 # Shown before Windows asks for permission. "Yes" is the button Windows shows.
-start.permission = Когда программа зависает, эта ищет, кто был причиной.\n\nСейчас Windows спросит разрешение. Нажмите «Да»: только администратор может видеть, какая программа ждёт какую.\n\nЗаписи остаются на этом компьютере, ничего никуда не отправляется. Удалить можно в разделе Параметры > Приложения.
+start.permission = Эта программа ищет причину, когда зависает другая.\n\nСейчас Windows спросит разрешение. Нажмите «Да»: только администратор может видеть, какая программа ждёт какую.\n\nЗаписи остаются на этом компьютере, ничего никуда не отправляется. Удалить можно в разделе Параметры > Приложения.
 
 
 # ------------------------------------------------------------ The page
@@ -355,7 +354,7 @@ list.earlier.few = Ещё {n} дня раньше
 list.earlier.many = Ещё {n} дней раньше
 list.row = {program} {time}, {what}
 list.unclear = Не выяснено
-list.unclear_clue = Не выяснено, {clue}
+list.unclear_clue = Не выяснено: {clue}
 
 
 # ------------------------------------------------------------ What the user can do
@@ -460,6 +459,9 @@ name.task_manager = Диспетчер задач
 name.windows_error_reporting = отчёты об ошибках Windows
 name.windows_compatibility_check = проверка совместимости Windows
 name.windows_restore_points = восстановление системы Windows
+name.windows_settings = приложение «Параметры»
+name.windows_installer = установщик Windows
+name.command_prompt = командная строка Windows
 name.windows_drive_optimizer = оптимизация дисков Windows
 name.windows_security_scan = проверка Безопасности Windows
 name.windows_security = Безопасность Windows
@@ -470,6 +472,7 @@ name.linux_on_windows = Linux в Windows
 name.virtual_machine = виртуальная машина
 name.google_drive = Google Диск
 name.edge_web_component = веб-компонент Edge
+name.java = программа на Java
 name.epic_games_launcher = Epic Games Launcher
 name.nvidia_background_program = фоновая программа NVIDIA
 name.nvidia_app = приложение NVIDIA
