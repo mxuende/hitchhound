@@ -126,7 +126,7 @@ impl Running {
         let code = self.program.stop(40.0);
         let left: Vec<String> = sessions().into_iter().map(|(n, _)| n).filter(|n| !self.before.iter().any(|(b, _)| b == n)).collect();
         // Only what appeared together with this contestant and carries its name is ours to stop.
-        let own = |n: &String| ["wtfis", "stuttometer", "lagcam"].iter().any(|w| n.to_lowercase().contains(w));
+        let own = |n: &String| ["wtfis", "stuttometer", "lagcam", "hitchhound"].iter().any(|w| n.to_lowercase().contains(w));
         let left: Vec<String> = left.into_iter().filter(own).collect();
         left.iter().for_each(|n| stop_session(n));
         (code, left)
