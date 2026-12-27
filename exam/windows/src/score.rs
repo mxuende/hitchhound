@@ -95,7 +95,7 @@ fn silent() -> Answer {
 
 fn short(s: &str) -> String {
     let one_line = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    one_line.chars().take(1_600).collect()
+    one_line.chars().take(4_000).collect()
 }
 
 /// One round as it was recorded, with the contestant's own files.
@@ -304,10 +304,10 @@ fn in_words(j: &Json) -> String {
         j.get("by").str(),
         j.get("took_ms").num(),
         j.get("recording").get("lost").int(),
-        ["look_after_ms", "saved_ms", "helper_ms", "helper_cpu_ms", "steps_ms", "questions_removed", "questions_kept", "free", "memory", "closer"]
+        ["look_after_ms", "saved_ms", "helper_ms", "helper_cpu_ms", "steps_ms", "questions_removed", "questions_kept", "free", "memory", "closer", "why"]
             .iter()
             .filter(|k| !j.get(k).is_null())
-            .map(|k| format!("{k} {}", j.get(k).to_string().chars().take(200).collect::<String>()))
+            .map(|k| format!("{k} {}", j.get(k).to_string().chars().take(if *k == "why" { 2_000 } else { 200 }).collect::<String>()))
             .collect::<Vec<_>>()
             .join(" ")
     )
