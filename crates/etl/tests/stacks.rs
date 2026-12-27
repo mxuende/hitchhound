@@ -2,7 +2,7 @@
 mod builder;
 use builder::*;
 use lagcam_core::model::{PartOf::*, *};
-use lagcam_etl::{read_with, Inside, Known, Loaded, Recording};
+use lagcam_etl::{read_with, Facts, Inside, Known, Loaded, Recording};
 
 const NTDLL: &str = r"\Device\HarddiskVolume3\Windows\System32\ntdll.dll";
 const BASE: &str = r"\Device\HarddiskVolume3\Windows\System32\KernelBase.dll";
@@ -245,4 +245,66 @@ fn damaged_ones() {
     }
     assert!(read > 1000 && found > read / 3, "{found} of {read}");
     assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// Pieces of real recordings (Server 2025, and Windows 11 on ARM): P what happened, process, thread, from, to; E time,
+/// processor, event, its bytes; F a file in the program's memory. Made by crates/win/examples/closer.rs.
+#[test]
+fn real_pieces() {
+    let guilty = [
+        ("cruncher.dll computes", r"C:\planted\cruncher.dll"),
+        ("sleeper.dll sleeps in many short pieces", r"C:\planted\sleeper.dll"),
+        ("a thread of cruncher.dll computes, the window waits", r"C:\planted\cruncher.dll"),
+        ("a foreign file in System32 sleeps", r"C:\Windows\System32\hhplant.ime"),
+    ];
+    let mut facts = |f: &str| Facts { by_windows: f.starts_with(r"C:\Windows\") && !f.ends_with(".ime"), company: String::new() };
+    let (mut pieces, mut damaged) = (0, 0);
+    for text in [include_str!("pieces/x64.txt"), include_str!("pieces/arm64.txt")] {
+        for piece in text.split("P\t").skip(1) {
+            let mut lines = piece.lines().map(|l| l.split('\t').collect::<Vec<_>>());
+            let head = lines.next().unwrap();
+            let num = |s: &str| s.parse::<u64>().unwrap();
+            let [pid, tid, from, to] = [1, 2, 3, 4].map(|i| num(head[i]));
+            let mut at = Inside { pid: pid as u32, tid: tid as u32, at: from, ..Default::default() };
+            let mut e = Etl { header_time: from - 100_000, ..Default::default() };
+            let (mut waits, mut samples) = (0, 0);
+            e.buf(0, |b| {
+                b.thread(from - 50_000, 3, pid as u32, tid as u32, "");
+                for l in lines {
+                    if l[0] == "F" {
+                        at.loaded.push(Loaded { from: num(l[1]), to: num(l[2]), file: l[3].into() });
+                        continue;
+                    }
+                    let hook = u16::from_str_radix(l[3], 16).unwrap();
+                    let data: Vec<u8> = (0..l[4].len() / 2).map(|i| u8::from_str_radix(&l[4][2 * i..2 * i + 2], 16).unwrap()).collect();
+                    // The first switch to it that comes with a stack ends the wait.
+                    waits += (hook == 0x1820 && data[22..24] == [0, 0]) as usize;
+                    samples += (hook == 0x0f2e) as usize;
+                    let d = b.p().raw(&data);
+                    b.perf(num(l[1]), hook, 2, d);
+                }
+            });
+            let bytes = e.bytes();
+            let mut whose = |f: &str| lagcam_etl::whose(f, r"D:\a\hitchhound\hitchhound\waits\theirs\stacks.exe", r"C:\Windows", &mut facts);
+            let mut r = read_with(&bytes, &Known::default()).unwrap();
+            r.add_stacks(&bytes, &at, &mut whose).unwrap();
+            let right = guilty.iter().find(|g| g.0 == head[0]).unwrap().1;
+            let name = |s: &Stack| s.modules.iter().find(|m| m.part_of != Windows).map(|m| r.trace.strings[m.file as usize].clone());
+            assert!(!r.trace.stacks.is_empty() && waits >= r.trace.stacks.len(), "{}: {waits} {samples}", head[0]);
+            for s in r.trace.stacks.iter().filter(|s| s.t <= r.ns(to)) {
+                assert_eq!((name(s).as_deref(), s.complete), (Some(right), true), "{}", head[0]);
+            }
+            pieces += 1;
+            // One byte in fifty is wrong: no panic, and whatever claims to be whole still begins and ends properly.
+            for shift in 0..50 {
+                let mut b = bytes.clone();
+                b.iter_mut().skip(200 + shift).step_by(50).for_each(|x| *x ^= 0x15);
+                let Ok(mut r) = read_with(&b, &Known::default()) else { continue };
+                let _ = r.add_stacks(&b, &at, &mut whose);
+                assert!(seen(&r).iter().all(|s| !s.3 || s.2.last().unwrap().0 == "ntdll.dll"));
+                damaged += 1;
+            }
+        }
+    }
+    assert!(pieces == 6 && damaged > 100, "{pieces} {damaged}");
 }

@@ -186,16 +186,19 @@ mod real {
     fn piece(name: &str, bytes: &[u8], saw: &str, pid: u32, tid: u32, from: u64, to: u64) {
         let word = |d: &[u8], i: usize| d.get(i..i + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
         let mut addresses = vec![];
-        let mut samples = 0;
+        let (mut samples, mut on) = (0, false);
         println!("P\t{name}\t{pid}\t{tid}\t{from}\t{to}");
         let _ = lagcam_etl::raw(bytes, |e| {
             if e.ts < from - 1000 || e.ts > to + 100_000 {
                 return;
             }
-            samples += (e.hook == 0x0f2e && word(e.data, 8) == tid) as u32;
+            if e.hook == 0x1820 && word(e.data, 8) == pid {
+                on = true;
+            }
+            samples += (on && e.hook == 0x0f2e && word(e.data, 8) == tid) as u32;
             let ours = match e.hook {
                 0x0524 => word(e.data, 0) == tid || word(e.data, 4) == tid,
-                0x0f2e => word(e.data, 8) == tid && samples <= 6,
+                0x0f2e => on && word(e.data, 8) == tid && samples <= 6,
                 0x1820 => word(e.data, 8) == pid && word(e.data, 12) == tid && samples <= 6,
                 _ => false,
             };
@@ -300,6 +303,17 @@ mod real {
         }
         println!("{:58} {:>3}/{}/{}\n\n{notes}", "all", total[0], total[1], total[2]);
         STEPS.iter().zip(&mut took).for_each(|(s, t)| milliseconds(s, t));
+        // Is it really off? A thread computes, so there would be samples.
+        std::thread::sleep(Duration::from_millis(300));
+        let t = Instant::now();
+        let off = qpc();
+        while t.elapsed() < Duration::from_millis(300) {}
+        let mut still = [0; 3];
+        let (_, _, bytes, _) = save(&rec, &c, &mut took);
+        let _ = lagcam_etl::raw(&bytes, |e| if e.ts > off {
+            still[match e.hook { 0x0f2e => 0, 0x1820 => 1, _ => 2 }] += 1;
+        });
+        println!("in 0.3 s after it: {} samples, {} stacks, {} other events{}", still[0], still[1], still[2], if still[0] + still[1] > 0 { "  BAD" } else { "" });
         drop(v);
         let t = Instant::now();
         drop(c);

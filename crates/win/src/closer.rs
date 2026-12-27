@@ -233,8 +233,8 @@ pub fn guard(args: &[String]) -> Result<Vec<String>, String> {
 const SWITCH: CLASSIC_EVENT_ID = CLASSIC_EVENT_ID { EventGuid: GUID::from_u128(0x3d6fa8d1_fe05_11d0_9dda_00c04fd7ba7c), Type: 36, Reserved: [0; 7] };
 const SAMPLE: CLASSIC_EVENT_ID = CLASSIC_EVENT_ID { EventGuid: GUID::from_u128(0xce1dbfb4_137e_4da6_87b0_3f59aa102cbc), Type: 46, Reserved: [0; 7] };
 
-/// Stacks are recorded while this lives.
-struct On(CONTROLTRACE_HANDLE);
+/// Stacks are recorded while this lives. With them, what the recorder recorded before.
+struct On(CONTROLTRACE_HANDLE, Option<[u32; 8]>);
 
 impl On {
     fn new(session: &str) -> Result<On, String> {
@@ -244,32 +244,37 @@ impl On {
             return Err(why(rc));
         }
         // Asked for by name, Windows answers with the number of the session here.
-        let on = On(CONTROLTRACE_HANDLE { Value: unsafe { x.p.Wnode.Anonymous1.HistoricalContext } });
-        privilege("SeSystemProfilePrivilege");
-        match on.set(&[SWITCH, SAMPLE]) {
-            (0, _) => Ok(on), // without samples we still know what it waits in
-            (rc, _) => Err(why(rc)),
+        let mut on = On(CONTROLTRACE_HANDLE { Value: unsafe { x.p.Wnode.Anonymous1.HistoricalContext } }, None);
+        let rc = on.stacks_with(&[SWITCH, SAMPLE]);
+        if rc != 0 {
+            return Err(why(rc));
         }
+        // Without samples we still know what a thread waits in.
+        let mut mask = [0; 8];
+        let size = size_of_val(&mask) as u32;
+        let rc = unsafe { TraceQueryInformation(on.0, TraceSystemTraceEnableFlagsInfo, mask.as_mut_ptr() as *mut c_void, size, null_mut()) };
+        if rc == 0 && privilege("SeSystemProfilePrivilege") {
+            on.1 = Some(mask);
+            mask[0] |= EVENT_TRACE_FLAG_PROFILE;
+            on.record(&mask);
+        }
+        Ok(on)
     }
 
-    fn set(&self, events: &[CLASSIC_EVENT_ID]) -> (u32, u32) {
-        let mut mask = [0u32; 8];
-        let size = size_of_val(&mask) as u32;
-        unsafe {
-            let a = TraceSetInformation(self.0, TraceStackTracingInfo, events.as_ptr() as *const c_void, size_of_val(events) as u32);
-            let mut b = TraceQueryInformation(self.0, TraceSystemTraceEnableFlagsInfo, mask.as_mut_ptr() as *mut c_void, size, null_mut());
-            if b == 0 {
-                mask[0] = if events.is_empty() { mask[0] & !EVENT_TRACE_FLAG_PROFILE } else { mask[0] | EVENT_TRACE_FLAG_PROFILE };
-                b = TraceSetInformation(self.0, TraceSystemTraceEnableFlagsInfo, mask.as_ptr() as *const c_void, size);
-            }
-            (a, b)
-        }
+    /// Which events come with a stack.
+    fn stacks_with(&self, events: &[CLASSIC_EVENT_ID]) -> u32 {
+        unsafe { TraceSetInformation(self.0, TraceStackTracingInfo, events.as_ptr() as *const c_void, size_of_val(events) as u32) }
+    }
+
+    fn record(&self, mask: &[u32; 8]) -> u32 {
+        unsafe { TraceSetInformation(self.0, TraceSystemTraceEnableFlagsInfo, mask.as_ptr() as *const c_void, size_of_val(mask) as u32) }
     }
 }
 
 impl Drop for On {
     fn drop(&mut self) {
-        let rc = self.set(&[]);
+        // As it was before: Windows sets a second mark for the samples, which would stay if only ours went.
+        let rc = (self.stacks_with(&[]), self.1.as_ref().map_or(0, |m| self.record(m)));
         if rc != (0, 0) {
             note!("the stacks could not be switched off: {}, {}", why(rc.0), why(rc.1));
         }
