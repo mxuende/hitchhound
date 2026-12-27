@@ -1,18 +1,65 @@
-# hitchhound
+<h1 align="center">Hitchhound</h1>
 
-**谁把我的电脑卡住了？** 电脑一卡，就告诉你是谁干的、怎么卡的、怎么办。平时你感觉不到它在运行。
+<p align="center"><b>Who froze my PC?</b><br>A tiny always-on recorder for Windows. When a program hangs, it tells you which program caused it, how, and what you can do.</p>
 
-*Who froze my PC? A tiny always-on recorder that names the program behind a hiccup, shows how it happened, and says what to do.*
+<p align="center"><b>English</b> | <a href="docs/README.zh-CN.md">简体中文</a></p>
 
-> **还在开发，现在不能用。** Work in progress: there is nothing to install yet. No result is claimed until it is in `docs/RESULTS.md`.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/freeze-en-dark.png">
+    <img src="docs/images/freeze-en-light.png" width="620" alt="Example page: a chat app froze for 1.2 seconds because it waited for the input method, which waited for a cloud drive">
+  </picture>
+</p>
 
-## 想法 / The idea
+<p align="center"><i>The picture shows a made-up example.</i></p>
 
-- **只在卡了以后才看记录。** 记录放在内存里循环覆盖，平时没有程序去读它。
-- **追"谁在等谁"，不看"谁最忙"。** 真凶常常看起来很闲。
-- **宁可说"不确定"，也不冤枉软件。**
-- **什么都不上传。** Nothing leaves your computer.
+> [!IMPORTANT]
+> **Work in progress. There is nothing to download yet.** It will be offered only after it has passed its [accuracy tests](docs/DESIGN.md) on real Windows. So far it has not: see the [results](docs/RESULTS.md), good and bad.
 
-合格线和设计 / design and pass lines: [docs/DESIGN.md](docs/DESIGN.md)
+## What it does
 
-MIT
+- **Names the one who did it.** The program that looks busiest is often innocent. Hitchhound follows who was waiting for whom until it finds the program that held everybody up.
+- **Says "not sure" instead of guessing.** A wrong name is worse than no name.
+- **Stays out of your way.** Events go into a small ring in memory that nobody reads until something freezes. No note comes up over a full-screen window, and there are at most three a day.
+- **Keeps everything on your computer.** No account, no upload, no network access.
+
+## Status
+
+| | Goal | Latest result |
+| --- | --- | --- |
+| Right when it names a cause | at least 99% | 98.5% in the second secret exam (Linux). First run on real Windows: 90 of 110 |
+| Innocent programs blamed | 0 | 4 of 668 in the second secret exam (Linux). First run on real Windows: 0 |
+| Processor use of its own process | under 0.1% of one core | 0.02% while watching |
+| Memory | under 10 MB, plus at most 32 MB of buffers | 1.5 MB, plus 24 MB of buffers |
+
+What it does not notice yet: a late mouse, stutter in full-screen games, a slow boot. When the computer is very busy it still misses freezes.
+Every detail that has to be right, and where it stands: [checklist](docs/CHECKLIST.md).
+
+## How it works
+
+1. Windows' own event recorder writes thread switches and wake-ups into a ring in memory.
+2. When the window in front stops answering, Hitchhound takes a snapshot of the last seconds.
+3. It starts at the frozen window and asks: what was it waiting for, and what was *that* one doing? It repeats this until the chain ends.
+4. It names the end of the chain only if the recording proves it.
+
+More: [design and pass lines](docs/DESIGN.md), [the engine](docs/ENGINE.md), [reading Windows recordings](docs/ETL.md), [the Windows program](docs/WINDOWS.md), [test plan](docs/TESTPLAN.md).
+
+## Building from source
+
+You need [Rust](https://rustup.rs).
+
+```
+cargo test --release -p lagcam-core -p lagcam-etl -p lagcam-face
+cargo build --release -p lagcam-win
+```
+
+The second command needs Windows. The packages still carry the project's first name, "lagcam".
+
+## Translations
+
+English is the main language. The program itself speaks English and Simplified Chinese and follows the language of your Windows.
+More languages come once the texts have settled. Corrections to the existing ones are welcome.
+
+## License
+
+[MIT](LICENSE)

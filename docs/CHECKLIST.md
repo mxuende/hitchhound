@@ -1,97 +1,100 @@
-# 细节清单
+# Checklist
 
-每一条都要有证据才算完成：一次测试、一个数字或一个链接。没有证据就不打勾。成绩见 [RESULTS.md](RESULTS.md)，合格线见 [DESIGN.md](DESIGN.md)。
+**English** | [简体中文](CHECKLIST.zh-CN.md)
 
-✅ 已证明　🔧 在做　❌ 测过，没过　⬜ 还没开始　👤 只有真人的电脑才能证明
+Every detail that has to be right. Nothing counts as done without a proof: a test, a number or a link. Results are in [RESULTS.md](RESULTS.md), pass lines in [DESIGN.md](DESIGN.md).
 
-## 1. 判得对（最重要，不过关就不给任何人下载）
-| 细节 | 现状 |
+✅ proven　🔧 being worked on　❌ tested and failed　⬜ not started　👤 only the computers of real people can prove it
+
+## 1. The verdict is right (first of all: nobody gets a download before this passes)
+| Detail | State |
 | --- | --- |
-| 点了名就必须对，至少 99% | ❌ 保密考卷第二轮 98.5%（第一轮 95.8%），真 Windows 首轮 90/110 |
-| 冤枉无辜软件 0 次 | ❌ 保密考卷第二轮 4 次（第一轮 9 次）；✅ 真 Windows 首轮 0 次 |
-| 程序自己卡的不赖别人 | ❌ 保密考卷第二轮 4/82（第一轮 7/78）；✅ 真 Windows 首轮 20/20 |
-| "不确定"不超过 20% | ❌ 保密考卷第二轮 34.6%（第一轮 17%） |
-| 分得清：到点、等网络、等硬盘、等别的程序 | 🔧 六台机器上重测中 |
-| 记录有缺口时只会更不确定，不会错 | 🔧 |
-| 说得出是哪个插件、输入法、右键菜单扩展 | 🔧 试验中，目前只会说"它自己" |
-| 说得出是哪个网络盘、打印机、硬盘 | ⬜ |
-| 求助帖里推演会判错的 3 种情况（备份盘驱动、存储驱动、文件夹监视） | ⬜ |
+| Right when it names a cause, at least 99% | ❌ secret exam 98.5% in round 2 (95.8% in round 1); first run on real Windows 90 of 110 |
+| No innocent program blamed | ❌ secret exam 4 times in round 2 (9 in round 1); ✅ 0 in the first run on real Windows |
+| A program that froze itself is not blamed on others | ❌ secret exam 4 of 82 in round 2 (7 of 78 in round 1); ✅ 20 of 20 right in the first run on real Windows |
+| "Not sure" in at most 20% | ❌ secret exam 34.6% in round 2 (17% in round 1) |
+| Tells apart: clock, network, disk, another program | 🔧 measured on six machines |
+| Gaps in a recording make it less sure, never wrong | 🔧 |
+| Names the plug-in, input method or right-click add-on inside a program | 🔧 experiment running; today it only says "inside this program" |
+| Names the network drive, printer or disk | ⬜ |
+| The 3 real complaints where our design would be wrong (driver of a backup drive, storage driver, folder watcher) | ⬜ |
 
-## 2. 发现得了
-| 细节 | 现状 |
+## 2. It notices
+| Detail | State |
 | --- | --- |
-| 窗口卡住 0.2 秒以上能发现 | ✅ 平常负载；❌ 处理器或内存占满时常漏 |
-| 软件启动慢 | ❌ 现在故意不管，规则在改 |
-| 连着卡、两个窗口同时卡、卡得特别久 | ❌ 首轮没过，已改，待重测 |
-| 鼠标卡、全屏游戏卡 | ⬜ 现在发现不了 |
-| 开机慢、睡眠唤醒后慢 | ⬜ 👤 |
-| 没卡却乱报 0 次 | ❌ 日志里有几次，都没有弹给用户 |
-| 2 秒内出答案 | ❌ 最慢 3.5 秒 |
+| A window that hangs for 0.2 s or more | ✅ under normal load; ❌ often missed when processor or memory are full |
+| Programs that start slowly | 🔧 now judged and logged, no note yet |
+| Freezes in a row, two at once, very long ones | ❌ failed in the first round, changed since, to be repeated |
+| A late mouse, stutter in full-screen games | ⬜ not noticed today |
+| Slow boot, slow after waking up | ⬜ 👤 |
+| Never reports a freeze that did not happen | ❌ a few in the log, none shown to the user |
+| Verdict within 2 s | ❌ up to 3.5 s |
 
-## 3. 感觉不到它
-| 细节 | 现状 |
+## 3. Nobody feels it
+| Detail | State |
 | --- | --- |
-| 处理器不到一个核心的 0.1% | ✅ 0.0006%，一直盯着时 0.02% |
-| 内存：自己 10 MB 以内，缓冲 32 MB 以内 | ✅ 1.5 MB + 24 MB |
-| 没人用电脑时不唤醒它 | ✅ 0 次 |
-| 拖慢电脑不到 1% | 🔧 误差太大，测不准 |
-| 平时不写硬盘 | ✅；❌ 查卡顿时会写临时文件 |
-| 连开一小时、一天，占用不涨 | ⬜ |
-| 笔记本用电池时的耗电 | 👤 |
+| Under 0.1% of one core | ✅ 0.0006%, 0.02% while watching |
+| At most 10 MB, plus at most 32 MB of buffers | ✅ 1.5 MB + 24 MB |
+| No wake-ups when nobody uses the computer | ✅ 0 |
+| Slows the computer by less than 1% | 🔧 the error bar is still too wide |
+| Writes nothing to the disk | ✅ while all is well; ❌ a look into a freeze writes a temporary file |
+| The same cost after an hour and after a day | ⬜ |
+| Battery use on laptops | 👤 |
 
-## 4. 装、用、卸
-| 细节 | 现状 |
+## 4. Install, use, remove
+| Detail | State |
 | --- | --- |
-| 双击就能装，只问一次管理员权限 | 🔧 |
-| 卸载后什么都不留 | 🔧 |
-| 升级时保留记录和设置 | ⬜ |
-| 暂停、继续、开机自动启动的开关 | 🔧 |
-| 被强行关闭后不留垃圾，能重新开始 | ✅ Windows Server 2025；🔧 ARM |
-| 硬盘满、没有权限、别的记录工具同时在跑 | 🔧 |
-| 两个用户同时登录、切换用户 | ⬜ |
+| Double-click to install, administrator rights asked once | 🔧 |
+| Nothing left after removing it | 🔧 |
+| Updates keep history and settings | ⬜ |
+| Pause, resume, start with Windows | 🔧 |
+| Killed hard: nothing left behind, starts again | ✅ Windows Server 2025; 🔧 ARM |
+| Disk full, no rights, other recorders running | 🔧 |
+| Two users signed in, switching users | ⬜ |
 
-## 5. 人看到的
-| 细节 | 现状 |
+## 5. What people see
+| Detail | State |
 | --- | --- |
-| 提示不抢键盘，不挡全屏视频和演示 | ✅ Windows Server 2025（[第 7 次](https://github.com/mxuende/hitchhound/actions/runs/52065403998)）：不抢键盘，鼠标键盘都能用，15 秒后自己消失，弹 60 次后不留垃圾，有全屏窗口时不出现。👤 真的视频和幻灯片还没试 |
-| 一天最多 3 条，可以关掉某一个 | 🔧 |
-| 每句话外行都看得懂，中文英文都自然 | 🔧 两种语言的全部组合都有自动检查，👤 还要真人读一遍 |
-| "没查清"也说清楚查到了什么 | ✅ 测试 `not_sure_still_says_what_is_known` |
-| 只能查到"问题出在它里面"时，不说是它自己干的，提醒也可能是里面的插件 | ✅ 测试 `a_program_is_not_accused_of_what_an_add_on_may_have_done`；❌ 还说不出是哪个插件 |
-| 没发现卡顿时不夸口，写明现在发现不了什么 | ✅ 测试 `silence_is_told_honestly` |
-| 每个结论下面都有一步能做的事，而且试过真的有用 | 🔧 对照实验在做 |
-| 中文、表情、超长、带特殊符号的软件名 | 🔧 读取部分已改，真 Windows 待证明 |
-| 深色、浅色、高对比度、放大 200%、只用键盘、读屏软件 | 🔧 提示窗口的深色、浅色、文字放大 200%、只用键盘：✅ Windows Server 2025（[第 7 次](https://github.com/mxuende/hitchhound/actions/runs/52065403998)），文字都放得下，对比度最低 6.9。文字放大时关闭按钮也跟着变大。屏幕缩放 150% 和 200%：大小和位置 ✅（测试里通知它缩放变了），👤 真的高分屏还没看过。⬜ 高对比度、读屏软件 |
-| 例子里不用真实软件的名字当坏人 | ✅ 程序自带的例子（测试 `silence_is_told_honestly`）和给人看的 6 张图。⬜ 首页写好后再查一遍 |
+| The note leaves the keyboard alone and stays away from full-screen video and presentations | ✅ Windows Server 2025 ([run](https://github.com/mxuende/hitchhound/actions/runs/52065403998)): goes by itself after 15 s, nothing left after 60 notes, stays away from a full-screen window. 👤 real videos and slide shows |
+| At most 3 notes a day, each kind can be switched off | 🔧 |
+| Every sentence is clear to a non-expert, natural in each language | 🔧 all combinations are checked automatically; 👤 real people have to read them |
+| "Not sure" still says what is known | ✅ test `not_sure_still_says_what_is_known` |
+| "The trouble came from inside this program" does not accuse the program itself; it may be an add-on | ✅ test `a_program_is_not_accused_of_what_an_add_on_may_have_done`; ❌ cannot name the add-on yet |
+| Quiet pages do not boast and say what cannot be noticed | ✅ test `silence_is_told_honestly` |
+| Every verdict comes with one thing to do that was proven to help | 🔧 experiments running |
+| Program names in any script, with emoji, very long, with special characters | 🔧 the reader is changed; proof on real Windows to come |
+| Dark, light, high contrast, 200% size, keyboard only, screen readers | 🔧 dark, light, letters at 200% and keyboard only: ✅ Windows Server 2025 (same run), lowest contrast 6.9. High contrast, screen readers and a real high-resolution screen are open |
+| No real product is the villain in an example | ✅ examples in the program, pictures on the front page |
+| English first, other languages as translations | ✅ front page and this list; 🔧 the texts of the program move into one file per language |
 
-## 6. 安全和隐私
-| 细节 | 现状 |
+## 6. Safety and privacy
+| Detail | State |
 | --- | --- |
-| 什么都不上传：用抓包证明，不只靠嘴说 | 🔧 页面 ✅ 测试 `nothing_is_fetched`：562 个页面都不自己加载或发送任何东西，只有人点了链接才上网。⬜ 整个程序 |
-| 有管理员权限的程序不能被别的软件利用 | ⬜ 要做一次专门的安全检查 |
-| 整机记录只有管理员能读，用完就删 | 🔧 |
-| 损坏或恶意的记录文件不会让它崩溃 | ❌ 首轮有崩溃，已改，待重测 |
-| 页面里的软件名不能夹带代码 | ✅ 测试 `names_from_the_computer_stay_text` |
-| 杀毒软件会不会误报 | ⬜ 👤 |
+| Nothing is sent anywhere, proven and not only promised | 🔧 pages: ✅ test `nothing_is_fetched`; the whole program: a test exists, result to be recorded |
+| Other programs cannot misuse our administrator rights | ⬜ needs a security review of its own |
+| Recordings can only be read by administrators and are deleted after use | 🔧 |
+| Damaged or malicious recordings do not crash it | ❌ crashes in the first round, changed since, to be repeated |
+| Program names cannot smuggle code into the page | ✅ test `names_from_the_computer_stay_text` |
+| False alarms of virus scanners | ⬜ 👤 |
 
-## 7. 能在哪些电脑上用
-| 细节 | 现状 |
+## 7. On which computers
+| Detail | State |
 | --- | --- |
-| Windows Server 2022、2025 | 🔧 |
-| Windows 11（ARM） | ❌ 首轮大多没发现，先查是不是考题的问题 |
-| Windows 10、普通家用 Windows 11 | 👤 免费测试机上没有 |
-| 不同品牌的显卡、声卡、网卡驱动 | 👤 |
-| 微信、QQ、国产杀毒、输入法 | 👤 |
+| Windows Server 2022 and 2025 | 🔧 |
+| Windows 11 on ARM | ❌ most freezes not noticed in the first round; the test itself may be at fault |
+| Windows 10 and ordinary Windows 11 at home | 👤 not available on the free test machines |
+| Graphics, sound and network drivers of different makers | 👤 |
+| WeChat, QQ, Chinese virus scanners and input methods | 👤 |
 
-## 8. 代码和发布
-| 细节 | 现状 |
+## 8. Code and release
+| Detail | State |
 | --- | --- |
-| 提交前自动跑完全部测试，不过不让提交 | ✅ 2026-12-27 起 |
-| 每次上传后 GitHub 自动再测一遍 | 🔧 刚打开 |
-| 程序里的旧名字 LagCam 全部换成 Hitchhound | 🔧 |
-| .exe 里有名字、版本号、说明 | ⬜ |
-| ARM 版 .exe 也有图标和说明 | ⬜ |
-| 没有签名时 Windows 会弹蓝色警告：找免费签名的办法 | ⬜ |
-| 下载文件可以核对，任何人都能自己编译出来 | ⬜ |
-| 首页、常见问题、怎么反馈、安全问题怎么报 | ⬜ |
-| 和两个对手同场比，好坏都公布 | ⬜ 判断过关后做 |
+| All tests run before every commit, a failure stops it | ✅ since 2026-12-27 |
+| GitHub runs them again after every push | ✅ workflow `build` |
+| The old name LagCam is gone everywhere | 🔧 |
+| Name, version and description inside the .exe | ⬜ |
+| Icon and description in the ARM version too | ⬜ |
+| Windows warns about unsigned programs: find a free way to sign | ⬜ |
+| Downloads can be verified, anybody can build the same file | ⬜ |
+| FAQ, how to report a problem, how to report a security hole, how to translate | ⬜ |
+| Contest with both rivals, published whatever the result | ⬜ after the verdicts pass |
