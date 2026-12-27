@@ -199,7 +199,7 @@ pub fn uninstall() -> Result<(), String> {
     stop_running();
     let r = run("schtasks.exe", &["/Delete", "/F", "/TN", TASK]);
     let _ = run("reg.exe", &["delete", &uninstall_key(), "/f"]);
-    for f in ["settings.txt", "history.txt", "lagcam.html", "advice.html"] {
+    for f in ["settings.txt", "history.txt", crate::tray::PAGE, "advice.html"] {
         let _ = std::fs::remove_file(crate::tray::data_folder().join(f));
     }
     let _ = std::fs::remove_dir(crate::tray::data_folder());

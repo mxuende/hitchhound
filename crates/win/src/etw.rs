@@ -32,6 +32,10 @@ const FLAGS: u32 = EVENT_TRACE_FLAG_CSWITCH
     | EVENT_TRACE_FLAG_PROCESS
     | EVENT_TRACE_FLAG_THREAD
     | EVENT_TRACE_FLAG_NO_SYSCONFIG;
+/// Who waited for an answer from the network.
+const NETWORK: u32 = EVENT_TRACE_FLAG_NETWORK_TCPIP;
+/// Who waited for the clock: the kernel's own group of timer events (PERF_TIMER) in the third word of the mask.
+const TIMERS: u32 = 0x20000;
 
 const WIN32K: GUID = GUID::from_u128(0x8c416c79_d49b_4f01_a467_e56d3aa8234c);
 const UI_UNRESPONSIVENESS: u64 = 0x40000;
@@ -58,6 +62,19 @@ fn props() -> Props {
 
 fn control(name: &str, x: &mut Props, code: EVENT_TRACE_CONTROL) -> u32 {
     unsafe { ControlTraceW(CONTROLTRACE_HANDLE { Value: 0 }, wide(name).as_ptr(), &mut x.p, code) }
+}
+
+fn timers(h: CONTROLTRACE_HANDLE) -> u32 {
+    let mut mask = [0u32; 8];
+    let size = size_of_val(&mask) as u32;
+    unsafe {
+        let rc = TraceQueryInformation(h, TraceSystemTraceEnableFlagsInfo, mask.as_mut_ptr() as *mut c_void, size, null_mut());
+        if rc != 0 {
+            return rc;
+        }
+        mask[2] |= TIMERS;
+        TraceSetInformation(h, TraceSystemTraceEnableFlagsInfo, mask.as_ptr() as *const c_void, size)
+    }
 }
 
 pub fn stop(name: &str) -> u32 {
@@ -123,12 +140,18 @@ impl Session {
     pub fn recorder(name: &str, ring: Ring) -> Result<Session, String> {
         Session::start(name, |p| {
             p.LogFileMode = EVENT_TRACE_BUFFERING_MODE | EVENT_TRACE_SYSTEM_LOGGER_MODE | EVENT_TRACE_STOP_ON_HYBRID_SHUTDOWN;
-            p.EnableFlags = FLAGS;
+            p.EnableFlags = FLAGS | if ring.plain { 0 } else { NETWORK };
             p.BufferSize = ring.buffer_kb;
             p.MinimumBuffers = ring.kb / ring.buffer_kb;
             p.MaximumBuffers = ring.kb / ring.buffer_kb;
         })
-        .map(|s| s.0)
+        .map(|(s, h)| {
+            let rc = if ring.plain { 0 } else { timers(h) };
+            if rc != 0 {
+                note!("the timer events could not be switched on, so waits for the clock stay unexplained: {}", why(rc));
+            }
+            s
+        })
         .map_err(|rc| match rc {
             5 => "StartTraceW failed: access denied (5). Windows only lets administrators record: use an administrator prompt.".into(),
             1450 => "StartTraceW failed (1450). Eight programs are already recording Windows events, that is the limit. Close other tracing tools (WPR, Process Monitor, LatencyMon) and try again.".into(),
@@ -175,7 +198,7 @@ impl Session {
         let mut last = 0;
         for (code, how) in [(EVENT_TRACE_CONTROL_FLUSH, "FLUSH"), (EVENT_TRACE_CONTROL_UPDATE, "UPDATE")] {
             let mut x = props();
-            x.p.EnableFlags = FLAGS; // an UPDATE without them would switch the recording off
+            x.p.EnableFlags = FLAGS | NETWORK; // an UPDATE without them would switch the recording off
             x.p.LogFileNameOffset = (size_of::<EVENT_TRACE_PROPERTIES>() + 2 * x.name.len()) as u32;
             for (to, c) in x.file.iter_mut().zip(wide(file)) {
                 *to = c;
@@ -186,7 +209,7 @@ impl Session {
             if bytes > 0 && rc == 0 {
                 return Ok(Saved { how, rc, bytes, stats: stats(&self.name).unwrap_or_default() });
             }
-            tried += &format!("ControlTraceW({how}, {file}) returned {}, file size {bytes}. ", why(rc));
+            tried += &format!("saving with ControlTraceW({how}) returned {}, file size {bytes}. ", why(rc));
             let _ = std::fs::remove_file(file);
             last = rc;
             if rc == ERROR_DISK_FULL {

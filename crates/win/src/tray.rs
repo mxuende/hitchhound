@@ -1,7 +1,7 @@
 //! The part a person sees: icon, menu, note, history. Everything here sleeps until Windows sends a message.
 use crate::etw::names;
 use crate::hub::{self, Cfg, Hub, FRESH, GREW, WM_FRESH, WM_TRAY};
-use crate::logic::{Notes, grow};
+use crate::logic::{grow, replace, Notes};
 use crate::setup;
 use crate::sys::*;
 use lagcam_face::{note, note_for, page, when::day_of, words, Act, Choice, Hiccup, Lang, Report, PRODUCT};
@@ -22,6 +22,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 const WM_CHOICE: u32 = WM_APP + 4;
 static CHOICES: Mutex<Vec<(Choice, String)>> = Mutex::new(Vec::new());
 /// A second start of the program asks the first one to show the page.
+/// The page "see what happened"; written anew every time it is opened.
+pub const PAGE: &str = "freezes.html";
+
 fn show_message() -> u32 {
     unsafe { RegisterWindowMessageW(wide(&format!("{PRODUCT}.Show")).as_ptr()) }
 }
@@ -88,6 +91,10 @@ fn remember(h: &Hiccup) {
     if std::fs::metadata(&file).is_ok_and(|m| m.len() > 512 * 1024) {
         let all = history();
         rewrite(&all[all.len() / 2..]);
+    }
+    let mut all = history();
+    if replace(&mut all, h) {
+        return rewrite(&all);
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&file) {
         let _ = f.write_all(format!("{}\n", h.to_line()).as_bytes());
@@ -209,7 +216,7 @@ fn open_page(at: &str) {
     let Some(lang) = with(|a| a.settings.lang) else { return };
     let page = page::render(&Report { history: &history(), now: local_now(), lang });
     let _ = std::fs::create_dir_all(data_folder());
-    let file = data_folder().join("lagcam.html");
+    let file = data_folder().join(PAGE);
     let mut open = file.clone();
     if let Err(e) = std::fs::write(&file, page) {
         return say(&e.to_string());
@@ -217,7 +224,7 @@ fn open_page(at: &str) {
     if !at.is_empty() {
         // Explorer opens files, not places inside files: a second small file jumps there.
         open = data_folder().join("advice.html");
-        let _ = std::fs::write(&open, format!("<!doctype html><meta http-equiv=\"refresh\" content=\"0;url=lagcam.html#{at}\">"));
+        let _ = std::fs::write(&open, format!("<!doctype html><meta http-equiv=\"refresh\" content=\"0;url={PAGE}#{at}\">"));
     }
     setup::open(&open.to_string_lossy());
 }

@@ -1,12 +1,9 @@
 //! Who is who right now. The ring has long overwritten Windows' own start-up list, so we ask when we need it.
-use crate::logic::file_name;
-use crate::sys::{last_error, open_process, privilege, process_path, why, Handle};
+use crate::logic::{alive, file_name};
+use crate::sys::{last_error, now_file_time, open_process, privilege, process_path, why};
 use lagcam_core::model::Process;
 use lagcam_etl::{Driver, Known};
 use std::ffi::c_void;
-use std::mem::{size_of, zeroed};
-use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
 use windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION;
 
 #[link(name = "ntdll")]
@@ -61,34 +58,13 @@ fn drivers() -> Vec<Driver> {
         .collect()
 }
 
-pub fn known() -> Known {
-    let mut k = Known { drivers: drivers(), ..Known::default() };
-    unsafe {
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS | TH32CS_SNAPTHREAD, 0);
-        if snap == INVALID_HANDLE_VALUE {
-            note!("CreateToolhelp32Snapshot failed: {}", why(last_error()));
-            return k;
-        }
-        let snap = Handle(snap);
-        let mut p: PROCESSENTRY32W = zeroed();
-        p.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-        let mut more = Process32FirstW(snap.0, &mut p);
-        while more != 0 {
-            let n = p.szExeFile.iter().position(|c| *c == 0).unwrap_or(p.szExeFile.len());
-            let name = if p.th32ProcessID == 0 { "Idle".into() } else { String::from_utf16_lossy(&p.szExeFile[..n]) };
-            let path = open_process(p.th32ProcessID, PROCESS_QUERY_LIMITED_INFORMATION).and_then(|h| process_path(&h));
-            k.processes.push((p.th32ProcessID, Process { name, path, parent: p.th32ParentProcessID }));
-            more = Process32NextW(snap.0, &mut p);
-        }
-        let mut t: THREADENTRY32 = zeroed();
-        t.dwSize = size_of::<THREADENTRY32>() as u32;
-        let mut more = Thread32First(snap.0, &mut t);
-        while more != 0 {
-            k.threads.push((t.th32ThreadID, t.th32OwnerProcessID));
-            more = Thread32Next(snap.0, &mut t);
-        }
-    }
-    k
+/// `until`: when the recording ended, in Windows' file time.
+pub fn known(until: u64) -> Known {
+    let b = system_info(5);
+    let a = alive(&b, b.as_ptr() as u64, until, now_file_time());
+    let path = |pid| open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).and_then(|h| process_path(&h));
+    let processes = a.processes.into_iter().map(|(pid, name, parent)| (pid, Process { name, path: path(pid), parent })).collect();
+    Known { processes, threads: a.threads, drivers: drivers() }
 }
 
 /// How often the threads of a process were put on a processor so far (living threads only).

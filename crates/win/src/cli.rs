@@ -11,7 +11,7 @@ use lagcam_face::{Hiccup, PRODUCT};
 use std::io::Write;
 use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::Console::*;
@@ -87,7 +87,9 @@ fn alone() -> Result<Handle, String> {
 /// Runs in the helper process started by `hub`: file, lost events, then `pid:tid:from:to:name` per freeze.
 /// J lines go to the log, H lines to the history.
 fn analyze(args: &[String]) -> Result<Vec<String>, String> {
-    let known = tables::known(); // first, before more programs end
+    let until = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(u64::MAX);
+    let known = tables::known(until); // first, before more programs end
+    let began = Instant::now();
     let file = args.first().ok_or("no file")?;
     let lost = [1, 2].map(|i| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(0));
     let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
@@ -95,14 +97,22 @@ fn analyze(args: &[String]) -> Result<Vec<String>, String> {
     let r = explain::open(&bytes, &known, lost, args.get(3).and_then(|s| s.parse().ok()))?;
     drop(bytes);
     let mut out = Vec::new();
-    for (n, spec) in args.iter().skip(4).enumerate() {
-        let f: Vec<&str> = spec.splitn(5, ':').collect();
+    for (n, spec) in args.iter().skip(5).enumerate() {
+        let f: Vec<&str> = spec.splitn(6, ':').collect();
         let num = |i: usize| f.get(i).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
         let a = Asked { pid: num(0) as u32, tid: num(1) as u32, from: num(2), to: num(3) };
+        let desktop = f.get(4) == Some(&"1");
+        if desktop && !explain::everybody_stopped(&r, &a) {
+            out.push(format!("S\t{n}\tonly our own thread was held up"));
+            continue;
+        }
         let x = explain::answer(&r, &a);
-        out.push(format!("J\t{n}\t{},\"complete\":{},\"file_bytes\":{size},\"recording\":{{{}}}", verdict_json(&x.verdict), x.complete, explain::summary(&r)));
+        out.push(format!("J\t{n}\t{},\"complete\":{},\"file_bytes\":{size},\"helper_peak_mb\":{:.0},\"helper_ms\":{},\"recording\":{{{}}}", verdict_json(&x.verdict), x.complete, peak_mb(), began.elapsed().as_millis(), explain::summary(&r)));
+        // An empty name means the whole computer. A program that has ended is still in the recording.
+        let named = || r.r.trace.processes.get(&a.pid).map_or("?".to_string(), |p| p.name.clone());
+        let victim = if desktop { String::new() } else { f.get(5).filter(|n| !n.is_empty()).map_or_else(named, |n| n.to_string()) };
         let ago = qpc().saturating_sub(a.to) / freq();
-        let h = Hiccup { at: local_now() - ago as i64, victim: f.get(4).unwrap_or(&"").to_string(), verdict: x.verdict, complete: x.complete };
+        let h = Hiccup { at: local_now() - ago as i64, victim, verdict: x.verdict, complete: x.complete };
         out.push(format!("H\t{}", h.to_line()));
     }
     Ok(out)
@@ -128,9 +138,10 @@ fn record(args: &[String]) -> Result<Vec<String>, String> {
     let time = Duration::from_secs(seconds(args, 10));
     cost::wait(args, time);
     let at = qpc();
+    let until = now_file_time();
     let saved = s.save(&out);
     let took = (qpc() - at) as f64 * 1000.0 / freq() as f64;
-    let known = tables::known();
+    let known = tables::known(until);
     let stopped = s.stop();
     let saved = saved.map_err(|e| e.text)?;
     std::fs::write(format!("{out}.names"), known_text(&known)).map_err(|e| format!("{out}.names: {e}"))?;
@@ -169,12 +180,13 @@ fn check() -> Result<Vec<String>, String> {
     }
     let folder = Folder::new()?;
     let file = folder.file("check.etl");
+    let until = now_file_time();
     let saved = s.save(&file).map_err(|e| e.text);
     drop((s, d));
     let _ = reader.join();
     let read = saved.and_then(|saved| {
         let bytes = std::fs::read(&file).map_err(|e| e.to_string())?;
-        explain::open(&bytes, &tables::known(), [0, saved.stats.lost], None)
+        explain::open(&bytes, &tables::known(until), [0, saved.stats.lost], None)
     });
     drop(folder);
     let r = read?;

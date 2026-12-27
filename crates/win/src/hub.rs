@@ -6,9 +6,11 @@ use crate::etw::{self, Session, Stats, BELL, QUEUE};
 use crate::logic::*;
 use crate::setup::Folder;
 use crate::sys::*;
+use lagcam_core::model::{Culprit, How, Sure, Verdict};
 use lagcam_face::{Hiccup, PRODUCT};
 use std::fs::File;
 use std::io::Write;
+use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -36,6 +38,10 @@ pub static GREW: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
 const BEAT_MS: u64 = 100;
 /// No input for this long: stop the heartbeat. Longer than the 5 s after which Windows calls a window hung.
 const QUIET_MS: u64 = 6_000;
+
+/// What a program waited for is proven by what ends the wait. So we look when it is back, and before that only if it
+/// hangs this long: perhaps it never comes back.
+const HUNG_MS: u64 = 30_000;
 
 /// How closely we watch. Only `Busy` has a timer of ours.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -81,6 +87,8 @@ struct Shared {
     /// awake_clock_ms at the last resume from sleep, 0 = never.
     resumed: AtomicU64,
     active: AtomicBool,
+    /// The last trouble we told.
+    trouble: Mutex<String>,
 }
 
 #[derive(Clone)]
@@ -164,6 +172,7 @@ impl Hub {
             busy: AtomicBool::new(false),
             resumed: AtomicU64::new(0),
             active: AtomicBool::new(false),
+            trouble: Mutex::new(String::new()),
         };
         BELL.store(s.bell.0, Relaxed);
         Hub { s: Arc::new(s), cfg: Arc::new(cfg) }
@@ -189,6 +198,14 @@ impl Hub {
     /// Ends the watch thread, which ends the recording. For the moment when Windows goes down and nobody can wait.
     pub fn quit(&self) {
         unsafe { SetEvent(self.s.quit.0) };
+    }
+    /// Says what is wrong, once: a full disk would otherwise be reported with every freeze.
+    fn trouble(&self, text: &str) {
+        let mut last = self.s.trouble.lock().unwrap_or_else(|e| e.into_inner());
+        if *last != text {
+            self.cfg.log(&format!("{{\"t\":\"error\",\"text\":{}}}", quote(text)));
+            *last = text.into();
+        }
     }
     pub fn pause(&self, on: bool) {
         self.s.paused.store(on, Relaxed);
@@ -270,8 +287,12 @@ struct Watch {
     /// Something was found without Windows' own report; it was asked for and gets one beat to arrive.
     asked: bool,
     /// Freezes already dealt with: thread, end, and whether it was still going on.
-    done: Vec<(u32, u64, bool)>,
+    done: Vec<Done>,
+    /// Found, but we may not look yet.
+    waiting: Vec<Found>,
     limits: Limits,
+    /// The thread that hangs right now and since when.
+    hung: Option<(u32, u64)>,
     /// What Windows had lost when we last looked.
     lost: u64,
     /// When we last made sure that both sessions still run.
@@ -282,7 +303,7 @@ impl Watch {
     fn new(hub: Hub, hwnd: isize, sessions: Option<Sessions>) -> Watch {
         let mut limits = Limits::default();
         limits.off = hub.cfg.no_limit;
-        Watch { hub, hwnd, sessions, state: State::Away, last: 0, beats: 0, fronts: vec![], asked: false, done: vec![], limits, lost: 0, checked: None }
+        Watch { hub, hwnd, sessions, state: State::Away, last: 0, beats: 0, fronts: vec![], asked: false, done: vec![], waiting: vec![], limits, hung: None, lost: 0, checked: None }
     }
 
     fn run(mut self) {
@@ -402,13 +423,18 @@ impl Watch {
             });
         }
         self.beats += 1;
+        if self.beats % 3 == 0 {
+            self.flush(); // Windows itself would hand over its reports only once a second
+        }
         if self.beats % 10 != 0 {
             return;
         }
         self.check();
-        self.flush();
+        if !self.waiting.is_empty() {
+            self.consider();
+        }
         let hung = self.look_for_hung();
-        if !hung && !self.hub.cfg.always && input_ago_ms() > QUIET_MS {
+        if !hung && self.waiting.is_empty() && !self.hub.cfg.always && input_ago_ms() > QUIET_MS {
             self.state = State::Quiet;
         }
     }
@@ -439,6 +465,7 @@ impl Watch {
         unsafe {
             let w = GetForegroundWindow();
             if w.is_null() || IsHungAppWindow(w) == 0 {
+                self.hung = None;
                 return false;
             }
             // Windows puts a "Ghost" window of its own in front of a hung one; then the previous owner is the one.
@@ -448,10 +475,10 @@ impl Watch {
             let owner = if ghost { self.fronts.iter().rev().nth(1) } else { self.fronts.last() };
             let Some(Front { tid, pid, .. }) = owner.copied() else { return false };
             let to = qpc();
-            if !self.done.iter().any(|(t, end, _)| *t == tid && ms_qpc(8_000, freq()) + end > to) {
-                self.hub.push(Found { pid, tid, from: to.saturating_sub(ms_qpc(5_000, freq())), to, by: By::Hung, front: true, name: String::new(), raw: String::new() });
-            } else if let Some(d) = self.done.iter_mut().find(|d| d.0 == tid) {
-                d.1 = to; // still the same one
+            let from = self.hung.filter(|h| h.0 == tid).map_or(to.saturating_sub(ms_qpc(5_000, freq())), |h| h.1);
+            self.hung = Some((tid, from));
+            if qpc_ms(to - from, freq()) >= HUNG_MS && !self.done.iter().any(|(t, end, _)| *t == tid && *end >= from) {
+                self.hub.push(Found { pid, tid, from, to, by: By::Hung, front: true, name: String::new(), raw: String::new() });
             }
             true
         }
@@ -475,37 +502,37 @@ impl Watch {
         let all = std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|e| e.into_inner()));
         let mut keep = Vec::new();
         for mut f in merge(all) {
-            let known = self.done.iter_mut().find(|(t, end, _)| *t == f.tid && f.from <= *end);
-            let came_back = known.as_ref().is_some_and(|k| k.2 && f.by == By::Win32k);
-            let known = known.map(|k| k.2 &= !came_back).is_some();
-            let verdict = if known { Err("already reported") } else { felt(&f, &self.facts(&f), freq()) };
+            let what = seen(&mut self.done, &f, freq());
+            let verdict = if what == Seen::Known { Err("already reported") } else { felt(&f, &self.facts(&f), freq()) };
             if f.name.is_empty() && !f.desktop() {
                 f.name = open_process(f.pid, PROCESS_QUERY_LIMITED_INFORMATION).and_then(|h| process_path(&h)).map(|p| file_name(&p).to_string()).unwrap_or_default();
             }
-            if came_back {
+            if what == Seen::CameBack {
+                // Now we can see what it waited for, so it is looked at once more. The length is right in any case.
                 self.hub.cfg.log(&format!("{{\"t\":\"came back\",{}}}", found_json(&f)));
                 GREW.lock().unwrap_or_else(|e| e.into_inner()).push((f.name.clone(), f.ms(freq())));
                 unsafe { PostMessageW(self.hwnd as HWND, WM_FRESH, 0, 0) };
-                continue;
             }
             match verdict {
                 Ok(()) => keep.push(f),
                 Err(why) => self.skip(&f, why),
             }
         }
-        let Some(longest) = keep.iter().map(|f| f.ms(freq())).max() else { return };
-        let refused = if self.hub.s.busy.load(Relaxed) { Err("still working on the one before") } else { self.limits.allow(awake_clock_ms(), longest) };
-        for f in &keep {
-            self.done.push((f.tid, f.to, f.by == By::Hung));
-        }
+        self.done.extend(keep.iter().map(|f| (f.tid, f.to, f.by == By::Hung)));
         let n = self.done.len();
         self.done.drain(..n.saturating_sub(16));
-        if let Err(why) = refused {
-            keep.iter().for_each(|f| self.skip(f, why));
-            return;
+        queue(&mut self.waiting, keep);
+        let Some(longest) = self.waiting.iter().map(|f| f.ms(freq())).max() else { return };
+        let no = if self.hub.s.busy.load(Relaxed) { Err(No::Later) } else { self.limits.allow(awake_clock_ms(), longest) };
+        match no {
+            Ok(()) => {
+                let found = std::mem::take(&mut self.waiting);
+                self.look(found);
+                self.last = awake_clock_ms(); // saving took time; that was us, not a hiccup
+            }
+            Err(No::Later) => self.state = State::Busy, // the heartbeat asks again; it stops when nothing waits any more
+            Err(No::Never(why)) => std::mem::take(&mut self.waiting).iter().for_each(|f| self.skip(f, why)),
         }
-        self.look(keep);
-        self.last = awake_clock_ms(); // saving took time; that was us, not a hiccup
     }
 
     fn skip(&self, f: &Found, why: &str) {
@@ -515,31 +542,29 @@ impl Watch {
     /// Saves the ring and hands it to a helper.
     fn look(&mut self, found: Vec<Found>) {
         crate::setup::sweep();
-        let started = qpc();
+        let (started, until) = (qpc(), now_file_time());
         let saved = match &self.hub.cfg.fake {
             Some(f) => Ok((None, f.clone(), Stats::default())),
             None => self.save(),
         };
         let (folder, file, stats) = match saved {
             Ok(x) => x,
-            Err(e) => {
-                self.hub.cfg.log(&format!("{{\"t\":\"error\",\"text\":{}}}", quote(&e)));
-                return;
-            }
+            Err(e) => return unexplained(&self.hub, self.hwnd, &found, &e),
         };
         let saved_ms = qpc_ms(qpc() - started, freq());
         let lost = [std::mem::replace(&mut self.lost, stats.lost), stats.lost];
-        let (hub, hwnd) = (self.hub.clone(), self.hwnd);
+        let (hub, hwnd, copy) = (self.hub.clone(), self.hwnd, found.clone());
         self.hub.s.busy.store(true, Relaxed);
         let spawned = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
-            unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
-            helper(&hub, hwnd, &file, lost, saved_ms, &found);
+            helper(&hub, hwnd, &file, lost, until, saved_ms, &found);
             drop(folder); // and the recording in it
             hub.s.busy.store(false, Relaxed);
+            unsafe { SetEvent(hub.s.bell.0) }; // others may be waiting
             trim();
         });
-        if spawned.is_err() {
+        if let Err(e) = spawned {
             self.hub.s.busy.store(false, Relaxed);
+            unexplained(&self.hub, hwnd, &copy, &e.to_string());
         }
     }
 
@@ -578,15 +603,24 @@ fn found_json(f: &Found) -> String {
     )
 }
 
-/// The heavy part runs in a second process of our own at low priority: it uses a few hundred MB for a second,
+/// The heavy part runs in a second process of our own, at low priority to begin with: it uses a few hundred MB for a second,
 /// and when it ends Windows has every byte back. A damaged recording cannot take the main program down either.
-fn helper(hub: &Hub, hwnd: isize, file: &str, lost: [u64; 2], saved_ms: u64, found: &[Found]) {
+fn helper(hub: &Hub, hwnd: isize, file: &str, lost: [u64; 2], until: u64, saved_ms: u64, found: &[Found]) {
     let run = || -> Result<String, String> {
         let mut c = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-        c.arg("analyze").arg(file).args(lost.map(|n| n.to_string())).arg(hub.cfg.ring.kb.to_string());
-        c.args(found.iter().map(|f| format!("{}:{}:{}:{}:{}", f.pid, f.tid, f.from, f.to, f.name)));
+        c.arg("analyze").arg(file).args(lost.map(|n| n.to_string())).arg(hub.cfg.ring.kb.to_string()).arg(until.to_string());
+        c.args(found.iter().map(|f| format!("{}:{}:{}:{}:{}:{}", f.pid, f.tid, f.from, f.to, f.desktop() as u8, f.name)));
         c.stdin(std::process::Stdio::null()).creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
-        let out = c.output().map_err(|e| e.to_string())?;
+        c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        let child = c.spawn().map_err(|e| e.to_string())?;
+        // Usually it is done by now and nobody noticed. If every processor is busy it would wait for many seconds
+        // (measured: 15 s); then it gets its fair share.
+        unsafe {
+            if WaitForSingleObject(child.as_raw_handle() as HANDLE, 300) == WAIT_TIMEOUT {
+                SetPriorityClass(child.as_raw_handle() as HANDLE, NORMAL_PRIORITY_CLASS);
+            }
+        }
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         if out.status.success() {
             Ok(text)
@@ -596,8 +630,9 @@ fn helper(hub: &Hub, hwnd: isize, file: &str, lost: [u64; 2], saved_ms: u64, fou
     };
     let text = match run() {
         Ok(t) => t,
-        Err(e) => return hub.cfg.log(&format!("{{\"t\":\"error\",\"text\":{}}}", quote(&e))),
+        Err(e) => return unexplained(hub, hwnd, found, &e),
     };
+    hub.s.trouble.lock().unwrap_or_else(|e| e.into_inner()).clear();
     let mut fresh = Vec::new();
     for line in text.lines() {
         match line.split_once('\t') {
@@ -607,10 +642,39 @@ fn helper(hub: &Hub, hwnd: isize, file: &str, lost: [u64; 2], saved_ms: u64, fou
                 let after = qpc_ms(qpc().saturating_sub(f.to), freq());
                 hub.cfg.log(&format!("{{\"t\":\"stall\",\"stall\":{n},{},{json},\"saved_ms\":{saved_ms},\"verdict_after_ms\":{after}}}", found_json(f)));
             }
+            Some(("S", rest)) => {
+                let Some((n, why)) = rest.split_once('\t') else { continue };
+                if let Some(f) = n.parse::<usize>().ok().and_then(|n| found.get(n)) {
+                    hub.cfg.log(&format!("{{\"t\":\"skip\",\"why\":{},{}}}", quote(why), found_json(f)));
+                }
+            }
             Some(("H", rest)) => fresh.extend(Hiccup::from_line(rest)),
             _ => {}
         }
     }
+    tell(hwnd, fresh);
+}
+
+/// Something went wrong on our side. The freeze was real, so it is told all the same, without a name.
+fn unexplained(hub: &Hub, hwnd: isize, found: &[Found], why: &str) {
+    hub.trouble(why);
+    let mut fresh = Vec::new();
+    for f in found {
+        if f.desktop() {
+            hub.cfg.log(&format!("{{\"t\":\"skip\",\"why\":\"a late heartbeat without a recording proves nothing\",{}}}", found_json(f)));
+            continue;
+        }
+        let took = f.ms(freq()) * 1_000_000;
+        let verdict = Verdict { culprit: Culprit::Unknown, how: How::Unknown, sure: Sure::Unsure, chain: vec![], shares: vec![], took };
+        let after = qpc_ms(qpc().saturating_sub(f.to), freq());
+        hub.cfg.log(&format!("{{\"t\":\"stall\",\"stall\":0,{},{},\"complete\":false,\"why\":{},\"verdict_after_ms\":{after}}}", found_json(f), verdict_json(&verdict), quote(why)));
+        let victim = if f.name.is_empty() { "?".into() } else { f.name.clone() }; // empty would mean the whole computer
+        fresh.push(Hiccup { at: local_now() - (after / 1000) as i64, victim, verdict, complete: false });
+    }
+    tell(hwnd, fresh);
+}
+
+fn tell(hwnd: isize, fresh: Vec<Hiccup>) {
     if !fresh.is_empty() {
         FRESH.lock().unwrap_or_else(|e| e.into_inner()).extend(fresh);
         unsafe { PostMessageW(hwnd as HWND, WM_FRESH, 0, 0) };

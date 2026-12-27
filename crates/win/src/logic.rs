@@ -183,7 +183,20 @@ pub fn merge(mut all: Vec<Found>) -> Vec<Found> {
     out
 }
 
-/// A window that hangs for 5 s is looked at while it still hangs. When it comes back we know the whole length:
+/// A freeze that was looked at while it still went on is looked at again at its end. The new answer takes the place
+/// of the old one. False = nothing to replace.
+pub fn replace(history: &mut [Hiccup], new: &Hiccup) -> bool {
+    let from = new.at - (new.verdict.took / 1_000_000_000) as i64 - 1;
+    match history.iter_mut().rev().find(|h| h.victim == new.victim && (from..=new.at).contains(&h.at)) {
+        Some(h) if new.verdict.took >= h.verdict.took => {
+            *h = new.clone();
+            true
+        }
+        _ => false,
+    }
+}
+
+/// A program that hangs very long is looked at while it still hangs. When it comes back we know the whole length:
 /// puts it into the newest entry about this program. False = there is no such entry (yet).
 pub fn grow(history: &mut [Hiccup], victim: &str, ms: u64, now: i64) -> bool {
     let recent = now - (ms / 1000) as i64 - 30;
@@ -194,6 +207,51 @@ pub fn grow(history: &mut [Hiccup], victim: &str, ms: u64, now: i64) -> bool {
         }
         None => false,
     }
+}
+
+/// A freeze whose thread we know already: thread, end, and whether it was still going on when we looked.
+pub type Done = (u32, u64, bool);
+
+#[derive(Debug, PartialEq)]
+pub enum Seen {
+    New,
+    /// The same freeze from another reporter.
+    Known,
+    /// We looked while it hung, and now it is back.
+    CameBack,
+}
+
+/// Windows counts in ticks of 16 ms, so a freeze that follows directly on another can seem to begin before the end of
+/// that one. It is the same freeze only if it also ends there.
+pub fn seen(done: &mut [Done], f: &Found, freq: u64) -> Seen {
+    match done.iter_mut().rev().find(|d| d.0 == f.tid && f.from <= d.1) {
+        Some(d) if d.2 && f.by == By::Win32k => {
+            d.2 = false;
+            Seen::CameBack
+        }
+        Some(d) if f.to <= d.1 + ms_qpc(MIN_MS, freq) => Seen::Known,
+        _ => Seen::New,
+    }
+}
+
+/// Why there is no look now.
+#[derive(Debug, PartialEq)]
+pub enum No {
+    /// We looked less than 10 s ago. The memory still holds the freeze: look when the time has come.
+    Later,
+    Never(&'static str),
+}
+
+/// Freezes that wait for a look, the longest eight. One look explains all of them.
+pub fn queue(waiting: &mut Vec<Found>, new: Vec<Found>) {
+    waiting.extend(new);
+    waiting.sort_by_key(|f| std::cmp::Reverse(f.to - f.from));
+    waiting.truncate(8);
+}
+
+/// Age from Windows' file times. Born in the future means that somebody set the clock back: unknown.
+pub fn age_ms(born: u64, now: u64) -> Option<u64> {
+    now.checked_sub(born).map(|a| a / 10_000)
 }
 
 /// A look costs one 32 MB file and a second of low-priority work, so it has a price: at most one per 10 s,
@@ -208,7 +266,7 @@ impl Limits {
     pub fn need_ms(&self) -> u64 {
         MIN_MS << (self.looks.len() / 5).min(4)
     }
-    pub fn allow(&mut self, now_ms: u64, took_ms: u64) -> Result<(), &'static str> {
+    pub fn allow(&mut self, now_ms: u64, took_ms: u64) -> Result<(), No> {
         while self.looks.front().is_some_and(|t| now_ms.saturating_sub(*t) >= 3_600_000) {
             self.looks.pop_front();
         }
@@ -216,13 +274,13 @@ impl Limits {
             return Ok(());
         }
         if self.looks.back().is_some_and(|t| now_ms.saturating_sub(*t) < 10_000) {
-            return Err("looked less than 10 s ago");
+            return Err(No::Later);
         }
         if took_ms < self.need_ms() {
-            return Err("short, and we looked often in the past hour");
+            return Err(No::Never("short, and we looked often in the past hour"));
         }
         if self.looks.len() >= 30 {
-            return Err("looked 30 times in the past hour");
+            return Err(No::Never("looked 30 times in the past hour"));
         }
         self.looks.push_back(now_ms);
         Ok(())
@@ -408,18 +466,62 @@ pub fn ring_kb(cpus: u32) -> u32 {
     (cpus * 6 * 1024).clamp(24 * 1024, 32 * 1024 - 256)
 }
 
+fn part<const N: usize>(b: &[u8], i: usize) -> [u8; N] {
+    b.get(i..i.saturating_add(N)).and_then(|s| s.try_into().ok()).unwrap_or([0; N])
+}
+
+pub struct Alive {
+    /// Number, file name, number of the parent.
+    pub processes: Vec<(u32, String, u32)>,
+    /// Number, process.
+    pub threads: Vec<(u32, u32)>,
+}
+
+/// Reads Windows' process list (SystemProcessInformation, 64-bit) that lay at address `base`. Windows gives the number
+/// of an ended thread to a new one, so whoever was born after `until` (Windows' file time) is not in the recording
+/// and would only take somebody else's place: left out. Born after `now` means that the clock was set back: kept.
+/// Process: next at 0, thread count at 4, born at 32, name (length at 56, address at 64), number at 80, parent at 88.
+/// Its threads follow from 256, 80 bytes each: born at 16, number at 48.
+pub fn alive(b: &[u8], base: u64, until: u64, now: u64) -> Alive {
+    let was_there = |born: u64| born <= until || born > now;
+    let (u4, u8_) = (|i| u32::from_le_bytes(part(b, i)), |i| u64::from_le_bytes(part(b, i)));
+    let mut a = Alive { processes: vec![], threads: vec![] };
+    let mut i = 0;
+    while i + 256 <= b.len() {
+        if was_there(u8_(i + 32)) {
+            let pid = u8_(i + 80) as u32;
+            let at = u8_(i + 64).wrapping_sub(base) as usize;
+            let len = u16::from_le_bytes(part(b, i + 56)) as usize;
+            let name: Vec<u16> = b.get(at..at.saturating_add(len)).unwrap_or_default().chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            a.processes.push((pid, if pid == 0 { "Idle".into() } else { String::from_utf16_lossy(&name) }, u8_(i + 88) as u32));
+            for t in (0..u4(i + 4) as usize).map(|t| i + 256 + 80 * t).take_while(|t| t + 80 <= b.len()) {
+                if was_there(u8_(t + 16)) {
+                    a.threads.push((u8_(t + 48) as u32, pid));
+                }
+            }
+        }
+        match u4(i) as usize {
+            0 => break,
+            n => i += n,
+        }
+    }
+    a
+}
+
 /// Size of the ring and of one buffer in KB.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ring {
     pub kb: u32,
     pub buffer_kb: u32,
+    /// Without the clock and network events, only to measure what those cost.
+    pub plain: bool,
 }
 
 /// Every processor fills its own buffer, so many processors need smaller ones to share the ring fairly.
 /// `--ring-kb` and `--buffer-kb` are for tests that lose events on purpose.
 pub fn ring(cpus: u32, args: &[String]) -> Ring {
     let n = |name: &str, or: u32| option(args, name).and_then(|s| s.parse().ok()).unwrap_or(or);
-    Ring { kb: n("--ring-kb", ring_kb(cpus)).clamp(64, 32 * 1024), buffer_kb: n("--buffer-kb", if cpus > 32 { 64 } else { 128 }).clamp(4, 1024) }
+    Ring { kb: n("--ring-kb", ring_kb(cpus)).clamp(64, 32 * 1024), buffer_kb: n("--buffer-kb", if cpus > 32 { 64 } else { 128 }).clamp(4, 1024), plain: args.iter().any(|a| a == "--plain") }
 }
 
 /// Our folders are called PRODUCT-<process>-<clock>. Which process made this one? None = not ours.
@@ -542,6 +644,41 @@ mod tests {
     }
 
     #[test]
+    fn the_answer_at_the_end_replaces_the_early_one() {
+        let h = |at, victim: &str, ms, sure| Hiccup { at, victim: victim.into(), verdict: verdict(ms, sure), complete: true };
+        let mut all = vec![h(900, "a.exe", 700, Sure::Likely), h(1_000, "a.exe", 30_000, Sure::Unsure), h(1_005, "b.exe", 300, Sure::Likely)];
+        assert!(replace(&mut all, &h(1_020, "a.exe", 50_000, Sure::Certain)));
+        assert_eq!((all.len(), all[1].at, all[1].verdict.sure, all[0].at), (3, 1_020, Sure::Certain, 900));
+        assert!(!replace(&mut all, &h(1_040, "a.exe", 600, Sure::Likely)), "a new freeze of the same program");
+        assert!(!replace(&mut all, &h(1_006, "c.exe", 9_000, Sure::Likely)), "another program");
+    }
+
+    #[test]
+    fn freezes_in_a_row_are_not_the_same_freeze() {
+        let mut done = vec![(5, ms_qpc(1_000, F), false), (6, ms_qpc(30_000, F), true)];
+        assert_eq!(seen(&mut done, &found(5, 700, 1_010), F), Seen::Known, "the other reporter");
+        assert_eq!(seen(&mut done, &found(5, 984, 2_812), F), Seen::New, "begins one clock tick too early");
+        assert_eq!(seen(&mut done, &found(7, 700, 1_000), F), Seen::New, "another thread");
+        let back = found(6, 100, 50_000);
+        assert_eq!(seen(&mut done, &Found { by: By::Hung, ..back.clone() }, F), Seen::New);
+        assert_eq!(seen(&mut done, &back, F), Seen::CameBack);
+        assert_ne!(seen(&mut done, &back, F), Seen::CameBack, "only once");
+    }
+
+    #[test]
+    fn freezes_wait_for_the_next_look() {
+        let mut waiting = Vec::new();
+        queue(&mut waiting, (1..=6).map(|n| found(n, 0, 300 * n as u64)).collect());
+        queue(&mut waiting, (7..=12).map(|n| found(n, 0, 250)).collect());
+        assert_eq!(waiting.iter().map(|f| f.tid).take(6).collect::<Vec<_>>(), [6, 5, 4, 3, 2, 1]);
+        assert_eq!(waiting.len(), 8);
+        let mut l = Limits::default();
+        assert_eq!(l.allow(0, 300), Ok(()));
+        assert_eq!(l.allow(9_999, 36_000), Err(No::Later));
+        assert_eq!(l.allow(10_000, 36_000), Ok(()));
+    }
+
+    #[test]
     fn looks_get_dearer() {
         let mut l = Limits::default();
         assert!(l.allow(0, 200).is_ok());
@@ -600,16 +737,53 @@ mod tests {
     }
 
     #[test]
+    fn newcomers_do_not_take_old_numbers() {
+        const BASE: u64 = 0x7ff0_0000;
+        let mut b = Vec::new();
+        // (number, name, parent, born, threads as number and birthday)
+        let list: [(u64, &str, u64, u64, &[(u64, u64)]); 3] = [(0, "", 0, 0, &[(0, 0)]), (8, "old.exe", 4, 100, &[(80, 100), (84, 900)]), (12, "new.exe", 8, 901, &[(88, 901)])];
+        for (n, (pid, name, parent, born, threads)) in list.iter().enumerate() {
+            let start = b.len();
+            let name: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let size = 256 + 80 * threads.len() + name.len();
+            b.resize(start + size.next_multiple_of(8), 0);
+            let next = if n == 2 { 0 } else { b.len() - start };
+            let mut put = |at: usize, v: &[u8]| b[start + at..start + at + v.len()].copy_from_slice(v);
+            put(0, &(next as u32).to_le_bytes());
+            put(4, &(threads.len() as u32).to_le_bytes());
+            put(32, &born.to_le_bytes());
+            put(56, &(name.len() as u16).to_le_bytes());
+            put(64, &(BASE + (start + 256 + 80 * threads.len()) as u64).to_le_bytes());
+            put(80, &pid.to_le_bytes());
+            put(88, &parent.to_le_bytes());
+            for (t, (tid, born)) in threads.iter().enumerate() {
+                put(256 + 80 * t + 16, &born.to_le_bytes());
+                put(256 + 80 * t + 48, &tid.to_le_bytes());
+            }
+            put(256 + 80 * threads.len(), &name);
+        }
+        let a = alive(&b, BASE, 500, 1_000);
+        assert_eq!(a.processes, [(0, "Idle".to_string(), 0), (8, "old.exe".to_string(), 4)]);
+        assert_eq!(a.threads, [(0, 0), (80, 8)], "thread 84 and everything in new.exe were born too late");
+        assert_eq!(alive(&b, BASE, u64::MAX, u64::MAX).threads.len(), 4);
+        assert_eq!(alive(&b, BASE, 50, 60).processes.len(), 3, "the clock was set back, so nobody is new");
+        // Cut off anywhere or full of nonsense: no panic.
+        (0..b.len()).for_each(|n| drop(alive(&b[..n], BASE, 500, 1_000)));
+        drop(alive(&vec![0xff; 4096], 1, u64::MAX, u64::MAX));
+        assert_eq!((age_ms(100, 150_100), age_ms(150_100, 100)), (Some(15), None));
+    }
+
+    #[test]
     fn folders_and_ring_sizes() {
         assert_eq!(folder_owner("X-12-345", "X"), Some(12));
         for other in ["X", "X-12", "X-12-", "X-a-1", "Xy-12-345", "X-12-3-4", "X-backup-2024"] {
             assert_eq!(folder_owner(other, "X"), None, "{other}");
         }
         let args = |s: &str| s.split(' ').map(str::to_string).collect::<Vec<_>>();
-        assert_eq!(ring(4, &[]), Ring { kb: 24 * 1024, buffer_kb: 128 });
-        assert_eq!(ring(64, &[]), Ring { kb: 32 * 1024 - 256, buffer_kb: 64 });
-        assert_eq!(ring(4, &args("--ring-kb 64 --buffer-kb 4")), Ring { kb: 64, buffer_kb: 4 });
-        assert_eq!(ring(4, &args("--ring-kb 999999 --buffer-kb 0")), Ring { kb: 32 * 1024, buffer_kb: 4 });
+        assert_eq!(ring(4, &[]), Ring { kb: 24 * 1024, buffer_kb: 128, plain: false });
+        assert_eq!(ring(64, &[]), Ring { kb: 32 * 1024 - 256, buffer_kb: 64, plain: false });
+        assert_eq!(ring(4, &args("--ring-kb 64 --buffer-kb 4")), Ring { kb: 64, buffer_kb: 4, plain: false });
+        assert_eq!(ring(4, &args("--ring-kb 999999 --buffer-kb 0")), Ring { kb: 32 * 1024, buffer_kb: 4, plain: false });
     }
 
     #[test]

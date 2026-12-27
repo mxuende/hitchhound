@@ -1,10 +1,12 @@
 //! Measuring ourselves: what the running program uses, and how much the recording slows other work down.
 use crate::etw::{names, stats, Session, Stats};
-use crate::logic::{option, ring, slowdown};
+use crate::logic::{option, ring, slowdown, Ring};
 use crate::setup::find_running;
 use crate::sys::*;
 use crate::tables::switches;
+use std::io::{Read, Write};
 use std::mem::zeroed;
+use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -130,6 +132,34 @@ fn job(rounds: u32, spin: u32) -> (f64, u64) {
     ((qpc() - start) as f64 / freq() as f64, couples as u64 * rounds as u64 * 2)
 }
 
+/// The same with couples that send each other single bytes over the computer's own network.
+/// Every answer is waited for with a time limit, as real programs do, so clock and network events come as well.
+fn talk(rounds: u32) -> (f64, u64) {
+    let couples = cpus();
+    let start = qpc();
+    let all: Vec<_> = (0..couples)
+        .filter_map(|_| {
+            let l = TcpListener::bind("127.0.0.1:0").ok()?;
+            let a = TcpStream::connect(l.local_addr().ok()?).ok()?;
+            Some([(a, true), (l.accept().ok()?.0, false)])
+        })
+        .flatten()
+        .map(|(mut s, first)| {
+            std::thread::spawn(move || {
+                let _ = (s.set_nodelay(true), s.set_read_timeout(Some(Duration::from_secs(5))));
+                let mut b = [0u8];
+                for _ in 0..rounds {
+                    if (first && s.write_all(&b).is_err()) || s.read_exact(&mut b).is_err() || (!first && s.write_all(&b).is_err()) {
+                        break;
+                    }
+                }
+            })
+        })
+        .collect();
+    all.into_iter().for_each(|t| drop(t.join()));
+    ((qpc() - start) as f64 / freq() as f64, couples as u64 * rounds as u64 * 2)
+}
+
 const BUSY: u32 = 100_000;
 
 /// Sleeps, or with `--load` keeps every processor busy with short pieces of work that wait for each other.
@@ -144,20 +174,29 @@ pub fn wait(args: &[String], time: Duration) {
 }
 
 /// `slowdown --pairs N`: the same work without and with the recording, in the order AB BA AB ...
-/// Many short pieces instead of few long ones: what else happens on the machine then hits both halves of a pair
-/// alike. Every pair counts, none is thrown out. The worst case is for information and gets a quarter of the pairs.
+/// Pieces of half a second: measured on real Windows, shorter ones are much noisier (spread of one pair 8.7 % with
+/// 0.12 s, 1.8 % with 0.49 s). Every pair counts, none is thrown out. The worst case is for information and gets a quarter of the pairs.
 pub fn slow(args: &[String]) -> Result<Vec<String>, String> {
-    let pairs: usize = option(args, "--pairs").and_then(|s| s.parse().ok()).unwrap_or(200).max(2);
+    let pairs: usize = option(args, "--pairs").and_then(|s| s.parse().ok()).unwrap_or(100).max(2);
     unsafe { SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS) };
     let mut out = Vec::new();
-    for (name, spin, pairs) in [("busy computer", BUSY, pairs), ("worst case, nothing but hand-overs", 100, pairs.div_ceil(4).max(2))] {
+    let few = pairs.div_ceil(4).max(2);
+    let network = |rounds: u32, _: u32| talk(rounds);
+    let jobs: [(&str, u32, usize, bool, &dyn Fn(u32, u32) -> (f64, u64)); 4] = [
+        ("busy computer", BUSY, pairs, false, &job),
+        ("busy computer, without clock and network events", BUSY, pairs, true, &job),
+        ("worst case, nothing but hand-overs", 100, few, false, &job),
+        ("worst case, nothing but short network messages", 0, few, false, &network),
+    ];
+    for (name, spin, pairs, plain, job) in jobs {
+        let ring = Ring { plain, ..ring(cpus(), &[]) };
         let mut rounds = 50;
-        while job(rounds, spin).0 < 0.1 {
-            rounds *= 2;
+        while job(rounds, spin).0 < 0.4 {
+            rounds += rounds / 2;
         }
         let began = Instant::now();
         let run = |with: bool| -> Result<f64, String> {
-            let s = if with { Some(Session::recorder(&names(false)[0], ring(cpus(), &[]))?) } else { None };
+            let s = if with { Some(Session::recorder(&names(false)[0], ring)?) } else { None };
             std::thread::sleep(Duration::from_millis(20));
             let t = job(rounds, spin).0;
             drop(s);
@@ -174,7 +213,7 @@ pub fn slow(args: &[String]) -> Result<Vec<String>, String> {
         let (t, handovers) = job(rounds, spin);
         let extra = t * mean / 100.0 / handovers as f64 * 1e9;
         out.push(format!("{{\"job\":\"{name}\",\"pairs\":{pairs},\"seconds\":{t:.3},\"handovers_per_second\":{:.0},\"slowdown_percent\":{mean:.3},\"standard_error\":{err:.3},\"extra_ns_per_handover\":{extra:.0},\"measured_for_s\":{took}}}", handovers as f64 / t));
-        if spin == BUSY {
+        if spin == BUSY && !plain {
             let verdict = if 2.0 * err >= 0.5 { "NOT MEASURED WELL ENOUGH" } else if mean < 1.0 { "pass" } else { "FAIL" };
             out.push(format!("C2 slowdown under 1 %, 2 x standard error under 0.5: {mean:.3} %, {:.3} {verdict}", 2.0 * err));
         }

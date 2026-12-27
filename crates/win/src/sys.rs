@@ -111,6 +111,16 @@ pub fn privilege(name: &str) -> bool {
     }
 }
 
+/// The most memory this process ever had, in MB.
+pub fn peak_mb() -> f64 {
+    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    unsafe {
+        let mut m: PROCESS_MEMORY_COUNTERS = zeroed();
+        K32GetProcessMemoryInfo(GetCurrentProcess(), &mut m, size_of::<PROCESS_MEMORY_COUNTERS>() as u32);
+        m.PeakPagefileUsage.max(m.PeakWorkingSetSize) as f64 / 1_048_576.0
+    }
+}
+
 pub fn cpus() -> u32 {
     std::thread::available_parallelism().map_or(8, |n| n.get() as u32)
 }
@@ -137,6 +147,15 @@ fn file_time(f: FILETIME) -> u64 {
     (f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64
 }
 
+/// Windows' file time, the clock of birthdays of processes and threads.
+pub fn now_file_time() -> u64 {
+    unsafe {
+        let mut now = zeroed();
+        GetSystemTimeAsFileTime(&mut now);
+        file_time(now)
+    }
+}
+
 pub fn process_age_ms(h: &Handle) -> Option<u64> {
     unsafe {
         let (mut c, mut e, mut k, mut u, mut now): (FILETIME, FILETIME, FILETIME, FILETIME, FILETIME) = zeroed();
@@ -144,7 +163,7 @@ pub fn process_age_ms(h: &Handle) -> Option<u64> {
             return None;
         }
         GetSystemTimeAsFileTime(&mut now);
-        Some(file_time(now).saturating_sub(file_time(c)) / 10_000)
+        crate::logic::age_ms(file_time(c), file_time(now))
     }
 }
 

@@ -1,6 +1,6 @@
 //! From a saved recording to verdicts. Needs no Windows, so a recording from any machine can be examined anywhere.
-use crate::logic::{known_read, option, read_stalls, ring_kb, verdict_json, Asked};
-use lagcam_core::model::{Kind, Ns, Off, Stall, Sure, Trace, Verdict, Why};
+use crate::logic::{known_read, option, read_stalls, ring_kb, verdict_json, Asked, MIN_MS};
+use lagcam_core::model::{Kind, Ns, Off, Stall, Sure, Trace, Verdict, Waker, Why};
 use lagcam_etl::{read_with, Known, Recording};
 use std::collections::HashSet;
 
@@ -52,7 +52,8 @@ fn whole_from(t: &Trace, full: bool) -> Ns {
 }
 
 pub fn answer(l: &Look, a: &Asked) -> Answer {
-    let stall = Stall { victim: a.tid, from: l.r.ns(a.from), to: l.r.ns(a.to) };
+    let to = l.r.ns(a.to);
+    let stall = Stall { victim: l.r.thread_at(a.tid, to), from: l.r.ns(a.from), to };
     let covered = a.from >= l.r.qpc_zero && stall.from >= l.whole && l.r.trace.events.last().is_some_and(|e| e.t >= stall.to);
     let mut verdict = lagcam_core::explain(&l.r.trace, &stall);
     if !covered {
@@ -60,6 +61,38 @@ pub fn answer(l: &Look, a: &Asked) -> Answer {
         verdict.took = (a.to.saturating_sub(a.from) as u128 * 1_000_000_000 / l.r.qpc_freq.max(1) as u128) as Ns; // but we know how long it was
     }
     Answer { verdict, complete: covered && l.r.trace.lost == 0 }
+}
+
+/// Our own thread woke up late. Does that mean that everybody was stopped? Only if it wanted to run and did not get a
+/// processor, or if the clock itself came late. If it waited for a disk, for memory or for a file of its own, that says
+/// nothing about others (seen on real Windows while a packer flooded the disk).
+pub fn everybody_stopped(l: &Look, a: &Asked) -> bool {
+    let (from, to) = (l.r.ns(a.from), l.r.ns(a.to));
+    let me = l.r.thread_at(a.tid, to);
+    let part = |a: Ns, b: Ns| b.min(to).saturating_sub(a.max(from));
+    // Since when it is off the processor, why, and since when and by whom it is awake again.
+    let (mut off, mut awake): (Option<(Ns, Off)>, Option<(Ns, Waker)>) = (None, None);
+    let mut proof = 0;
+    let mut add = |off: &mut Option<(Ns, Off)>, awake: &mut Option<(Ns, Waker)>, now: Ns| {
+        let Some((since, why)) = off.take() else { return };
+        proof += match (why, awake.take()) {
+            (Off::Runnable, _) => part(since, now),
+            (Off::Wait(Why::Sleep | Why::Object), Some((_, Waker::Timer | Waker::Interrupt))) => part(since, now),
+            (_, Some((t, _))) => part(t, now),
+            _ => 0,
+        };
+    };
+    for e in l.r.trace.events.iter().take_while(|e| e.t <= to) {
+        match e.kind {
+            Kind::Switch { prev, off: why, .. } if prev == me => (off, awake) = (Some((e.t, why)), None),
+            Kind::Switch { next, .. } if next == me => add(&mut off, &mut awake, e.t),
+            Kind::Wake { target, by } if target == me && off.is_some() && awake.is_none() => awake = Some((e.t, by)),
+            _ => {}
+        }
+    }
+    add(&mut off, &mut awake, to);
+    let whole = to.saturating_sub(from);
+    from >= l.whole && proof >= MIN_MS * 1_000_000 && proof >= whole / 4 * 3
 }
 
 /// What is in a recording, for `check` and for people.
@@ -137,6 +170,29 @@ mod tests {
     }
 
     #[test]
+    fn a_late_heartbeat_needs_proof() {
+        const MS: u64 = 1_000_000;
+        // Our thread 7 goes to sleep at 100 ms, should be awake at 200 ms and runs at 1000 ms.
+        let world = |why, wake: Option<(u64, Waker)>| {
+            let mut e = vec![at(0, 0), Event { t: 100 * MS, kind: Kind::Switch { cpu: 0, prev: 7, next: 2, off: why, next_prio: 8 } }];
+            e.extend(wake.map(|(ms, by)| Event { t: ms * MS, kind: Kind::Wake { target: 7, by } }));
+            e.push(Event { t: 1_000 * MS, kind: Kind::Switch { cpu: 0, prev: 2, next: 7, off: Off::Runnable, next_prio: 15 } });
+            let mut r = Recording::default();
+            (r.trace, r.qpc_freq) = (trace(e), 1_000_000_000);
+            everybody_stopped(&Look { r, whole: 0 }, &Asked { pid: 1, tid: 7, from: 200 * MS, to: 1_000 * MS })
+        };
+        let wait = Off::Wait(Why::Object);
+        assert!(world(wait, Some((200, Waker::Timer))), "awake in time, but nobody let it run");
+        assert!(world(wait, Some((990, Waker::Timer))), "the clock itself came late");
+        assert!(world(Off::Runnable, None), "thrown off the processor");
+        assert!(!world(Off::Wait(Why::PageIn), Some((980, Waker::Interrupt))), "its own memory came from the disk");
+        assert!(!world(Off::Wait(Why::Io), Some((980, Waker::Interrupt))), "its own file");
+        assert!(!world(wait, Some((980, Waker::Thread(9)))), "waited for another thread");
+        assert!(!world(wait, None), "no idea");
+        assert!(world(Off::Wait(Why::PageIn), Some((300, Waker::Interrupt))), "a short read, then nobody let it run");
+    }
+
+    #[test]
     fn old_losses_do_not_count_again() {
         assert_eq!(recent(7, 7, [0, 7]), 7, "the first look after a loss knows about it");
         assert_eq!(recent(7, 7, [7, 7]), 0, "the next one does not");
@@ -147,7 +203,8 @@ mod tests {
 
     #[test]
     fn a_freeze_that_begins_before_the_recording_is_never_certain() {
-        let r = Recording { trace: wrapped(), qpc_freq: 1_000_000_000, qpc_zero: 100, ..Default::default() };
+        let mut r = Recording::default();
+        (r.trace, r.qpc_freq, r.qpc_zero) = (wrapped(), 1_000_000_000, 100);
         let l = Look { whole: whole_from(&r.trace, true), r };
         let ask = |from_ms: u64, to_ms: u64| answer(&l, &Asked { pid: 1, tid: 2, from: 100 + from_ms * 1_000_000, to: 100 + to_ms * 1_000_000 });
         assert!(ask(6_000, 8_000).complete);
