@@ -198,7 +198,12 @@ pub fn replace(history: &mut [Hiccup], new: &Hiccup) -> bool {
     let from = new.at - (new.verdict.took / 1_000_000_000) as i64 - 1;
     match history.iter_mut().rev().find(|h| h.victim == new.victim && (from..=new.at).contains(&h.at)) {
         Some(h) if new.verdict.took >= h.verdict.took => {
-            *h = new.clone();
+            // A look that failed or did not reach back to the beginning proves nothing against an earlier one.
+            if new.complete || new.verdict.sure >= h.verdict.sure {
+                *h = new.clone();
+            } else {
+                (h.at, h.verdict.took) = (new.at, new.verdict.took);
+            }
             true
         }
         _ => false,
@@ -758,6 +763,13 @@ mod tests {
         assert!(replace(&mut all, &h(1_020, "a.exe", 50_000, Sure::Certain)));
         assert_eq!((all.len(), all[1].at, all[1].verdict.sure, all[0].at), (3, 1_020, Sure::Certain, 900));
         assert!(!replace(&mut all, &h(1_040, "a.exe", 600, Sure::Likely)), "a new freeze of the same program");
+        // The second look failed or did not reach back far enough: it must not wipe out what the first one had proven.
+        let second = |all: &[Hiccup]| (all[1].verdict.sure, all[1].verdict.took / 1_000_000);
+        assert!(replace(&mut all, &Hiccup { complete: false, ..h(1_022, "a.exe", 52_000, Sure::Unsure) }));
+        assert_eq!(second(&all), (Sure::Certain, 52_000), "only the length is new");
+        // A whole recording that includes the end has seen more than the first look, also if it says "not sure".
+        assert!(replace(&mut all, &h(1_023, "a.exe", 53_000, Sure::Unsure)));
+        assert_eq!(second(&all), (Sure::Unsure, 53_000));
         assert!(!replace(&mut all, &h(1_006, "c.exe", 9_000, Sure::Likely)), "another program");
     }
 

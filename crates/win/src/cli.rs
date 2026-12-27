@@ -32,7 +32,7 @@ record --seconds N --out x.etl        save what the memory ring holds after N se
 explain x.etl [--stalls s.json]       one JSON line per stall; without stalls: what the recording holds
 cost --seconds N [--always] [--load]  what the program itself uses, with --load on a busy computer
 slowdown --pairs N                    how much the recording slows other work down
-disk --looks N                        how much of a look reaches the disk, for several ways to save it";
+disk --looks N                        where the time of a look goes, and what others feel of it";
 
 pub fn run(args: &[String]) -> Result<Vec<String>, String> {
     // Never leave a recording behind, whatever goes wrong here. (After a kill, the next start cleans up.)

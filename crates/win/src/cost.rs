@@ -7,11 +7,12 @@ use crate::tables::switches;
 use std::mem::zeroed;
 use std::process::{Command, Stdio};
 use std::ptr::{null, null_mut};
-use std::sync::Arc;
+use std::os::windows::fs::{FileExt, OpenOptionsExt};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
 use windows_sys::Win32::Storage::FileSystem::*;
-use windows_sys::Win32::System::Ioctl::{DISK_PERFORMANCE, FSCTL_SET_COMPRESSION, IOCTL_DISK_PERFORMANCE};
+use windows_sys::Win32::System::Ioctl::{DISK_PERFORMANCE, IOCTL_DISK_PERFORMANCE};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::ProcessStatus::*;
 use windows_sys::Win32::System::Threading::*;
@@ -49,10 +50,13 @@ pub fn cost(args: &[String]) -> Result<Vec<String>, String> {
     let seconds: u64 = option(args, "--seconds").and_then(|s| s.parse().ok()).unwrap_or(60);
     let real = find_running();
     let mut child = None;
+    let always = args.iter().any(|a| a == "--always");
+    let folder = crate::setup::Folder::new()?;
+    let log = folder.file("log.txt");
     let pid = if real.is_null() {
         let mut c = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-        c.args(["watch", "--seconds", &(seconds + 50).to_string()]);
-        if args.iter().any(|a| a == "--always") {
+        c.args(["watch", "--seconds", &(seconds + 50).to_string(), "--log", &log]);
+        if always {
             c.arg("--always");
         }
         let c = c.stdin(Stdio::null()).stdout(Stdio::null()).spawn().map_err(|e| e.to_string())?;
@@ -66,9 +70,9 @@ pub fn cost(args: &[String]) -> Result<Vec<String>, String> {
         pid
     };
     let h = open_process(pid, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ).ok_or("cannot look at the running program")?;
-    let a = sample(&h, pid);
+    let (nobody, a) = (nobody_for_ms(), sample(&h, pid));
     wait(args, Duration::from_secs(seconds));
-    let b = sample(&h, pid);
+    let (b, nobody) = (sample(&h, pid), [nobody, nobody_for_ms()]);
     let mut m: PROCESS_MEMORY_COUNTERS_EX = unsafe { zeroed() };
     unsafe { K32GetProcessMemoryInfo(h.0, &mut m as *mut _ as *mut PROCESS_MEMORY_COUNTERS, size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32) };
     let [ring, delays, _] = names(!real.is_null()).map(|n| stats(&n));
@@ -88,7 +92,8 @@ pub fn cost(args: &[String]) -> Result<Vec<String>, String> {
     let written = b.io.WriteTransferCount - a.io.WriteTransferCount;
     let wakes = b.switches.saturating_sub(a.switches);
     let memory = mb(m.PrivateUsage.max(m.WorkingSetSize));
-    Ok(vec![
+    let rests = if always { "not asked: --always" } else { pass(wakes == 0) };
+    let mut out = vec![
         format!(
             "{{\"seconds\":{elapsed:.1},\"cpu_percent_of_one_core\":{cpu:.4},\"cpu_booked_ms\":{:.1},\"thread_switches\":{wakes},\"working_set_mb\":{:.2},\"private_mb\":{:.2},\"written_bytes\":{written},\"buffers_mb\":{buffers:.2},\"ring_kb\":{},\"delays_kb\":{},\"lost\":{},\"exe_mb\":{exe:.2}}}",
             (b.booked - a.booked) as f64 / 10_000.0,
@@ -101,8 +106,13 @@ pub fn cost(args: &[String]) -> Result<Vec<String>, String> {
         format!("C1 under 0.1 % of one core: {cpu:.4} % {}", pass(cpu < 0.1)),
         format!("C3 at most 10 MB, buffers at most 32 MB: {memory:.2} MB, {buffers:.2} MB {}", pass(memory <= 10.0 && buffers > 0.0 && buffers <= 32.0)),
         format!("C4 nothing written, .exe at most 3 MB: {written} bytes, {exe:.2} MB {}", pass(written == 0 && exe <= 3.0)),
-        format!("C5 wake-ups of our threads: {wakes} (must be 0 when nobody touches the computer and --always is not given)"),
-    ])
+        format!("C5 no wake-ups of ours when nobody touches the computer: {wakes} {rests}; no input for {nobody:?} ms at the start and the end"),
+    ];
+    if wakes > 0 && !always {
+        out.push(format!("measured from {} to {}; what the program wrote down until it ended:", a.qpc, b.qpc));
+        out.extend(std::fs::read_to_string(&log).unwrap_or_default().lines().map(|l| l.chars().take(300).collect()));
+    }
+    Ok(out)
 }
 
 /// A fixed amount of work: two threads per processor, in couples that compute a little and then hand over to each
@@ -242,67 +252,127 @@ fn disk_written() -> Option<(u64, u32)> {
     }
 }
 
-/// How the file of a look can be made, to find out which way keeps most of it off the disk.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Way {
-    Nothing,
-    Plain,
-    /// The file is there before, marked as short-lived.
-    Temporary,
-    /// The folder is marked as compressed, the file inherits it.
-    Compressed,
+/// Unbuffered reading and writing needs memory that begins at a multiple of 4096.
+#[repr(align(4096))]
+struct Page([u8; 1 << 20]);
+
+/// A disk that somebody else floods, and how long small readings of others take meanwhile.
+#[derive(Default)]
+struct Traffic {
+    stop: AtomicBool,
+    flood: AtomicBool,
+    flooded: AtomicU64,
+    /// When a small reading was done, and how long it took in microseconds.
+    small: Mutex<Vec<(Instant, u64)>>,
 }
 
-fn prepare(way: Way, folder: &str, file: &str) {
-    unsafe {
-        match way {
-            Way::Temporary => drop(Handle(CreateFileW(wide(file).as_ptr(), GENERIC_WRITE, 0, null(), CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, null_mut()))),
-            Way::Compressed => {
-                let access = GENERIC_READ | GENERIC_WRITE;
-                let h = Handle(CreateFileW(wide(folder).as_ptr(), access, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, null_mut()));
-                let (format, mut n) = (COMPRESSION_FORMAT_DEFAULT, 0);
-                DeviceIoControl(h.0, FSCTL_SET_COMPRESSION, &format as *const _ as *const _, 2, null_mut(), 0, &mut n, null_mut());
-            }
-            _ => {}
+impl Traffic {
+    fn begin(self: &Arc<Self>, folder: &str) -> Result<(), String> {
+        let open = |name: &str| {
+            let flags = FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH;
+            std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).custom_flags(flags).open(format!("{folder}\\{name}.etl")).map_err(|e| e.to_string())
+        };
+        let page = || vec![Page([7; 1 << 20])];
+        let small = open("small")?;
+        for i in 0..64 {
+            small.seek_write(&page()[0].0, i << 20).map_err(|e| e.to_string())?;
         }
+        for n in 0..2 {
+            let (me, f, page) = (self.clone(), open(&format!("flood{n}"))?, page());
+            std::thread::spawn(move || {
+                for i in 0.. {
+                    if me.stop.load(Relaxed) {
+                        break;
+                    }
+                    match me.flood.load(Relaxed) {
+                        true if f.seek_write(&page[0].0, (i % 64) << 20).is_ok() => me.flooded.fetch_add(1 << 20, Relaxed),
+                        _ => (std::thread::sleep(Duration::from_millis(5)), 0).1,
+                    };
+                }
+            });
+        }
+        let (me, mut page) = (self.clone(), page());
+        std::thread::spawn(move || {
+            let mut at = 1u64;
+            while !me.stop.load(Relaxed) {
+                at = at.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                let t = Instant::now();
+                if small.seek_read(&mut page[0].0[..4096], (at >> 50) * 4096).is_ok() {
+                    me.small.lock().unwrap_or_else(|e| e.into_inner()).push((Instant::now(), t.elapsed().as_micros() as u64));
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        Ok(())
+    }
+
+    /// Small readings that ended in this time, sorted, in microseconds.
+    fn small_between(&self, from: Instant, to: Instant) -> Vec<u64> {
+        let all = self.small.lock().unwrap_or_else(|e| e.into_inner());
+        let mut v: Vec<u64> = all.iter().filter(|x| x.0 >= from && x.0 <= to).map(|x| x.1).collect();
+        v.sort_unstable();
+        v
     }
 }
 
-/// `disk --looks N`: how much of a recording that is saved, read and deleted reaches the disk.
+/// `disk --looks N`: where the time of a look goes, for several sizes of the pieces in which Windows writes the ring, on a
+/// quiet disk and on one that somebody floods; and what others feel of it: small readings, and how fast the flood runs,
+/// before a look and for as long during it.
 pub fn disk(args: &[String]) -> Result<Vec<String>, String> {
-    let looks: u32 = option(args, "--looks").and_then(|s| s.parse().ok()).unwrap_or(5);
-    let s = Session::recorder(&names(false)[0], ring(cpus(), args))?;
-    wait(&["--load".into()], Duration::from_secs(20)); // fills the ring
+    let looks: usize = option(args, "--looks").and_then(|s| s.parse().ok()).unwrap_or(5);
+    let folder = crate::setup::Folder::new()?;
+    let small = folder.file("small.etl");
+    let traffic = Arc::new(Traffic::default());
+    traffic.begin(small.rsplit_once('\\').map_or("", |x| x.0))?;
     let mut out = Vec::new();
-    for way in [Way::Nothing, Way::Plain, Way::Temporary, Way::Compressed, Way::Nothing, Way::Plain, Way::Temporary, Way::Compressed] {
-        std::thread::sleep(Duration::from_secs(3));
-        let before = disk_written().ok_or("Windows does not say what the disk has written")?;
-        let (mut bytes, mut save_ms, mut read_ms, mut attributes) = (0, 0, 0, 0);
-        for _ in 0..looks {
-            if way != Way::Nothing {
-                let folder = crate::setup::Folder::new()?;
-                let file = folder.file("look.etl");
-                prepare(way, file.rsplit_once('\\').map_or("", |x| x.0), &file);
-                let t = Instant::now();
+    for piece in [64, 128, 512, 1024] {
+        let s = Session::recorder(&names(false)[0], Ring { buffer_kb: piece, ..ring(cpus(), args) })?;
+        wait(&["--load".into()], Duration::from_secs(10)); // fills the ring
+        for flood in [false, true] {
+            traffic.flood.store(flood, Relaxed);
+            std::thread::sleep(Duration::from_millis(1500));
+            let (mut save, mut read, mut bytes, mut writes) = (vec![], vec![], 0, 0);
+            let (mut before, mut during, mut mb_s) = (vec![], vec![], [0.0; 2]);
+            for _ in 0..looks {
+                let mine = crate::setup::Folder::new()?;
+                let file = mine.file("look.etl");
+                let (disk, flooded, t) = (disk_written(), traffic.flooded.load(Relaxed), Instant::now());
                 bytes += s.save(&file).map_err(|e| e.text)?.bytes;
-                save_ms += t.elapsed().as_millis();
-                attributes = unsafe { GetFileAttributesW(wide(&file).as_ptr()) };
-                let t = Instant::now();
-                let read = std::fs::read(&file).map_err(|e| e.to_string())?;
-                read_ms += t.elapsed().as_millis();
-                drop(read);
+                save.push(t.elapsed().as_millis() as u64);
+                writes += disk_written().zip(disk).map_or(0, |(b, a)| b.1.wrapping_sub(a.1));
+                let r = Instant::now();
+                let content = std::fs::read(&file).map_err(|e| e.to_string())?;
+                read.push(r.elapsed().as_millis() as u64);
+                drop(content);
+                let took = t.elapsed();
+                mb_s[1] += (traffic.flooded.load(Relaxed) - flooded) as f64 / 1_048_576.0 / took.as_secs_f64();
+                during.extend(traffic.small_between(t, t + took));
+                drop(mine);
+                std::thread::sleep(Duration::from_millis(700)); // what we left in the queues is gone
+                let (flooded, t) = (traffic.flooded.load(Relaxed), Instant::now());
+                std::thread::sleep(took);
+                mb_s[0] += (traffic.flooded.load(Relaxed) - flooded) as f64 / 1_048_576.0 / t.elapsed().as_secs_f64();
+                before.extend(traffic.small_between(t, t + took));
             }
-            std::thread::sleep(Duration::from_secs(1));
+            let mid = |v: &mut Vec<u64>| {
+                v.sort_unstable();
+                [v.get(v.len() / 2), v.get(v.len() * 95 / 100), v.last()].map(|x| x.copied().unwrap_or(0))
+            };
+            let [save, read, before, during] = [&mut save, &mut read, &mut before, &mut during].map(mid);
+            let each = |n: f64| n / looks.max(1) as f64;
+            out.push(format!(
+                "{{\"piece_kb\":{piece},\"flood\":{flood},\"looks\":{looks},\"mb\":{:.1},\"writes_of_the_disk\":{:.0},\"save_ms\":{:?},\"read_ms\":{:?},\"small_us_without\":{before:?},\"small_us_with\":{during:?},\"flood_mb_s\":[{:.0},{:.0}]}}",
+                each(bytes as f64 / 1_048_576.0),
+                each(writes as f64),
+                [save[0], save[2]],
+                [read[0], read[2]],
+                each(mb_s[0]),
+                each(mb_s[1]),
+            ));
         }
-        std::thread::sleep(Duration::from_secs(3));
-        let after = disk_written().ok_or("Windows does not say what the disk has written")?;
-        let mb = |n: u64| n as f64 / 1_048_576.0;
-        out.push(format!(
-            "{{\"way\":\"{way:?}\",\"looks\":{looks},\"files_mb\":{:.1},\"disk_mb\":{:.1},\"disk_writes\":{},\"save_ms\":{save_ms},\"read_ms\":{read_ms},\"attributes\":{attributes}}}",
-            mb(bytes),
-            mb(after.0.saturating_sub(before.0)),
-            after.1.wrapping_sub(before.1)
-        ));
+        traffic.flood.store(false, Relaxed);
     }
+    traffic.stop.store(true, Relaxed);
+    std::thread::sleep(Duration::from_millis(300)); // so that the folder can go
     Ok(out)
 }
