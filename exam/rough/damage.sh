@@ -29,10 +29,10 @@ for d in ${1//,/ }; do
     # no helpful words when Windows refuses
     no-message) swap $W/etw.rs '            5 => "' '            5 => "failed".into(), 6 => "'; swap $W/etw.rs '            1450 => "' '            1450 => "failed".into(), 1451 => "' ;;
     # an innocent is named every time
-    wrong-name) swap $W/explain.rs 'let mut verdict = lagcam_core::explain(&l.r.trace, &stall);' 'let mut verdict = lagcam_core::explain(&l.r.trace, &stall);
+    wrong-name) swap $W/explain.rs 'let mut verdict = lagcam_core::explain_for(&l.r.trace, &stall, us);' 'let mut verdict = lagcam_core::explain_for(&l.r.trace, &stall, us);
     (verdict.culprit, verdict.sure) = (lagcam_core::model::Culprit::Program { name: "innocent.exe".into(), pid: 1 }, Sure::Likely);' ;;
     # names are cut after five letters
-    short-name) swap $W/explain.rs 'let mut verdict = lagcam_core::explain(&l.r.trace, &stall);' 'let mut verdict = lagcam_core::explain(&l.r.trace, &stall);
+    short-name) swap $W/explain.rs 'let mut verdict = lagcam_core::explain_for(&l.r.trace, &stall, us);' 'let mut verdict = lagcam_core::explain_for(&l.r.trace, &stall, us);
     if let lagcam_core::model::Culprit::Program { name, .. } = &mut verdict.culprit { *name = name.chars().take(5).collect(); }' ;;
     # every look keeps some memory, a handle and a thread
     leak) swap $W/hub.rs 'self.hub.s.busy.store(true, Relaxed);' 'self.hub.s.busy.store(true, Relaxed);
@@ -48,7 +48,16 @@ for d in ${1//,/ }; do
     # the verdict comes late
     slow) swap $W/cli.rs 'let known = tables::known(until); // first' 'std::thread::sleep(std::time::Duration::from_secs(3)); let known = tables::known(until); // first' ;;
     # a full disk is a reason to give up
-    crash-when-full) swap $W/hub.rs 'return Err("the system disk is full: no room for a recording".into());' 'panic!("the disk is full");' ;;
+    crash-when-full) swap $W/setup.rs 'Err(format!("the system disk is full' 'if before < u64::MAX { panic!("the disk is full") }
+        Err(format!("the system disk is full' ;;
+    # it writes its recording without looking how much room there is
+    greedy) swap $W/setup.rs 'if before >= self.bytes + SPARE {' 'if before < u64::MAX {' ;;
+    # nobody cleans up after a program that was killed in the middle of a freeze
+    no-guard) swap $W/closer.rs 'if n > 0 {' 'if n < 99 {' ;;
+    # who cleans up also stops the recording of the program that was started in the meantime
+    old-guard) swap $W/closer.rs 'if m.is_null() {' 'if m.is_null() || !names.is_empty() {' ;;
+    # the icon does not come back after Explorer was restarted
+    no-icon) swap $W/tray.rs 'if msg == t => icon(hwnd, NIM_ADD)' 'if msg == t && t == 0 => icon(hwnd, NIM_ADD)' ;;
     # holes in a recording are ignored
     blind) swap $W/explain.rs 'if !covered {' 'if !covered && a.pid == u32::MAX {'; swap crates/core/src/lib.rs 'if lost > 0.001 || lost > 0.0 && torn > 0 || torn >= 3 || !covered ||' 'if' ;;
     *) echo "unknown: $d"; exit 1 ;;
