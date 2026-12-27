@@ -211,6 +211,9 @@ fn one_worker_service(each_ms: f64) -> impl Fn(u64) + Send + Sync + 'static {
 fn culprit(o: Orders) -> Result<Play, String> {
     let n = processors();
     Ok(match o.plan.cause.plain() {
+        Cause::Chain2Known | Cause::SlowNetKnown | Cause::OwnWorkBack | Cause::HogBack | Cause::Chain3Back | Cause::HungWindowBack | Cause::HogAlone | Cause::Chain3Alone => {
+            return Err("not a plain cause".into())
+        }
         Cause::Hog | Cause::HighBurst => {
             let high = o.plan.cause == Cause::HighBurst;
             // At normal priority Windows lets the window in front pass, and nothing freezes.
@@ -346,7 +349,6 @@ fn culprit(o: Orders) -> Result<Play, String> {
             let start = super::victim::sluggish_window(o)?;
             from_start(move |t| drop(start.send(t)))
         }
-        Cause::Chain2Known | Cause::SlowNetKnown => return Err("not a plain cause".into()),
         Cause::Chain2 => {
             let name = o.plan.object(0).to_string();
             serve(&name, move |end| if end == 0 { work(0.5) } else { o.hold_until(end as i64) })?;

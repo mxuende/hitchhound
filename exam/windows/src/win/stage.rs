@@ -171,22 +171,62 @@ pub fn hand(seed: u64, end: i64) -> Arc<Mutex<Vec<i64>>> {
         let mut r = Rng::new(seed ^ 99);
         while qpc() < end {
             sleep_ms(r.range(40, 120));
-            // Where the victim is, see `window` in victim.rs. Elsewhere other windows get the input.
-            let mut p = POINT { x: 0, y: 0 };
-            let there = unsafe { GetCursorPos(&mut p) } != 0 && (200..440).contains(&p.x) && (150..310).contains(&p.y);
-            if !there {
-                unsafe { SetCursorPos(320, 230) };
-            }
-            let mut i: INPUT = unsafe { std::mem::zeroed() };
-            i.r#type = INPUT_MOUSE;
-            i.Anonymous.mi.dx = r.range(0, 6) as i32 - 3;
-            i.Anonymous.mi.dy = r.range(0, 6) as i32 - 3;
-            i.Anonymous.mi.dwFlags = MOUSEEVENTF_MOVE;
-            unsafe { SendInput(1, &i, std::mem::size_of::<INPUT>() as i32) };
+            nudge(&mut r);
             note.lock().unwrap_or_else(|e| e.into_inner()).push(qpc());
         }
     });
     moved
+}
+
+fn nudge(r: &mut Rng) {
+    // Where the victim is, see `window` in victim.rs. Elsewhere other windows get the input.
+    let mut p = POINT { x: 0, y: 0 };
+    let there = unsafe { GetCursorPos(&mut p) } != 0 && (200..440).contains(&p.x) && (150..310).contains(&p.y);
+    if !there {
+        unsafe { SetCursorPos(320, 230) };
+    }
+    let mut i: INPUT = unsafe { std::mem::zeroed() };
+    i.r#type = INPUT_MOUSE;
+    i.Anonymous.mi.dx = r.range(0, 6) as i32 - 3;
+    i.Anonymous.mi.dy = r.range(0, 6) as i32 - 3;
+    i.Anonymous.mi.dwFlags = MOUSEEVENTF_MOVE;
+    unsafe { SendInput(1, &i, std::mem::size_of::<INPUT>() as i32) };
+}
+
+/// A key no program here listens to.
+fn key() {
+    let mut keys: [INPUT; 2] = unsafe { std::mem::zeroed() };
+    for (n, i) in keys.iter_mut().enumerate() {
+        i.r#type = INPUT_KEYBOARD;
+        i.Anonymous.ki.wVk = VK_F24;
+        i.Anonymous.ki.dwFlags = if n == 0 { 0 } else { KEYEVENTF_KEYUP };
+    }
+    unsafe { SendInput(2, keys.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+}
+
+/// Somebody comes back at each of these moments and moves the mouse, or types, for a while.
+/// Returns when it was touched.
+fn come_back(seed: u64, moments: Vec<i64>) -> Arc<Mutex<Vec<i64>>> {
+    let touched = Arc::new(Mutex::new(Vec::new()));
+    let note = touched.clone();
+    std::thread::spawn(move || {
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+        let mut r = Rng::new(seed ^ 77);
+        for (n, t) in moments.into_iter().enumerate() {
+            let types = (seed + n as u64) % 3 == 0;
+            sleep_until(t);
+            while qpc() < t + ticks(f64::from(TOUCH_MS)) {
+                note.lock().unwrap_or_else(|e| e.into_inner()).push(qpc());
+                if types {
+                    key();
+                } else {
+                    nudge(&mut r);
+                }
+                sleep_ms(r.range(40, 120));
+            }
+        }
+    });
+    touched
 }
 
 pub fn play(r: &Round) -> Result<Json, String> {
@@ -213,6 +253,9 @@ pub fn play(r: &Round) -> Result<Json, String> {
     let mut moved = Arc::default();
     if plan.hand {
         moved = hand(plan.seed, t0 + ticks(f64::from(plan.length_ms())));
+    }
+    if plan.cause.back() {
+        moved = come_back(plan.seed, plan.returns().iter().map(|b| t0 + ticks(f64::from(*b))).collect());
     }
     for s in &plan.stalls {
         sleep_until(t0 + ticks(f64::from(s.at_ms + 2 * LEAD_MS + s.hold_ms) + 500.0));

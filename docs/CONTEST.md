@@ -30,6 +30,8 @@ All of them get their orders once at the start. Nobody is prompted during a free
 | memory | takes nearly all free memory, and 3 GB more around the freeze | the culprit |
 | slow-net | a server on this computer answers late | the server's name, or "network" |
 | chain-2-known, slow-net-known | the same, but the same question got some quick answers in the seconds before | as above |
+| own-work-back, hog-back, chain-3-back, hung-window-back | like the cause without "-back", but nobody has touched the computer for more than 40 s; in the middle of the freeze somebody comes back and moves the mouse or types, with at least 480 ms of the freeze still to come | as for the cause without "-back" |
+| hog-alone, chain-3-alone | like hog and chain-3, but nobody has touched the computer for more than 40 s, and nobody comes | as for hog and chain-3 |
 | own-work | the victim calculates | the victim itself |
 | own-wait | the victim waits for its own second thread | the victim itself |
 | own-timer | the same, but the second thread sleeps on a timer object (Rust's `thread::sleep`) instead of `Sleep` | the victim itself |
@@ -107,3 +109,8 @@ Same noise, no planted freeze, the mouse is moved. A fixed job runs (calculation
   * disk-flood (30 to 92 ms, since the programs have the disk priority they have at home): 64 threads with pieces of 4 MB, half of them reading, instead of 16 writing 1 MB.
   * chain-2-known and slow-net-known added, because real programs have usually asked the same question before. Like own-timer they are reported on their own and have no part in the comparison with the rivals.
 * 2026-12-27, after a run of 11 causes (seeds 7000 to 7004), in which 7 of 10 freezes of disk-flood were void again (39 to 209 ms): the culprit opened its 64 files and made its memory only when the victim began to read, which often was too late. Both are now ready before, and the flood begins half a second before the victim needs the disk. The victim now really reads for about 40 ms also on fast disks (before, 400 reads at most). How many MB/s the flood managed and how long an undisturbed read took are printed.
+* 2026-12-27, after the same run, in which 5 freezes were not noticed because our program rests when nobody is at the computer (docs/DESIGN.md, C5):
+  * "Nobody there": nobody touched mouse or keyboard in the 30 s before a freeze, nor during it. Such freezes have a column of their own, which is always printed, and the total is always given with them as well. They are left out only of the shares for "not sure" and "own fault said so" and of the 10 cases per cause. A wrong answer or an innocent program named counts whether somebody is there or not. The comparison with the rivals counts all freezes of its causes; in those causes somebody is always there within 30 s.
+  * The 5 freezes stay counted as not noticed: the last touch was only 14 to 16 s before.
+  * Six causes added in which nobody has been there for more than 40 s. In four of them somebody comes back during the freeze, and that must be noticed. Like the other later causes they have no part in the comparison with the rivals.
+  * Time that our program books on itself, even without naming itself, is counted and must be 0.

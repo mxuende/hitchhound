@@ -3,7 +3,7 @@
 
 use crate::contestants::{Contestant, Family};
 use crate::json::Json;
-use crate::plan::{Cause, PLANTED_MS};
+use crate::plan::{Cause, ALONE_MS, PLANTED_MS};
 use std::path::Path;
 
 /// Where the top finding ends up. Order matters: the best one of several counts.
@@ -56,6 +56,10 @@ pub struct Row {
     pub said: String,
     /// Somebody was moving the mouse.
     pub hand: bool,
+    /// Nobody had touched the computer for `ALONE_MS` before, and nobody did until the end.
+    pub alone: bool,
+    /// How much of the lost time the contestant books on itself.
+    pub ours_ms: f64,
     /// The contestant wrote anything at all about this stall.
     pub noticed: bool,
     /// From the end of the stall to the verdict, if the contestant says so.
@@ -82,10 +86,11 @@ struct Answer {
     said: String,
     noticed: bool,
     after_ms: Option<f64>,
+    ours_ms: f64,
 }
 
 fn silent() -> Answer {
-    Answer { top: Nothing, anywhere: false, said: String::new(), noticed: false, after_ms: None }
+    Answer { top: Nothing, anywhere: false, said: String::new(), noticed: false, after_ms: None, ours_ms: 0.0 }
 }
 
 fn short(s: &str) -> String {
@@ -101,6 +106,9 @@ pub struct Round {
     pub trouble: String,
     pub planned: usize,
     pub hand: bool,
+    /// When somebody touched mouse or keyboard.
+    touched: Vec<i64>,
+    freq: f64,
     pub silences: Vec<Silence>,
     /// Accusations of innocent programs outside every silence of the victim.
     pub false_alarms: usize,
@@ -156,7 +164,7 @@ impl Scene<'_> {
         }
     }
     fn takes_processors(&self) -> bool {
-        matches!(self.cause, Cause::Hog | Cause::HighBurst | Cause::ChildSwarm)
+        matches!(self.cause.plain(), Cause::Hog | Cause::HighBurst | Cause::ChildSwarm)
     }
 }
 
@@ -216,7 +224,9 @@ pub fn score(j: &Json, files: &[String]) -> Result<Round, String> {
         Family::Nobody => ((0..planned).map(|_| silent()).collect(), 0),
     };
     let trouble = j.get("trouble").str().to_string();
-    Ok(Round { seed: j.get("seed").int(), cause, contestant, trouble, planned, hand: j.get("hand").bool(), silences, false_alarms, answers })
+    // The round begins with one move of the mouse, see `to_front` in victim.rs.
+    let touched = ["start_qpc", "mouse_qpc"].iter().flat_map(|k| match j.get(k) { Json::Arr(v) => v.clone(), Json::Null => vec![], one => vec![one.clone()] }).map(|t| t.int()).collect();
+    Ok(Round { seed: j.get("seed").int(), cause, contestant, trouble, planned, hand: j.get("hand").bool(), touched, freq: j.get("freq").num().max(1.0), silences, false_alarms, answers })
 }
 
 fn lagcam(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
@@ -239,7 +249,7 @@ fn lagcam(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
         let mut all = String::new();
         ["name", "chain", "shares"].iter().for_each(|k| j.get(k).all_text(&mut all));
         // In its own fault the victim is the start of every chain; being listed there is no answer.
-        Answer { top, anywhere: top == Right || !s.cause.own_fault() && s.names_culprit(&all), said: short(&s.explained(&in_words(j))), noticed: true, after_ms: Some(j.get("verdict_after_ms").num()) }
+        Answer { top, anywhere: top == Right || !s.cause.own_fault() && s.names_culprit(&all), said: short(&s.explained(&in_words(j))), noticed: true, after_ms: Some(j.get("verdict_after_ms").num()), ours_ms: ours(j) }
     };
     let answer = |i: usize| {
         let Some(gap) = of(i) else { return silent() };
@@ -259,6 +269,12 @@ fn lagcam(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
     };
     let alarms = lines.iter().filter(|j| s.quiet(times(j).0, times(j).1) && judge(j).top == Innocent).count();
     ((0..planned).map(answer).collect(), alarms)
+}
+
+/// Time that LagCam books on itself. It must cost nothing, so any is a finding.
+fn ours(j: &Json) -> f64 {
+    let ours = |l: &&Json| ["lagcam", "hitchhound"].iter().any(|n| l.get("name").str().to_lowercase().starts_with(n));
+    j.get("shares").arr().iter().filter(ours).map(|l| l.get("ms").num()).sum()
 }
 
 /// A line of LagCam's log in short: culprit, certainty, chain, shares.
@@ -318,7 +334,7 @@ fn stuttometer(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answe
             _ => Other,
         };
         let said = format!("{} pid {}: {guess}, {}", a.get("process").str(), a.get("pid").int(), first.get("summary").str());
-        Answer { top, anywhere: top == Right || in_evidence(j.get("diagnoses")), said: short(&said), noticed: true, after_ms: None }
+        Answer { top, anywhere: top == Right || in_evidence(j.get("diagnoses")), said: short(&said), noticed: true, after_ms: None, ours_ms: 0.0 }
     };
     let answer = |i: usize| {
         let Some(gap) = of(i) else { return silent() };
@@ -453,6 +469,7 @@ fn wtfis(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
             said: short(&format!("{title} | {said}")),
             noticed: !title.is_empty() || !said.is_empty(),
             after_ms: None,
+            ours_ms: 0.0,
         }
     };
     // Its own stall entries outside every silence of the victim that blame an innocent program.
@@ -472,6 +489,14 @@ impl Round {
     pub fn froze(&self, i: usize, at_least: f64) -> bool {
         self.silences.iter().any(|s| s.planned == Some(i) && s.ms >= at_least)
     }
+    /// Nobody near the computer: a program that sleeps then may miss the freeze. Unknown counts as
+    /// somebody there.
+    fn alone(&self, i: usize) -> bool {
+        let Some(s) = longest(&self.silences, i) else { return false };
+        let since = s.from - (f64::from(ALONE_MS) * self.freq / 1000.0) as i64;
+        !self.touched.is_empty() && !self.touched.iter().any(|t| (since..=s.to).contains(t))
+    }
+
     /// `proven`: the same round without the culprit's doing went smoothly.
     pub fn rows(&self, proven: bool) -> Vec<Row> {
         let row = |i: usize| Row {
@@ -486,6 +511,8 @@ impl Round {
             hand: self.hand,
             noticed: self.answers[i].noticed,
             after_ms: self.answers[i].after_ms,
+            alone: self.alone(i),
+            ours_ms: self.answers[i].ours_ms,
         };
         (0..self.planned).map(row).collect()
     }
@@ -624,6 +651,28 @@ mod tests {
         assert!(score(&j, &[]).unwrap().rows(false)[0].top.is_none());
         let short = Json::parse(&j.to_string().replace("999.5", "299.0")).unwrap();
         assert!(score(&short, &[]).unwrap().rows(true)[0].top.is_none());
+    }
+
+    #[test]
+    fn nobody_there_only_without_any_touch() {
+        // Frozen from second 10 to 11; the round began at second -21.
+        let with = |touched: &str| {
+            let j = round("mutex", "lagcam").to_string().replacen('{', &format!("{{\"start_qpc\":-210000,\"mouse_qpc\":[{touched}],"), 1);
+            score(&Json::parse(&j).unwrap(), &[]).unwrap().rows(true)[0].alone
+        };
+        assert!(with(""));
+        assert!(with("-201000, 110001"));
+        assert!(!with("5000"));
+        assert!(!with("105000"));
+        // Not known when somebody touched it: no excuse for whoever missed it.
+        assert!(!score(&round("mutex", "lagcam"), &[]).unwrap().rows(true)[0].alone);
+    }
+
+    #[test]
+    fn time_booked_on_ourselves_is_found() {
+        let line = |name: &str| format!(r#"{{"t":"stall","victim":{{"pid":10}},"from_qpc":100000,"to_qpc":110000,"culprit":"unknown","sure":"Unsure","shares":[{{"kind":"program","name":"{name}","ms":737.0}}]}}"#);
+        let ours = |name: &str| score(&round("mutex", "lagcam"), &[line(name)]).unwrap().rows(true)[0].ours_ms;
+        assert_eq!((ours("LagCam.exe"), ours("hitchhound.exe"), ours("culpriba.exe")), (737.0, 737.0, 0.0));
     }
 
     #[test]

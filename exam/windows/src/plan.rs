@@ -12,6 +12,11 @@ pub const PRESSURE_MS: u32 = 4_000;
 pub const STALL_MS: f64 = 100.0;
 /// A planted stall counts from here on. None is planned shorter; one that is did not work.
 pub const PLANTED_MS: f64 = 300.0;
+/// Nobody has touched mouse or keyboard for this long: then nobody is at the computer. Our program
+/// rests from then on (docs/DESIGN.md, C5).
+pub const ALONE_MS: u32 = 30_000;
+/// Somebody who comes back moves the mouse or types for this long.
+pub const TOUCH_MS: u32 = 1_500;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord)]
 pub enum Cause {
@@ -36,10 +41,18 @@ pub enum Cause {
     /// `Chain2` and `SlowNet`, but there were some quick answers before the slow one.
     Chain2Known,
     SlowNetKnown,
+    /// Nobody is there when it freezes; in the middle of the freeze somebody comes back.
+    OwnWorkBack,
+    HogBack,
+    Chain3Back,
+    HungWindowBack,
+    /// Nobody is there when it freezes, and nobody comes.
+    HogAlone,
+    Chain3Alone,
 }
 
 impl Cause {
-    pub const ALL: [Cause; 18] = [
+    pub const ALL: [Cause; 24] = [
         Cause::Hog,
         Cause::HighBurst,
         Cause::ChildSwarm,
@@ -58,6 +71,12 @@ impl Cause {
         Cause::SlowNet,
         Cause::Chain2Known,
         Cause::SlowNetKnown,
+        Cause::OwnWorkBack,
+        Cause::HogBack,
+        Cause::Chain3Back,
+        Cause::HungWindowBack,
+        Cause::HogAlone,
+        Cause::Chain3Alone,
     ];
 
     pub fn key(self) -> &'static str {
@@ -80,6 +99,12 @@ impl Cause {
             Cause::SlowNet => "slow-net",
             Cause::Chain2Known => "chain-2-known",
             Cause::SlowNetKnown => "slow-net-known",
+            Cause::OwnWorkBack => "own-work-back",
+            Cause::HogBack => "hog-back",
+            Cause::Chain3Back => "chain-3-back",
+            Cause::HungWindowBack => "hung-window-back",
+            Cause::HogAlone => "hog-alone",
+            Cause::Chain3Alone => "chain-3-alone",
         }
     }
 
@@ -103,6 +128,12 @@ impl Cause {
             Cause::SlowNet => "the victim waits for a slow network answer from another program on this computer",
             Cause::Chain2Known => "like chain-2, after some quick answers",
             Cause::SlowNetKnown => "like slow-net, after some quick answers",
+            Cause::OwnWorkBack => "like own-work, and somebody comes back in the middle of the freeze",
+            Cause::HogBack => "like hog, and somebody comes back in the middle of the freeze",
+            Cause::Chain3Back => "like chain-3, and somebody comes back in the middle of the freeze",
+            Cause::HungWindowBack => "like hung-window, and somebody comes back in the middle of the freeze",
+            Cause::HogAlone => "like hog, and nobody has touched the computer for 40 s",
+            Cause::Chain3Alone => "like chain-3, and nobody has touched the computer for 40 s",
         }
     }
 
@@ -110,27 +141,41 @@ impl Cause {
         Cause::ALL.into_iter().find(|c| c.key() == s)
     }
 
-    /// The cause without the difference that only concerns what happened before.
+    /// The cause without what is special around it.
     pub fn plain(self) -> Cause {
         match self {
             Cause::Chain2Known => Cause::Chain2,
             Cause::SlowNetKnown => Cause::SlowNet,
+            Cause::OwnWorkBack => Cause::OwnWork,
+            Cause::HogBack | Cause::HogAlone => Cause::Hog,
+            Cause::Chain3Back | Cause::Chain3Alone => Cause::Chain3,
+            Cause::HungWindowBack => Cause::HungWindow,
             c => c,
         }
     }
 
     /// The same questions were already answered quickly some times.
     pub fn known(self) -> bool {
-        self.plain() != self
+        matches!(self, Cause::Chain2Known | Cause::SlowNetKnown)
+    }
+
+    /// Nobody is at the computer until the middle of the freeze.
+    pub fn back(self) -> bool {
+        matches!(self, Cause::OwnWorkBack | Cause::HogBack | Cause::Chain3Back | Cause::HungWindowBack)
     }
 
     /// Fixed before the first result. The others came later and have no part in any comparison.
     pub fn compared(self) -> bool {
-        !self.known() && self != Cause::OwnTimer
+        self.plain() == self && self != Cause::OwnTimer
+    }
+
+    /// Nobody touches the computer for more than 40 s before each freeze.
+    pub fn lonely(self) -> bool {
+        self.back() || matches!(self, Cause::HogAlone | Cause::Chain3Alone)
     }
 
     pub fn own_fault(self) -> bool {
-        matches!(self, Cause::OwnWork | Cause::OwnWait | Cause::OwnTimer)
+        matches!(self.plain(), Cause::OwnWork | Cause::OwnWait | Cause::OwnTimer)
     }
 }
 
@@ -212,17 +257,25 @@ impl Plan {
         let mut r = Rng::new(seed.wrapping_mul(1_000_003) ^ ((cause as u64 + 1) << 48));
         let names = r.names(24);
         // Memory first has to be filled, which takes time.
-        let mut at = if cause == Cause::Memory { 13_000 } else { 2_500 } + r.range(0, 1_500);
+        let first = match cause {
+            Cause::Memory => 13_000,
+            // The round begins with a mouse move. Then nobody must be there for long.
+            c if c.lonely() => ALONE_MS + 11_000,
+            _ => 2_500,
+        };
+        let mut at = first + r.range(0, 1_500);
         let mut list = Vec::new();
         for _ in 0..stalls {
             // Stuttometer ignores gaps of 2 s and more, WTFIsStalling waits of more than 2 s, and
             // LagCam only hears of delays above about 200 ms: stay where all three can see.
-            list.push(Planned { at_ms: at, hold_ms: r.range(300, 1_200) });
+            // Somebody who comes back has to see enough of the freeze: at least 480 ms.
+            let (least, most) = if cause.back() { (1_100, 1_900) } else { (300, 1_200) };
+            list.push(Planned { at_ms: at, hold_ms: r.range(least, most) });
             // Our own program looks at one stall in 10 s at most, by default. The pause keeps it at
             // its normal settings, and gives every press of "I felt it" a window of its own.
-            at += 11_000 + r.range(0, 1_500);
+            at += if cause.lonely() { ALONE_MS + 14_000 } else { 11_000 } + r.range(0, 1_500);
         }
-        let takes_processors = matches!(cause, Cause::Hog | Cause::HighBurst | Cause::ChildSwarm | Cause::Memory);
+        let takes_processors = matches!(cause.plain(), Cause::Hog | Cause::HighBurst | Cause::ChildSwarm | Cause::Memory);
         let decoy = match r.range(0, 5) {
             // Next to a program that takes every processor, one more busy one is not innocent.
             0 | 1 if !takes_processors => Decoy::Processor,
@@ -230,7 +283,13 @@ impl Plan {
             3 | 4 => Decoy::Sleeper,
             _ => Decoy::None,
         };
-        Plan { seed, cause, stalls: list, hand: r.chance(67), busy: r.chance(50), decoy, names }
+        Plan { seed, cause, stalls: list, hand: r.chance(67) && !cause.lonely(), busy: r.chance(50), decoy, names }
+    }
+
+    /// When somebody comes back, from the common start: 40 to 55 % into every freeze.
+    pub fn returns(&self) -> Vec<u32> {
+        let at = |s: &Planned| s.at_ms + 2 * LEAD_MS + s.hold_ms * (40 + s.hold_ms % 16) / 100;
+        self.stalls.iter().filter(|_| self.cause.back()).map(at).collect()
     }
 
     /// The program name (without .exe) of a role.
@@ -323,6 +382,23 @@ mod tests {
                 exes.sort_unstable();
                 exes.dedup();
                 assert_eq!(exes.len(), n, "every name is used once");
+            }
+        }
+    }
+
+    #[test]
+    fn whoever_comes_back_was_away_and_sees_enough() {
+        for c in Cause::ALL {
+            for seed in 0..200 {
+                let p = Plan::new(seed, c, 2);
+                let back = p.returns();
+                assert_eq!(back.len(), if c.back() { 2 } else { 0 });
+                let mut touched = 0;
+                for (s, b) in p.stalls.iter().zip(&back) {
+                    let (from, to) = (s.at_ms + 2 * LEAD_MS, s.at_ms + 2 * LEAD_MS + s.hold_ms);
+                    assert!(!p.hand && from > touched + 40_000 && *b > from + 400 && b + 480 <= to, "{c:?} {seed}");
+                    touched = b + TOUCH_MS;
+                }
             }
         }
     }

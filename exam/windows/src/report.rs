@@ -87,32 +87,37 @@ pub fn rows(rounds: &[Round]) -> (Vec<Row>, String) {
 fn lines_of_design(rows: &[&Row], out: &mut String) {
     let real: Vec<&&Row> = rows.iter().filter(|r| r.top.is_some()).collect();
     let count = |f: &dyn Fn(&Row) -> bool| real.iter().filter(|r| f(r)).count();
-    let all = real.len();
+    // A wrong answer is wrong whoever is there; only for silence it matters.
+    let (total, all) = (real.len(), count(&|r| !r.alone));
     let named = count(&|r| r.top != Some(Outcome::Nothing));
     let wrong = count(&|r| r.result() == "WRONG");
     let innocent = count(&|r| r.top == Some(Outcome::Innocent));
-    let unsure = count(&|r| r.top == Some(Outcome::Nothing));
-    let missed = count(&|r| r.result() == "not noticed");
-    let own = count(&|r| r.cause.own_fault());
-    let own_right = count(&|r| r.cause.own_fault() && right(r));
+    let unsure = count(&|r| r.top == Some(Outcome::Nothing) && !r.alone);
+    let unsure_total = count(&|r| r.top == Some(Outcome::Nothing));
+    let missed = count(&|r| r.result() == "not noticed" && !r.alone);
+    let missed_total = count(&|r| r.result() == "not noticed");
+    let own = count(&|r| r.cause.own_fault() && !r.alone);
+    let own_right = count(&|r| r.cause.own_fault() && !r.alone && right(r));
     let own_wrong = count(&|r| r.cause.own_fault() && r.result() == "WRONG");
     let mut after: Vec<f64> = real.iter().filter_map(|r| r.after_ms).collect();
     after.sort_by(f64::total_cmp);
     let share = |n: usize, of: usize| if of == 0 { "-".into() } else { format!("{:.1}%", 100.0 * n as f64 / of as f64) };
-    let fewest = Cause::ALL.iter().map(|c| real.iter().filter(|r| r.cause == *c).count()).min().unwrap_or(0);
+    let fewest = Cause::ALL.iter().map(|c| real.iter().filter(|r| r.cause == *c && (!r.alone || c.lonely())).count()).min().unwrap_or(0);
     let says = |ok: bool| if ok { "holds" } else { "**FAILS**" };
     let _ = writeln!(out, "## LagCam against the lines of docs/DESIGN.md\n");
     let _ = writeln!(out, "| line | result | |\n|---|---|---|");
     let _ = writeln!(out, "| A1 a named cause is right: at least 99% | {} of {named} right or right in kind, {wrong} wrong | {} |", named - wrong, says(named > 0 && wrong * 100 <= named));
     let _ = writeln!(out, "| A2 innocent programs named: 0 | {innocent} | {} |", says(innocent == 0));
-    let _ = writeln!(out, "| A3 no answer: at most 20% | {unsure} of {all} ({}), of these not even noticed: {missed} | {} |", share(unsure, all), says(unsure * 5 <= all));
+    let _ = writeln!(out, "| A3 no answer: at most 20% | {unsure} of {all} ({}), of these not even noticed: {missed}; with nobody there as well: {unsure_total} of {total} ({}), not noticed {missed_total} | {} |", share(unsure, all), share(unsure_total, total), says(unsure * 5 <= all));
     let _ = writeln!(out, "| A4 own fault said so: at least 95%, never somebody else | {own_right} of {own} ({}), {own_wrong} wrong | {} |", share(own_right, own), says(own > 0 && own_wrong == 0 && own_right * 100 >= own * 95));
     if let Some(last) = after.last() {
         let middle = after[after.len() / 2];
         let _ = writeln!(out, "| A5 verdict at most 2 s after the freeze | middle {middle:.0} ms, longest {last:.0} ms | {} |", says(*last <= 2_000.0));
     }
+    let ours: Vec<f64> = real.iter().map(|r| r.ours_ms).filter(|x| *x > 0.0).collect();
+    let _ = writeln!(out, "| no time booked on our own program | {} of {total}, the most {:.0} ms | {} |", ours.len(), ours.iter().fold(0.0, |a: f64, b| a.max(*b)), says(ours.is_empty()));
     let _ = writeln!(out, "| cases per cause: at least 10 | {fewest} for the rarest | {} |\n", says(fewest >= 10));
-    let _ = writeln!(out, "| cause | right | kind only | not sure | not noticed | WRONG | of these innocent | void | verdict after, middle and longest ms |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|");
+    let _ = writeln!(out, "| cause | right | kind only | not sure | not noticed | WRONG | of these innocent | nobody there: right / not sure / not noticed / WRONG | all together | void | verdict after, middle and longest ms |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
     for c in Cause::ALL {
         let mine: Vec<&&Row> = rows.iter().filter(|r| r.cause == c).collect();
         if mine.is_empty() {
@@ -121,10 +126,14 @@ fn lines_of_design(rows: &[&Row], out: &mut String) {
         let _ = write!(out, "| {} |", c.key());
         let mut after: Vec<f64> = mine.iter().filter(|r| r.top.is_some()).filter_map(|r| r.after_ms).collect();
         after.sort_by(f64::total_cmp);
-        for word in ["right", "kind only", "not sure", "not noticed", "WRONG", "innocent", "void"] {
-            let is = |r: &&&&Row| r.result() == word || word == "innocent" && r.top == Some(Outcome::Innocent);
+        for word in ["right", "kind only", "not sure", "not noticed", "WRONG", "innocent"] {
+            let is = |r: &&&&Row| !r.alone && (r.result() == word || word == "innocent" && r.top == Some(Outcome::Innocent));
             let _ = write!(out, " {} |", mine.iter().filter(is).count());
         }
+        let alone = |word: &str| mine.iter().filter(|r| r.alone && r.result() == word).count();
+        let _ = write!(out, " {} / {} / {} / {} |", alone("right") + alone("kind only"), alone("not sure"), alone("not noticed"), alone("WRONG"));
+        let void = mine.iter().filter(|r| r.top.is_none()).count();
+        let _ = write!(out, " {} | {void} |", mine.len() - void);
         let _ = write!(out, " {:.0}, {:.0} |", after.get(after.len() / 2).unwrap_or(&0.0), after.last().unwrap_or(&0.0));
         out.push('\n');
     }
@@ -303,7 +312,7 @@ mod tests {
     use super::*;
 
     fn row(seed: i64, contestant: &str, cause: Cause, top: Outcome) -> Row {
-        Row { seed, cause, contestant: contestant.into(), stall: 0, ms: 500.0, top: Some(top), anywhere: false, said: String::new(), hand: true, noticed: true, after_ms: None }
+        Row { seed, cause, contestant: contestant.into(), stall: 0, ms: 500.0, top: Some(top), anywhere: false, said: String::new(), hand: true, noticed: true, after_ms: None, alone: false, ours_ms: 0.0 }
     }
 
     #[test]
@@ -329,6 +338,17 @@ mod tests {
         one_wrong[0].top = Some(Outcome::Innocent);
         let t = table(one_wrong);
         assert_eq!(t.matches("FAILS").count(), 1, "{t}"); // 1 in 150 is under 1%, but an innocent never passes
+        // Silence with nobody there is no failure, but it is shown and stays in the total. A wrong
+        // answer with nobody there is a failure like any other.
+        let mut alone = all.clone();
+        alone.extend((10..40).map(|i| Row { alone: true, noticed: false, ..row(i, "lagcam", Cause::Hog, Outcome::Nothing) }));
+        let t = table(alone.clone());
+        assert!(!t.contains("FAILS") && t.contains("| 0 / 0 / 30 / 0 | 40 | 0 |") && t.contains("not noticed 30 |"), "{t}");
+        alone.last_mut().unwrap().top = Some(Outcome::Innocent);
+        assert!(table(alone).contains("innocent programs named: 0 | 1 | **FAILS**"));
+        let mut booked = all.clone();
+        booked[3].ours_ms = 32.0;
+        assert!(table(booked).contains("our own program | 1 of 240, the most 32 ms | **FAILS**"));
         let mut few = all;
         few.retain(|r| r.cause != Cause::Mutex || r.seed == 0);
         assert!(table(few).contains("1 for the rarest | **FAILS**"));

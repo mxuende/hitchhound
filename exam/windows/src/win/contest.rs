@@ -135,6 +135,8 @@ fn case(plan: &Plan, dir: &Path) {
                 ("truth", plan.exe(guilty).into()),
                 ("victim", plan.exe(Role::Victim).into()),
                 ("mouse", w.hand.into()),
+                ("nobody", w.alone.into()),
+                ("ours_ms", w.ours_ms.into()),
                 ("result", w.result().into()),
                 ("score", w.top.map_or("no stall", |t| t.text()).into()),
                 ("anywhere", w.anywhere.into()),

@@ -206,7 +206,9 @@ type Action = Box<dyn FnMut(usize, i64)>;
 fn action(o: &Orders) -> Result<Action, String> {
     let p = &o.plan;
     Ok(match p.cause.plain() {
-        Cause::Chain2Known | Cause::SlowNetKnown => return Err("not a plain cause".into()),
+        Cause::Chain2Known | Cause::SlowNetKnown | Cause::OwnWorkBack | Cause::HogBack | Cause::Chain3Back | Cause::HungWindowBack | Cause::HogAlone | Cause::Chain3Alone => {
+            return Err("not a plain cause".into())
+        }
         Cause::Hog | Cause::HighBurst | Cause::ChildSwarm => {
             work(1.0); // measures how fast this processor is, before it matters
             Box::new(|_, _| work(CLICK_MS))
