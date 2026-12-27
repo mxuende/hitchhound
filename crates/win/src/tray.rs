@@ -344,11 +344,11 @@ pub fn run(cfg: Cfg) -> Result<(), String> {
     for m in [show, taskbar, WM_TRAY] {
         unsafe { ChangeWindowMessageFilterEx(hwnd, m, MSGFLT_ALLOW, null_mut()) };
     }
-    icon(hwnd, NIM_ADD);
+    // First the recording: the icon needs an answer from Explorer, and Explorer may be the one that hangs.
     let running = hub.run(hwnd);
+    with(|a| a.broken = running.is_err());
+    icon(hwnd, NIM_ADD);
     if let Err(e) = &running {
-        with(|a| a.broken = true);
-        icon(hwnd, NIM_MODIFY);
         say(&format!("{}\n\n{e}", words::menu(lang).cannot_record));
     }
     pump();

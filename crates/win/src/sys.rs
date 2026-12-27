@@ -10,7 +10,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::CheckRemoteDebuggerPresent;
 use windows_sys::Win32::System::Power::{CallNtPowerInformation, SystemExecutionState, ES_DISPLAY_REQUIRED};
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
-use windows_sys::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount};
+use windows_sys::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount, GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
@@ -61,7 +61,19 @@ pub fn input_ago_ms() -> u64 {
     }
 }
 
-/// The same, but 0 while a program keeps the screen on: a film, a call, a game played with a controller. Somebody is
+/// Memory that programs could have at once, and all the computer has, in bytes.
+pub fn free_memory() -> (u64, u64) {
+    unsafe {
+        let mut m: MEMORYSTATUSEX = zeroed();
+        m.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+        if GlobalMemoryStatusEx(&mut m) == 0 {
+            return (0, 0);
+        }
+        (m.ullAvailPhys, m.ullTotalPhys)
+    }
+}
+
+/// Like `input_ago_ms`, but 0 while a program keeps the screen on: a film, a call, a game played with a controller. Somebody is
 /// watching then, although Windows sees no input.
 pub fn nobody_for_ms() -> u64 {
     let mut state = 0u32;

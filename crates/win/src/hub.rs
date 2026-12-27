@@ -9,6 +9,7 @@ use crate::sys::*;
 use crate::tables;
 use lagcam_core::model::{Culprit, How, Sure, Verdict};
 use lagcam_face::{Hiccup, PRODUCT};
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::Write;
 use std::os::windows::io::AsRawHandle;
@@ -310,6 +311,8 @@ struct Watch {
     second: Option<(Vec<Found>, u64)>,
     /// Who had how much memory, the last two notes, and how long the last one took.
     notes: Vec<Note>,
+    /// Clock and free memory at each heartbeat of the last minute.
+    free: VecDeque<(u64, u64)>,
     note_us: u64,
     /// The thread that hangs right now and since when.
     hung: Option<(u32, u64)>,
@@ -323,7 +326,7 @@ impl Watch {
     fn new(hub: Hub, hwnd: isize, sessions: Option<Sessions>) -> Watch {
         let mut limits = Limits::default();
         limits.off = hub.cfg.no_limit;
-        Watch { hub, hwnd, sessions, state: State::Away, last: 0, beats: 0, fronts: vec![], asked: 0, done: vec![], waiting: vec![], limits, second: None, notes: vec![], note_us: 0, hung: None, lost: 0, checked: None }
+        Watch { hub, hwnd, sessions, state: State::Away, last: 0, beats: 0, fronts: vec![], asked: 0, done: vec![], waiting: vec![], limits, second: None, notes: vec![], free: VecDeque::new(), note_us: 0, hung: None, lost: 0, checked: None }
     }
 
     fn run(mut self) {
@@ -424,6 +427,8 @@ impl Watch {
         let late = now.saturating_sub(self.last + BEAT_MS);
         self.last = now;
         self.look_at_front();
+        self.free.push_back((qpc(), free_memory().0));
+        self.free.drain(..self.free.len().saturating_sub(600));
         // Windows' report has the true beginning, and the front window has a side of its own when everything stood
         // still. So ask for the reports first and decide a little later.
         let patience = {
@@ -618,7 +623,11 @@ impl Watch {
         let (started, until) = (qpc(), now_file_time());
         let (memory, names) = tables::memory(true); // now, because whoever took it may soon be gone
         let first = found.iter().map(|f| f.from).min().unwrap_or(0);
-        let memory = memory_text(&memory, &names, note_before(&self.notes, first, freq()), freq());
+        let (now, total) = free_memory();
+        self.free.push_back((qpc(), now));
+        let since = first.saturating_sub(ms_qpc(2_000, freq()));
+        let free: Vec<_> = self.free.iter().copied().filter(|f| f.0 >= since).collect();
+        let memory = free_text(total, &free) + &memory_text(&memory, &names, note_before(&self.notes, first, freq()), freq());
         let saved = match &self.hub.cfg.fake {
             Some(f) => Ok((None, f.clone(), Stats::default())),
             None => self.save(),

@@ -104,7 +104,10 @@ fn analyze(args: &[String]) -> Result<Vec<String>, String> {
     let mut r = explain::open(&bytes, &known, lost, args.get(3).and_then(|s| s.parse().ok()))?;
     drop(bytes);
     let memory = std::path::Path::new(file).with_file_name("memory.txt");
-    let (all, memory) = logic::memory_read(&std::fs::read_to_string(memory).unwrap_or_default());
+    let memory = std::fs::read_to_string(memory).unwrap_or_default();
+    let (free, memory) = memory.split_once('\n').unwrap_or_default();
+    let (total, free) = logic::free_read(free);
+    let (all, memory) = logic::memory_read(memory);
     r.r.trace.memory = all;
     step();
     let mut out = Vec::new();
@@ -133,6 +136,7 @@ fn analyze(args: &[String]) -> Result<Vec<String>, String> {
     let q = explain::without_us(&mut r.r.trace, &ours);
     let mut all = Vec::new();
     for (n, desktop, name, a) in asked {
+        r.r.trace.free = logic::least_free(&free, a.from, a.to, freq()).filter(|_| total > 0).map(|least| (least, total));
         let x = explain::answer(&r, &a, us);
         all.push(explain::Told { n, desktop, name, a, x, ms: began.elapsed().as_millis() });
     }

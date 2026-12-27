@@ -500,6 +500,13 @@ pub fn ring_kb(cpus: u32) -> u32 {
     (cpus * 6 * 1024).clamp(24 * 1024, 32 * 1024 - 256)
 }
 
+/// Windows writes the ring piece by piece and waits for the disk after each. Measured on real Windows with 24 MB: pieces of
+/// 128 KB take 0.55 s, of 1024 KB 0.13 s, and all that time small readings of others wait (see docs/WINDOWS.md). But
+/// every processor fills a piece of its own, so with many processors large pieces would leave no history: three each.
+pub fn piece_kb(cpus: u32) -> u32 {
+    [1024, 512, 256, 128].into_iter().find(|kb| ring_kb(cpus) / kb >= 3 * cpus).unwrap_or(64)
+}
+
 fn part<const N: usize>(b: &[u8], i: usize) -> [u8; N] {
     b.get(i..i.saturating_add(N)).and_then(|s| s.try_into().ok()).unwrap_or([0; N])
 }
@@ -576,6 +583,25 @@ pub fn note_before(notes: &[Note], from: u64, freq: u64) -> Option<&Note> {
     best(20_000).or_else(|| best(0))
 }
 
+/// The least memory that was free around one freeze. `free`: clock and free bytes, one per heartbeat and one at the look.
+/// Without one from the freeze itself the nearest counts; if that is more than 2 s away, we do not know.
+pub fn least_free(free: &[(u64, u64)], from: u64, to: u64, freq: u64) -> Option<u64> {
+    let away = |f: &(u64, u64)| qpc_ms(from.saturating_sub(f.0).max(f.0.saturating_sub(to)), freq);
+    let during = free.iter().filter(|f| away(f) <= 500).map(|f| f.1).min();
+    during.or_else(|| free.iter().filter(|f| away(f) <= 2_000).min_by_key(|f| away(f)).map(|f| f.1))
+}
+
+/// All memory of the computer, then `clock:free` for every moment we know. The way back is `free_read`.
+pub fn free_text(total: u64, free: &[(u64, u64)]) -> String {
+    free.iter().fold(total.to_string(), |s, f| s + &format!(" {}:{}", f.0, f.1)) + "\n"
+}
+
+pub fn free_read(line: &str) -> (u64, Vec<(u64, u64)>) {
+    let mut words = line.split(' ');
+    let total = words.next().and_then(|w| w.parse().ok()).unwrap_or(0);
+    (total, words.filter_map(|w| w.split_once(':')).filter_map(|(t, n)| Some((t.parse().ok()?, n.parse().ok()?))).collect())
+}
+
 /// For the helper: one line about all, then `pid now before name` for each program. `-` = it was not there before.
 pub fn memory_text(now: &Note, names: &[(u32, String)], before: Option<&Note>, freq: u64) -> String {
     let old: HashMap<(u32, u64), u64> = before.iter().flat_map(|n| &n.list).map(|(pid, born, bytes)| ((*pid, *born), *bytes)).collect();
@@ -635,7 +661,7 @@ pub struct Ring {
 /// `--ring-kb` and `--buffer-kb` are for tests that lose events on purpose.
 pub fn ring(cpus: u32, args: &[String]) -> Ring {
     let n = |name: &str, or: u32| option(args, name).and_then(|s| s.parse().ok()).unwrap_or(or);
-    Ring { kb: n("--ring-kb", ring_kb(cpus)).clamp(64, 32 * 1024), buffer_kb: n("--buffer-kb", if cpus > 32 { 64 } else { 128 }).clamp(4, 1024), plain: args.iter().any(|a| a == "--plain") }
+    Ring { kb: n("--ring-kb", ring_kb(cpus)).clamp(64, 32 * 1024), buffer_kb: n("--buffer-kb", piece_kb(cpus)).clamp(4, 1024), plain: args.iter().any(|a| a == "--plain") }
 }
 
 /// Our folders are called PRODUCT-<process>-<clock>. Which process made this one? None = not ours.
@@ -803,6 +829,27 @@ mod tests {
         assert_eq!(merge(vec![asked])[0].asker, 42);
         // Hung for long, answered early, and now it answers us again.
         assert_eq!(seen(&mut [(5, ms_qpc(300, F), true)], &m[0], F), Seen::CameBack);
+    }
+
+    #[test]
+    fn free_memory_belongs_to_the_moment_of_the_freeze() {
+        let free: Vec<(u64, u64)> = [(1_000, 900), (2_000, 50), (3_000, 700), (9_000, 5)].map(|(ms, n)| (ms_qpc(ms, F), n)).to_vec();
+        let least = |from, to| least_free(&free, ms_qpc(from, F), ms_qpc(to, F), F);
+        assert_eq!(least(1_900, 2_900), Some(50));
+        assert_eq!(least(2_600, 3_400), Some(700), "short before and after, not in this freeze");
+        assert_eq!(least(4_000, 4_500), Some(700), "nothing nearer than 1 s");
+        assert_eq!(least(5_100, 6_000), None, "too far away to say anything");
+        assert_eq!(free_read(free_text(1_000, &free).trim_end()), (1_000, free));
+        assert_eq!(free_read(""), (0, vec![]));
+        assert_eq!(free_read("x 1:2 3 4: :5"), (0, vec![(1, 2)]));
+    }
+
+    #[test]
+    fn every_processor_has_three_pieces() {
+        for (cpus, kb) in [(1, 1024), (4, 1024), (8, 1024), (12, 512), (16, 512), (32, 256), (64, 128), (128, 64)] {
+            assert_eq!(piece_kb(cpus), kb, "{cpus} processors");
+            assert!(ring_kb(cpus) / kb >= 3 * cpus);
+        }
     }
 
     #[test]
@@ -979,8 +1026,8 @@ mod tests {
             assert_eq!(folder_owner(other, "X"), None, "{other}");
         }
         let args = |s: &str| s.split(' ').map(str::to_string).collect::<Vec<_>>();
-        assert_eq!(ring(4, &[]), Ring { kb: 24 * 1024, buffer_kb: 128, plain: false });
-        assert_eq!(ring(64, &[]), Ring { kb: 32 * 1024 - 256, buffer_kb: 64, plain: false });
+        assert_eq!(ring(4, &[]), Ring { kb: 24 * 1024, buffer_kb: 1024, plain: false });
+        assert_eq!(ring(64, &[]), Ring { kb: 32 * 1024 - 256, buffer_kb: 128, plain: false });
         assert_eq!(ring(4, &args("--ring-kb 64 --buffer-kb 4")), Ring { kb: 64, buffer_kb: 4, plain: false });
         assert_eq!(ring(4, &args("--ring-kb 999999 --buffer-kb 0")), Ring { kb: 32 * 1024, buffer_kb: 4, plain: false });
     }
