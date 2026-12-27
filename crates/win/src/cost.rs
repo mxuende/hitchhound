@@ -6,8 +6,8 @@ use crate::sys::*;
 use crate::tables::switches;
 use std::mem::zeroed;
 use std::process::{Command, Stdio};
-use std::sync::mpsc::sync_channel;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::System::ProcessStatus::*;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::System::WindowsProgramming::QueryProcessCycleTime;
@@ -39,7 +39,7 @@ fn tsc() -> u64 {
     return qpc();
 }
 
-/// `cost --seconds N [--always]`: measures the installed program if it runs, else a `watch` started for the purpose.
+/// `cost --seconds N [--always] [--load]`: measures the installed program if it runs, else a `watch` started for the purpose.
 pub fn cost(args: &[String]) -> Result<Vec<String>, String> {
     let seconds: u64 = option(args, "--seconds").and_then(|s| s.parse().ok()).unwrap_or(60);
     let real = find_running();
@@ -62,7 +62,7 @@ pub fn cost(args: &[String]) -> Result<Vec<String>, String> {
     };
     let h = open_process(pid, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ).ok_or("cannot look at the running program")?;
     let a = sample(&h, pid);
-    std::thread::sleep(Duration::from_secs(seconds));
+    wait(args, Duration::from_secs(seconds));
     let b = sample(&h, pid);
     let mut m: PROCESS_MEMORY_COUNTERS_EX = unsafe { zeroed() };
     unsafe { K32GetProcessMemoryInfo(h.0, &mut m as *mut _ as *mut PROCESS_MEMORY_COUNTERS, size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32) };
@@ -100,42 +100,46 @@ pub fn cost(args: &[String]) -> Result<Vec<String>, String> {
     ])
 }
 
-/// A fixed amount of work: pairs of threads that compute a little and then hand over to each other.
-/// Returns seconds and hand-overs.
+/// A fixed amount of work: two threads per processor, in couples that compute a little and then hand over to each
+/// other. As many threads want to run as there are processors, and every hand-over goes through Windows (a Rust
+/// channel would mostly spin and never get there). Returns seconds and hand-overs.
 fn job(rounds: u32, spin: u32) -> (f64, u64) {
-    let pairs = std::thread::available_parallelism().map_or(2, |n| n.get()).div_ceil(2);
-    let work = move |mut x: u64| {
-        for _ in 0..spin {
-            x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
-        }
-        x
-    };
+    let couples = std::thread::available_parallelism().map_or(2, |n| n.get());
     let start = qpc();
-    let mut all = Vec::new();
-    for _ in 0..pairs {
-        let (to_b, b) = sync_channel::<u64>(0);
-        let (to_a, a) = sync_channel::<u64>(0);
-        all.push(std::thread::spawn(move || {
-            let mut x = 1;
-            for _ in 0..rounds {
-                let _ = to_b.send(work(x));
-                x = a.recv().unwrap_or(1);
-            }
-        }));
-        all.push(std::thread::spawn(move || {
-            while let Ok(x) = b.recv() {
-                let _ = to_a.send(work(x));
-            }
-        }));
-    }
+    let all: Vec<_> = (0..couples)
+        .flat_map(|_| {
+            let (a, b) = (Arc::new(new_event()), Arc::new(new_event()));
+            [(a.clone(), b.clone(), true), (b, a, false)]
+        })
+        .map(|(mine, other, first)| {
+            std::thread::spawn(move || {
+                let mut x = 1u64;
+                for i in 0..rounds {
+                    if i > 0 || !first {
+                        unsafe { WaitForSingleObject(mine.0, INFINITE) };
+                    }
+                    for _ in 0..spin {
+                        x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+                    }
+                    unsafe { SetEvent(other.0) };
+                }
+            })
+        })
+        .collect();
     all.into_iter().for_each(|t| drop(t.join()));
-    ((qpc() - start) as f64 / freq() as f64, pairs as u64 * rounds as u64 * 2)
+    ((qpc() - start) as f64 / freq() as f64, couples as u64 * rounds as u64 * 2)
 }
 
-/// For `record --load`: the worst case for a recorder, nothing but hand-overs, until `end`.
-pub fn load(end: std::time::Instant) {
-    while std::time::Instant::now() < end {
-        job(2_000, 100);
+const BUSY: u32 = 100_000;
+
+/// Sleeps, or with `--load` keeps every processor busy with short pieces of work that wait for each other.
+pub fn wait(args: &[String], time: Duration) {
+    if !args.iter().any(|a| a == "--load") {
+        return std::thread::sleep(time);
+    }
+    let end = Instant::now() + time;
+    while Instant::now() < end {
+        job(200, BUSY);
     }
 }
 
@@ -144,7 +148,7 @@ pub fn slow(args: &[String]) -> Result<Vec<String>, String> {
     let pairs: usize = option(args, "--pairs").and_then(|s| s.parse().ok()).unwrap_or(40);
     unsafe { SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS) };
     let mut out = Vec::new();
-    for (name, spin) in [("busy computer", 100_000u32), ("worst case, nothing but hand-overs", 100)] {
+    for (name, spin) in [("busy computer", BUSY), ("worst case, nothing but hand-overs", 100)] {
         let mut rounds = 200;
         while job(rounds, spin).0 < 0.3 {
             rounds *= 2;
@@ -164,7 +168,8 @@ pub fn slow(args: &[String]) -> Result<Vec<String>, String> {
         }
         let (mean, err) = slowdown(&all);
         let (t, handovers) = job(rounds, spin);
-        out.push(format!("{{\"job\":\"{name}\",\"pairs\":{pairs},\"seconds\":{t:.3},\"handovers_per_second\":{:.0},\"slowdown_percent\":{mean:.3},\"standard_error\":{err:.3}}}", handovers as f64 / t));
+        let extra = t * mean / 100.0 / handovers as f64 * 1e9;
+        out.push(format!("{{\"job\":\"{name}\",\"pairs\":{pairs},\"seconds\":{t:.3},\"handovers_per_second\":{:.0},\"slowdown_percent\":{mean:.3},\"standard_error\":{err:.3},\"extra_ns_per_handover\":{extra:.0}}}", handovers as f64 / t));
     }
     out.push("C2 passes when the first line shows a slowdown under 1 and 2 x standard_error under 0.5".into());
     Ok(out)

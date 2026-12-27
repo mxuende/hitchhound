@@ -7,6 +7,7 @@ pub mod raw;
 pub mod rec;
 pub mod sys;
 pub mod text;
+pub mod watch;
 
 use lagcam_core::model::{Ns, Trace};
 

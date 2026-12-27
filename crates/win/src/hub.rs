@@ -29,13 +29,15 @@ const WM_ARM: u32 = WM_APP + 1;
 pub const WM_FRESH: u32 = WM_APP + 2;
 pub const WM_TRAY: u32 = WM_APP + 3;
 pub static FRESH: Mutex<Vec<Hiccup>> = Mutex::new(Vec::new());
+/// Programs that came back after we had looked at them while they hung: name and whole length in ms.
+pub static GREW: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
 
 const BEAT_MS: u64 = 100;
 /// No input for this long: stop the heartbeat. Longer than the 5 s after which Windows calls a window hung.
 const QUIET_MS: u64 = 6_000;
 
 /// How closely we watch. Only `Busy` has a timer of ours.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum State {
     /// Somebody uses the computer: ten heartbeats a second.
     Busy,
@@ -164,6 +166,10 @@ impl Hub {
         self.s.paused.store(on, Relaxed);
         unsafe { SetEvent(self.s.wake.0) };
     }
+    /// Queued without ringing: decided a beat or two later, together with what Windows reports until then.
+    fn push(&self, f: Found) {
+        QUEUE.lock().unwrap_or_else(|e| e.into_inner()).push(f);
+    }
     pub fn paused(&self) -> bool {
         self.s.paused.load(Relaxed)
     }
@@ -233,8 +239,10 @@ struct Watch {
     beats: u64,
     /// The last few owners of the front window, newest at the end.
     fronts: Vec<Front>,
-    /// Freezes already dealt with: thread and end.
-    done: Vec<(u32, u64)>,
+    /// Something was found without Windows' own report; it was asked for and gets one beat to arrive.
+    asked: bool,
+    /// Freezes already dealt with: thread, end, and whether it was still going on.
+    done: Vec<(u32, u64, bool)>,
     limits: Limits,
     leftovers: Vec<String>,
 }
@@ -243,7 +251,7 @@ impl Watch {
     fn new(hub: Hub, hwnd: isize, sessions: Option<Sessions>) -> Watch {
         let mut limits = Limits::default();
         limits.off = hub.cfg.no_limit;
-        Watch { hub, hwnd, sessions, state: State::Away, last: 0, beats: 0, fronts: vec![], done: vec![], limits, leftovers: vec![] }
+        Watch { hub, hwnd, sessions, state: State::Away, last: 0, beats: 0, fronts: vec![], asked: false, done: vec![], limits, leftovers: vec![] }
     }
 
     fn run(mut self) {
@@ -290,6 +298,7 @@ impl Watch {
             }
         }
         self.hub.s.active.store(self.state == State::Busy, Relaxed);
+        self.hub.cfg.log(&format!("{{\"t\":\"state\",\"state\":\"{:?}\",\"qpc\":{}}}", self.state, qpc()));
         self.last = awake_clock_ms();
     }
 
@@ -309,13 +318,18 @@ impl Watch {
         let late = now.saturating_sub(self.last + BEAT_MS);
         self.last = now;
         self.look_at_front();
+        // Windows' report has the true beginning, and the front window has a side of its own when everything stood
+        // still. So ask for the reports first and decide one beat later.
         let waiting = !QUEUE.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
-        if waiting {
+        if waiting && self.asked {
             self.consider();
+        } else if waiting {
+            self.asked = true;
+            self.flush();
         }
         if late >= MIN_MS && self.hub.cfg.heartbeat {
             let to = qpc();
-            self.push(Found {
+            self.hub.push(Found {
                 pid: unsafe { GetCurrentProcessId() },
                 tid: unsafe { GetCurrentThreadId() },
                 from: to - ms_qpc(late, freq()),
@@ -325,7 +339,6 @@ impl Watch {
                 name: String::new(),
                 raw: String::new(),
             });
-            self.flush(); // the front window has probably been held up as well: hear its side first
         }
         self.beats += 1;
         if self.beats % 10 != 0 {
@@ -336,11 +349,6 @@ impl Watch {
         if !hung && !self.hub.cfg.always && input_ago_ms() > QUIET_MS {
             self.state = State::Quiet;
         }
-    }
-
-    /// Queued without ringing: looked at on the next beat, together with what Windows reports until then.
-    fn push(&self, f: Found) {
-        QUEUE.lock().unwrap_or_else(|e| e.into_inner()).push(f);
     }
 
     fn flush(&self) {
@@ -378,8 +386,8 @@ impl Watch {
             let owner = if ghost { self.fronts.iter().rev().nth(1) } else { self.fronts.last() };
             let Some(Front { tid, pid, .. }) = owner.copied() else { return false };
             let to = qpc();
-            if !self.done.iter().any(|(t, end)| *t == tid && ms_qpc(8_000, freq()) + end > to) {
-                self.push(Found { pid, tid, from: to.saturating_sub(ms_qpc(5_000, freq())), to, by: By::Hung, front: true, name: String::new(), raw: String::new() });
+            if !self.done.iter().any(|(t, end, _)| *t == tid && ms_qpc(8_000, freq()) + end > to) {
+                self.hub.push(Found { pid, tid, from: to.saturating_sub(ms_qpc(5_000, freq())), to, by: By::Hung, front: true, name: String::new(), raw: String::new() });
             } else if let Some(d) = self.done.iter_mut().find(|d| d.0 == tid) {
                 d.1 = to; // still the same one
             }
@@ -401,13 +409,22 @@ impl Watch {
     }
 
     fn consider(&mut self) {
+        self.asked = false;
         let all = std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|e| e.into_inner()));
         let mut keep = Vec::new();
         for mut f in merge(all) {
-            let known = self.done.iter().any(|(t, end)| *t == f.tid && f.from <= *end);
+            let known = self.done.iter_mut().find(|(t, end, _)| *t == f.tid && f.from <= *end);
+            let came_back = known.as_ref().is_some_and(|k| k.2 && f.by == By::Win32k);
+            let known = known.map(|k| k.2 &= !came_back).is_some();
             let verdict = if known { Err("already reported") } else { felt(&f, &self.facts(&f), freq()) };
             if f.name.is_empty() && !f.desktop() {
                 f.name = open_process(f.pid, PROCESS_QUERY_LIMITED_INFORMATION).and_then(|h| process_path(&h)).map(|p| file_name(&p).to_string()).unwrap_or_default();
+            }
+            if came_back {
+                self.hub.cfg.log(&format!("{{\"t\":\"came back\",{}}}", found_json(&f)));
+                GREW.lock().unwrap_or_else(|e| e.into_inner()).push((f.name.clone(), f.ms(freq())));
+                unsafe { PostMessageW(self.hwnd as HWND, WM_FRESH, 0, 0) };
+                continue;
             }
             match verdict {
                 Ok(()) => keep.push(f),
@@ -417,7 +434,7 @@ impl Watch {
         let Some(longest) = keep.iter().map(|f| f.ms(freq())).max() else { return };
         let refused = if self.hub.s.busy.load(Relaxed) { Err("still working on the one before") } else { self.limits.allow(awake_clock_ms(), longest) };
         for f in &keep {
-            self.done.push((f.tid, f.to));
+            self.done.push((f.tid, f.to, f.by == By::Hung));
         }
         let n = self.done.len();
         self.done.drain(..n.saturating_sub(16));
@@ -556,7 +573,7 @@ fn ask(hub: Hub) {
             SendMessageTimeoutW(w, WM_NULL, 0, 0, SMTO_NORMAL, 10_000, &mut answer);
             let to = qpc();
             if qpc_ms(to - from, freq()) >= MIN_MS {
-                etw::report(Found { pid, tid, from, to, by: By::Ask, front: true, name: String::new(), raw: String::new() });
+                hub.push(Found { pid, tid, from, to, by: By::Ask, front: true, name: String::new(), raw: String::new() });
             }
         }
     }

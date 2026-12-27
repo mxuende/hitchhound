@@ -78,6 +78,58 @@ fn who_woke_whom() {
     assert_eq!(wakes, [(50, t(7)), (51, Waker::Interrupt), (52, t(8)), (53, t(20)), (54, Waker::Interrupt), (55, Waker::Unknown)]);
 }
 
+/// What woke a thread from interrupt context: a routine is recorded when it ends.
+#[test]
+fn what_in_interrupt_context_woke_a_thread() {
+    let woken = |e: &Etl, known: &Known| -> Vec<(Tid, String)> {
+        let t = read_with(&e.bytes(), known).unwrap().trace;
+        let name = |by| match by {
+            Waker::Driver(m) => t.strings[m as usize].clone(),
+            by => format!("{by:?}"),
+        };
+        t.events.iter().filter_map(|e| if let Kind::Wake { target, by } = e.kind { Some((target, name(by))) } else { None }).collect()
+    };
+    let driver = |base, name: &str| Driver { base, size: 0x1000, name: name.into() };
+    let known = Known { drivers: vec![driver(NTFS, "storport.sys"), driver(NTFS + 0x1000, "ntoskrnl.exe")], ..Default::default() };
+    let mut e = etl(true);
+    e.buf(0, |b| {
+        b.switch(1990, 7, 8, 5, 6);
+        b.ready(2000, 50, 1);
+        b.ready(2001, 60, 0); // by the thread itself
+        b.ready(2010, 51, 1);
+        b.routine(2012, 67, 2011, NTFS + 0x1001); // an interrupt in between changes nothing
+        b.ready(2015, 52, 1);
+        b.routine(2020, 68, 2005, NTFS + 1); // covers 51 and 52, not 50
+        b.ready(2030, 53, 1);
+        b.routine(2040, 69, 2025, NTFS + 1); // the timer of a driver
+        b.ready(2050, 54, 1);
+        b.routine(2060, 68, 2045, NTFS + 0x1001); // the kernel's own: no idea
+        b.ready(2070, 55, 1);
+        b.routine(2080, 68, 2065, 0x5000); // nobody knows this address
+        b.ready(2090, 56, 1);
+        b.switch(2091, 8, 56, 1, 30);
+        b.ready(2100, 57, 1); // the recording ends before its cause could be recorded
+    });
+    // At the same time on another processor.
+    e.buf(1, |b| {
+        b.ready(2016, 58, 1);
+        b.switch(2017, 0, 58, 2, 0);
+    });
+    let right = [(50, "Timer"), (60, "Thread(8)"), (51, "storport.sys"), (52, "storport.sys"), (58, "Timer"), (53, "Timer"), (54, "Interrupt"), (55, "Interrupt"), (56, "Timer"), (57, "Interrupt")];
+    assert_eq!(woken(&e, &known), right.map(|r| (r.0, r.1.to_string())));
+    // Something was lost: it may have been the routine.
+    e.events_lost = 1;
+    let got = woken(&e, &known);
+    assert_eq!((got[0].1.as_str(), got[2].1.as_str(), got[8].1.as_str()), ("Interrupt", "storport.sys", "Interrupt"));
+    // Routines are not recorded at all.
+    let mut e = etl(true);
+    e.buf(0, |b| {
+        b.ready(2000, 50, 1);
+        b.switch(2001, 8, 50, 1, 30);
+    });
+    assert_eq!(woken(&e, &known), [(50, "Interrupt".to_string())]);
+}
+
 #[test]
 fn disk_requests() {
     for wide in SIZES {

@@ -161,6 +161,9 @@ struct Cpu {
     running: Option<Tid>,
     /// Wakes that happened before it.
     unknown: Vec<usize>,
+    /// Wakes from interrupt context, with their time, whose cause is not known yet: a routine
+    /// is recorded when it ends, so after the wakes it caused.
+    from_interrupt: Vec<(u64, usize)>,
 }
 
 struct Builder<'a> {
@@ -187,6 +190,8 @@ struct Builder<'a> {
     /// Interrupt routines; `Driver::module` is an index into this until the end.
     routines: Vec<u64>,
     routine_ids: HashMap<u64, u32>,
+    /// Wakes from interrupt context during which no routine ran.
+    no_routine: Vec<usize>,
     malformed: u64,
 }
 
@@ -232,10 +237,9 @@ impl<'a> Builder<'a> {
                 let c = self.cpu(e.cpu);
                 c.running = Some(next);
                 for w in std::mem::take(&mut c.unknown) {
-                    if let Kind::Wake { by, .. } = &mut self.out[w].kind {
-                        *by = waker(prev);
-                    }
+                    self.set_waker(w, waker(prev));
                 }
+                self.settle_interrupts(e.cpu, u64::MAX);
             }
             READY_THREAD => {
                 let (target, flags) = (d.u32(0)?, d.u8(6)?);
@@ -243,8 +247,10 @@ impl<'a> Builder<'a> {
                 let t = self.ns(e.ts);
                 self.settle(target);
                 let i = self.push(t, Kind::Wake { target, by: by.unwrap_or(Waker::Unknown) });
-                if by.is_none() {
-                    self.cpu(e.cpu).unknown.push(i);
+                match by {
+                    None => self.cpu(e.cpu).unknown.push(i),
+                    Some(Waker::Interrupt) if flags & 1 != 0 => self.cpu(e.cpu).from_interrupt.push((e.ts, i)),
+                    _ => {}
                 }
             }
             DISK_READ_INIT | DISK_WRITE_INIT | DISK_FLUSH_INIT => {
@@ -291,6 +297,14 @@ impl<'a> Builder<'a> {
                 if module == next {
                     self.routines.push(routine);
                 }
+                // Interrupts only queue such routines; it is these that wake threads.
+                if !matches!(e.hook, ISR | ISR_MSI) {
+                    self.settle_interrupts(e.cpu, from);
+                    let by = if e.hook == DPC_TIMER { Waker::Timer } else { Waker::Driver(module) };
+                    for (_, w) in std::mem::take(&mut self.cpu(e.cpu).from_interrupt) {
+                        self.set_waker(w, by);
+                    }
+                }
                 self.push(self.ns(e.ts), Kind::Driver { cpu: e.cpu, took, module });
             }
             FILE_NAME | FILE_CREATE | FILE_DELETE | FILE_RUNDOWN => {
@@ -336,6 +350,22 @@ impl<'a> Builder<'a> {
             self.cpus.resize_with(i + 1, Cpu::default);
         }
         &mut self.cpus[i]
+    }
+
+    /// No routine was running when these threads were woken, or it would have been recorded
+    /// before a routine that started later (at `from`) and before the next switch.
+    fn settle_interrupts(&mut self, cpu: u16, from: u64) {
+        let i = cpu as usize;
+        let n = self.cpus.get(i).map_or(0, |c| c.from_interrupt.iter().take_while(|w| w.0 < from).count());
+        if n > 0 {
+            self.no_routine.extend(self.cpus[i].from_interrupt.drain(..n).map(|w| w.1));
+        }
+    }
+
+    fn set_waker(&mut self, i: usize, who: Waker) {
+        if let Kind::Wake { by, .. } = &mut self.out[i].kind {
+            *by = who;
+        }
     }
 
     /// `tid` stops waiting: was it the disk?
@@ -548,6 +578,11 @@ impl Drivers {
     }
 }
 
+/// A known module that is not Windows' own core.
+fn is_driver(module: &str) -> bool {
+    !["", "ntoskrnl.exe", "ntkrnlmp.exe", "ntkrnlpa.exe", "ntkrpamp.exe", "hal.dll"].iter().any(|k| k.eq_ignore_ascii_case(module))
+}
+
 pub fn build(file: &mut File<'_>, known: &Known) -> Recording {
     // The header event is normally the first of the file, but nothing depends on it.
     let mut info: Option<(u64, Info)> = None;
@@ -576,6 +611,7 @@ pub fn build(file: &mut File<'_>, known: &Known) -> Recording {
         images: BTreeMap::new(),
         routines: vec![],
         routine_ids: HashMap::new(),
+        no_routine: vec![],
         malformed: 0,
     };
     file.each(|e, still| b.event(&e, still));
@@ -588,14 +624,33 @@ pub fn build(file: &mut File<'_>, known: &Known) -> Recording {
         }
     }
 
+    let seen = file.buffers.iter().map(|b| b.cpu as u32 + 1).max().unwrap_or(0);
+    let lossy = file.buffers.iter().filter(|b| b.lossy).count() as u64;
+    let lost = (info.events_lost as u64 + info.buffers_lost as u64).max(lossy) + file.damaged + b.malformed;
+
+    // The kernel ends the waits of sleeping threads itself, without a routine that is recorded.
+    // That "no routine" means "timer" is only certain if routines are recorded and none is lost.
+    if lost == 0 && !b.routines.is_empty() {
+        for i in std::mem::take(&mut b.no_routine) {
+            b.set_waker(i, Waker::Timer);
+        }
+    }
+
     let drivers = Drivers::new(std::mem::take(&mut b.images), &known.drivers);
     let modules: Vec<Str> = std::mem::take(&mut b.routines)
         .into_iter()
         .map(|r| intern(&mut b.strings, &mut b.interned, drivers.find(r).to_string()))
         .collect();
     for e in &mut b.out {
-        if let Kind::Driver { module, .. } = &mut e.kind {
-            *module = modules[*module as usize];
+        match &mut e.kind {
+            Kind::Driver { module, .. } => *module = modules[*module as usize],
+            Kind::Wake { by, .. } => {
+                if let Waker::Driver(m) = *by {
+                    let m = modules[m as usize];
+                    *by = if is_driver(&b.strings[m as usize]) { Waker::Driver(m) } else { Waker::Interrupt };
+                }
+            }
+            _ => {}
         }
     }
     if b.unsorted {
@@ -616,9 +671,6 @@ pub fn build(file: &mut File<'_>, known: &Known) -> Recording {
             }
         }
     }
-    let seen = file.buffers.iter().map(|b| b.cpu as u32 + 1).max().unwrap_or(0);
-    let lossy = file.buffers.iter().filter(|b| b.lossy).count() as u64;
-    let told = info.events_lost as u64 + info.buffers_lost as u64;
     Recording {
         trace: Trace {
             events: b.out,
@@ -626,7 +678,7 @@ pub fn build(file: &mut File<'_>, known: &Known) -> Recording {
             processes: b.processes,
             strings: b.strings,
             cpus: info.cpus.max(seen).min(u16::MAX as u32) as u16,
-            lost: told.max(lossy) + file.damaged + b.malformed,
+            lost,
         },
         qpc_freq: freq,
         qpc_zero: zero,

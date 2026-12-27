@@ -159,9 +159,10 @@ fn last(o: &mut String, h: &Hiccup, now: i64, lang: Lang) {
     }
     if words::sure(h) != Sure::Unsure {
         let _ = write!(o, "<details class=\"raw\">\n<summary>{}</summary>\n<pre>", lang.pick("给懂行的人看", "For experts"));
-        let _ = writeln!(o, "{}  {:?}  {:?}  {} ms", esc(&format!("{:?}", v.culprit)), v.how, v.sure, v.took / 1_000_000);
+        let _ = writeln!(o, "{}  {:?}  {:?}  {} ms", esc(&names::shorten(&format!("{:?}", v.culprit), 120)), v.how, v.sure, v.took / 1_000_000);
+        let name = |raw: &str| esc(&names::shorten(&names::clean(raw), 60));
         for l in v.chain.iter().take(32) {
-            let _ = writeln!(o, "{:>8.1} ms  {} <- {}  {:?}", l.took as f64 / 1e6, esc(&names::shorten(&l.who, 60)), esc(&names::shorten(&l.on, 60)), l.how);
+            let _ = writeln!(o, "{:>8.1} ms  {} → {}  {:?}", l.took as f64 / 1e6, name(&l.who), name(&l.on), l.how);
         }
         for (c, t) in v.shares.iter().take(12) {
             let _ = writeln!(o, "{:>8.1} %   {}", 100.0 * *t as f64 / v.took.max(1) as f64, esc(&names::shorten(&format!("{c:?}"), 90)));
@@ -205,8 +206,8 @@ fn replay(o: &mut String, h: &Hiccup, lang: Lang) {
             let _ = writeln!(o, "<g transform=\"translate(0 {})\"><path class=\"warn\" d=\"M10.5 1.6 20 18H1Z\"/><path class=\"bang\" d=\"M10.5 7v5.2M10.5 14.6v1\"/></g>", y + 10);
         }
         let took = when::took_short(l.took, lang);
-        // A window 360 points wide leaves 286 for the drawing. Text that does not fit there gets a short twin; the style sheet picks one.
-        let room = (274 - indent as i64 - 9 * names::width(&took) as i64).max(80) as usize / 10;
+        // A window 360 points wide leaves 286 for the drawing, one of 320 (or a page zoomed to 400%) 246. Text that does not fit there gets a short twin; the style sheet picks one.
+        let room = (234 - indent as i64 - 9 * names::width(&took) as i64).max(80) as usize / 10;
         text(o, "name", "0", indent, y + 27, &l.name, &names::shorten(&l.name, room), None);
         let _ = writeln!(o, "<text class=\"took\" x=\"100%\" y=\"{}\">{took}</text>", y + 27);
         let class = if l.unknown { "unknown" } else if l.lead { "lead" } else { "queue" };
@@ -222,8 +223,8 @@ fn replay(o: &mut String, h: &Hiccup, lang: Lang) {
         );
         // Below the start of its bar, or flush right when there is no room to the right of it.
         let (tx, class) = if x > 45.0 { (100.0, "status end") } else { (x, "status") };
-        let fits = names::width(&l.status) as f64 * 7.5 < if x > 45.0 { 286.0 } else { 286.0 * share };
-        let short = if fits { l.status.clone() } else { names::shorten(&l.status, 36) };
+        let fits = names::width(&l.status) as f64 * 8.2 < if x > 45.0 { 246.0 } else { 246.0 * share };
+        let short = if fits { l.status.clone() } else { names::shorten(&l.status, 31) };
         text(o, class, &format!("{tx:.2}%"), 0, y + 72, &l.status, &short, (!fits).then_some("0"));
     }
     let y = lanes.len() * LANE;
@@ -417,6 +418,7 @@ fn past(o: &mut String, all: &[&Hiccup], now: i64, lang: Lang) {
             let days = rest.chunk_by(|a, b| when::day_of(a.at) == when::day_of(b.at)).count();
             let more = match lang {
                 Lang::Zh => format!("更早的 {days} 天"),
+                Lang::En if days == 1 => "1 earlier day".into(),
                 Lang::En => format!("{days} earlier days"),
             };
             let _ = writeln!(o, "<details class=\"older\"><summary><b>{more}</b> <span>{}</span></summary>", times(rest.len(), lang));
@@ -453,4 +455,176 @@ fn past(o: &mut String, all: &[&Hiccup], now: i64, lang: Lang) {
         o.push_str("</details>\n");
     }
     o.push_str("</section>\n");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::words::tests::{all, hiccup, program, LONG};
+
+    const NOW: i64 = 1_798_295_581;
+
+    fn page(history: &[Hiccup], lang: Lang) -> String {
+        render(&Report { history, now: NOW, lang })
+    }
+
+    /// The page without the parts that are always the same.
+    fn told(history: &[Hiccup], lang: Lang) -> String {
+        page(history, lang).replace(STYLE, "").replace(SCRIPT, "")
+    }
+
+    /// Every tag is closed in the right order, and no stray `<` or `&` came through.
+    fn well_formed(html: &str) {
+        let mut open: Vec<&str> = vec![];
+        let mut rest = html;
+        while let Some(i) = rest.find('<') {
+            let end = i + rest[i..].find('>').expect("a tag that never ends");
+            let tag = &rest[i + 1..end];
+            let name = tag.trim_start_matches('/').split([' ', '\n']).next().unwrap();
+            assert!(name.starts_with("!DOCTYPE") || name.chars().all(|c| c.is_ascii_alphanumeric()) && !name.is_empty(), "<{tag}>");
+            assert_eq!(tag.matches('"').count() % 2, 0, "<{tag}>");
+            if tag.starts_with('/') {
+                assert_eq!(open.pop(), Some(name), "closed too early or too late");
+            } else if !(tag.ends_with('/') || name.starts_with('!') || name == "meta") {
+                open.push(name);
+            }
+            rest = &rest[end + 1..];
+        }
+        assert!(open.is_empty(), "{open:?}");
+        for part in html.split('&').skip(1) {
+            assert!(["amp;", "lt;", "gt;", "quot;", "#39;"].iter().any(|e| part.starts_with(e)), "&{}", &part[..part.len().min(20)]);
+        }
+    }
+
+    #[test]
+    fn every_combination_becomes_a_sound_page() {
+        // Every 11th of 25,200: meets every culprit, way, certainty, victim and chain.
+        for h in all().into_iter().step_by(11) {
+            for lang in [Lang::Zh, Lang::En] {
+                let two = [h.clone(), Hiccup { at: h.at - 90_000, ..h.clone() }];
+                let html = told(&two, lang);
+                well_formed(&html);
+                let main = html.split("<pre>").next().unwrap();
+                assert!(!main.contains("NaN") && !main.contains("inf%") && !main.contains("  ") && !main.contains("自己自己"), "{h:?}\n{main}");
+                assert!(!main.contains(".exe") && !main.contains("Some(") && !main.contains("><b></b><span"), "{main}");
+                assert!(row(&h, lang).len() > 10);
+                for l in lanes(&h, lang) {
+                    assert!(!l.name.trim().is_empty() && !l.status.trim().is_empty() && l.took <= h.verdict.took, "{h:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nobody_is_named_when_unsure_not_even_in_tooltips() {
+        for sure in [Sure::Unsure, Sure::Likely] {
+            for lang in [Lang::Zh, Lang::En] {
+                let h: Vec<_> = (0..6).map(|i| Hiccup { at: NOW - 60 - i * 3000, ..hiccup("WeChat.exe", program("OneDrive.exe"), How::HeldLock, sure, &["SogouCloud.exe"]) }).collect();
+                let html = page(&h, lang);
+                let named = html.contains("OneDrive") || html.contains(&names::program("SogouCloud.exe", lang)) || html.contains("SogouCloud");
+                assert_eq!(named, sure == Sure::Likely, "{html}");
+                assert_eq!(html.contains("id=\"advice\""), sure == Sure::Likely);
+            }
+        }
+    }
+
+    #[test]
+    fn names_from_the_computer_stay_text() {
+        for bad in ["<script>alert(1)</script>", "\"onload=\"x.exe", "'&amp;<!--.exe", "]]></style><img src=x>", "\u{202e}exe.cod\0\n<b>"] {
+            for lang in [Lang::Zh, Lang::En] {
+                let mut h = hiccup(bad, program(bad), How::HeldLock, Sure::Certain, &[bad, "Alpha.exe"]);
+                h.verdict.shares = vec![(program(bad), 5)];
+                let more = [h.clone(), Hiccup { victim: "WeChat.exe".into(), ..h.clone() }, h.clone(), hiccup("", Culprit::Driver { module: bad.into() }, How::DriverHeldCpu, Sure::Certain, &[]), h];
+                let html = told(&more, lang);
+                well_formed(&html);
+                assert!(!html.contains("<img") && !html.contains("<b>\n") && !html.contains("<!--") && !html.contains('\u{202e}') && !html.contains('\0'), "{html}");
+                assert_eq!(html.matches("<script>").count(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn the_sign_shows_no_private_names_unless_asked() {
+        let secret = r"C:\Users\Alice Example\Clients\Contoso\PayrollContoso.exe";
+        let h: Vec<_> = (0..6).map(|i| Hiccup { at: NOW - 60 - i * 3000, ..hiccup("WeChat.exe", program(if i < 4 { secret } else { "OneDrive.exe" }), How::HeldLock, Sure::Certain, &[]) }).collect();
+        for lang in [Lang::Zh, Lang::En] {
+            let html = page(&h, lang);
+            let sign = &html[html.find("id=\"sign\"").unwrap()..html.find("id=\"save\"").unwrap()];
+            // What a person sees is outside the tags.
+            let seen: String = sign.split('<').map(|t| t.split_once('>').map_or("", |x| x.1)).collect();
+            assert!(!seen.contains("Payroll") && !seen.contains("WeChat") && !seen.contains("微信") && seen.contains("OneDrive"), "{seen}");
+            assert!(sign.contains("aria-pressed=\"true\" data-other=\"PayrollContoso\""), "{sign}");
+            // The folders are not told anywhere for ordinary readers.
+            let raw = html.find("<pre>").unwrap()..html.find("</pre>").unwrap();
+            assert!(!html[..raw.start].contains("Alice") && !html[raw.end..].contains("Alice"));
+        }
+    }
+
+    #[test]
+    fn nothing_is_fetched() {
+        let h: Vec<_> = all().into_iter().step_by(97).collect();
+        for lang in [Lang::Zh, Lang::En] {
+            let html = page(&h, lang);
+            assert!(html.contains("default-src 'none'"));
+            for part in html.split("http").skip(1) {
+                assert!(part.starts_with("-equiv") || part.starts_with("s://") || part.starts_with("://www.w3.org/2000/svg"), "{}", &part[..30]);
+            }
+            // Addresses only where a person has to click.
+            assert_eq!(html.matches("https://").count(), html.matches("href=\"https://").count());
+            assert_eq!(html.matches("url(").count(), html.matches("url(#").count());
+            for word in ["src=", "@import", "<link", "<iframe", "fetch(", "localStorage"] {
+                assert!(!html.contains(word), "{word}");
+            }
+        }
+    }
+
+    #[test]
+    fn from_nothing_to_very_much() {
+        for lang in [Lang::Zh, Lang::En] {
+            let empty = told(&[], lang);
+            well_formed(&empty);
+            assert!(empty.contains(lang.pick("还没卡过", "No freezes yet")) && !empty.contains("id=\"sign\""));
+            let one = [hiccup("WeChat.exe", program("OneDrive.exe"), How::HeldLock, Sure::Certain, &[])];
+            assert!(!told(&one, lang).contains("id=\"sign\""));
+            let old = [Hiccup { at: NOW - 40 * DAY, ..one[0].clone() }];
+            assert!(told(&old, lang).contains(lang.pick("最近一周没卡过", "No freezes in the past week")));
+            let many: Vec<_> = (0..500).map(|i| Hiccup { at: NOW - i * 5000, ..one[0].clone() }).collect();
+            let html = page(&many, lang);
+            well_formed(&told(&many, lang));
+            assert_eq!(html.matches("<time>").count(), 500);
+            assert!(html.len() < 200_000, "{}", html.len());
+            // Clocks can be wrong and files can be damaged.
+            for at in [i64::MIN, -1, 0, i64::MAX] {
+                for took in [0, 1, u64::MAX] {
+                    let mut h = one[0].clone();
+                    h.at = at;
+                    h.verdict.took = took;
+                    well_formed(&told(&[h.clone(), h.clone(), one[0].clone()], lang));
+                    well_formed(&render(&Report { history: &[h], now: at, lang }).replace(STYLE, "").replace(SCRIPT, ""));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_week_is_counted_right() {
+        let mk = |i: i64, name: &str, sure| Hiccup { at: NOW - 60 - i * 7000, ..hiccup("WeChat.exe", program(name), How::HeldLock, sure, &[]) };
+        let mut h: Vec<_> = (0..31).map(|i| mk(i, "OneDrive.exe", Sure::Certain)).collect();
+        h.extend((31..43).map(|i| mk(i, if i % 2 == 0 { "chrome.exe" } else { LONG }, Sure::Likely)));
+        h.push(Hiccup { at: NOW - 8 * DAY, ..h[0].clone() });
+        let zh = page(&h, Lang::Zh);
+        assert!(zh.contains("最近一周卡了 43 次") && zh.contains("31 次是同一个软件干的"));
+        assert!(page(&h, Lang::En).contains("31 of them by the same program"));
+        // Mostly unknown: no culprit in the big line.
+        let mut u: Vec<_> = (0..5).map(|i| mk(i, "OneDrive.exe", Sure::Unsure)).collect();
+        u.extend((5..8).map(|i| mk(i, "OneDrive.exe", Sure::Certain)));
+        assert!(page(&u, Lang::Zh).contains("多数没查清是谁干的") && !page(&u, Lang::Zh).contains("同一个软件"));
+    }
+
+    #[test]
+    fn the_product_name_can_change() {
+        for (file, text) in [("page.rs", include_str!("page.rs")), ("page.js", SCRIPT), ("page.css", STYLE), ("words.rs", include_str!("words.rs")), ("advice.rs", include_str!("advice.rs"))] {
+            assert!(!text.contains(PRODUCT), "{file}");
+        }
+    }
 }

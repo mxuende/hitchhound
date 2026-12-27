@@ -19,10 +19,11 @@ pub fn names(real: bool) -> [String; 2] {
     ["Recorder", "Delays"].map(|n| format!("{PRODUCT}{test} {n}"))
 }
 
-/// 4 MB per processor, because more processors make more events: 16 MB at least, 32 MB (with the delay
-/// session) at most. A look must reach back over a freeze of 5 s and a second of waiting for the report.
+/// A look must reach back over a freeze of 5 s (then Windows calls the window hung) and the second until we
+/// check. Measured on 4 processors at 44,000 switches a second: 16 MB held 5.3 s, so 24 MB should hold 8 s.
+/// More processors make more events, but with the delay session we stay under 32 MB.
 fn ring_kb(cpus: u32) -> u32 {
-    (cpus * 4 * 1024).clamp(16 * 1024, 32 * 1024 - 256)
+    (cpus * 6 * 1024).clamp(24 * 1024, 32 * 1024 - 256)
 }
 /// Practically never: nobody is there to feel a freeze. (0 would mean Windows' default of one second.)
 pub const AWAY_FLUSH_S: u32 = 3600;

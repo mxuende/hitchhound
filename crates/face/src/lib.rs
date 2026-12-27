@@ -77,7 +77,7 @@ pub struct Note {
     /// Button text and what it does. `None` in the second place means "open the page at its advice".
     pub action: Option<(String, Option<Act>)>,
     pub mute: String,
-    /// Tooltip and spoken name of the close button.
+    /// Spoken name of the close button, which only shows a cross.
     pub close: String,
 }
 

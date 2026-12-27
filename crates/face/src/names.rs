@@ -217,7 +217,7 @@ const DRIVERS: &[(&str, &str, &str, Maker)] = &[
 ];
 
 /// The last part of a path, without anything that could disturb the text around it.
-fn clean(raw: &str) -> String {
+pub(crate) fn clean(raw: &str) -> String {
     let last = raw.rsplit(['\\', '/']).next().unwrap_or(raw);
     // Control characters, and the invisible ones that turn the writing direction around.
     let bad = |c: char| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');

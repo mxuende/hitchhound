@@ -75,6 +75,10 @@ pub fn kernel_name(n: &str) -> bool {
         || ["kswapd", "kcompactd", "khugepaged", "ksmd", "kthreadd", "rcu_", "btrfs-", "xfs", "kblockd", "writeback", "oom_reaper", "dmcrypt"].iter().any(|k| n.starts_with(k))
 }
 
+fn soft_name(vec: u32) -> String {
+    format!("softirq {}", SOFT.get(vec as usize).unwrap_or(&"?"))
+}
+
 fn intern(all: &mut Vec<String>, seen: &mut HashMap<String, Str>, s: &str) -> Str {
     if let Some(i) = seen.get(s) {
         return *i;
@@ -88,6 +92,8 @@ fn intern(all: &mut Vec<String>, seen: &mut HashMap<String, Str>, s: &str) -> St
 pub fn build(mut raw: Vec<Raw>, names: Names, lost: u64) -> Trace {
     raw.sort_by_key(|r| r.t);
     let early = raw.iter().any(|r| matches!(r.ev, Ev::Wake { .. }));
+    // Only a recording that holds these events can tell a timer from a device; others stay `Interrupt`.
+    let calls = raw.iter().any(|r| matches!(r.ev, Ev::SysIn { .. }));
     let bios = raw.iter().any(|r| matches!(r.ev, Ev::Bio { .. }));
     let mut tr = Trace { lost, events: Vec::with_capacity(raw.len()), ..Default::default() };
     let mut strings: HashMap<String, Str> = HashMap::new();
@@ -101,6 +107,9 @@ pub fn build(mut raw: Vec<Raw>, names: Names, lost: u64) -> Trace {
     let mut done_at: HashMap<u16, Ns> = HashMap::new();
     let mut packet: HashMap<u16, (Ns, Tid)> = HashMap::new();
     let mut irq_in: HashMap<(u16, bool, i64), (Ns, String)> = HashMap::new();
+    // what runs on each processor right now, once we have seen one begin there: interrupt, soft interrupt
+    let mut hard_now: HashMap<u16, Option<String>> = HashMap::new();
+    let mut soft_now: HashMap<u16, Option<u32>> = HashMap::new();
     let mut kernel: HashSet<Tid> = comm.iter().filter(|(_, n)| kernel_name(n)).map(|(t, _)| *t).collect();
     kernel.insert(0);
 
@@ -149,6 +158,20 @@ pub fn build(mut raw: Vec<Raw>, names: Names, lost: u64) -> Trace {
                     (_, Some(s)) if s != 0 => Waker::Thread(s),
                     (Ctx::Thread, _) if r.tid != 0 => Waker::Thread(r.tid),
                     _ if late => Waker::Unknown,
+                    (Ctx::Hard, _) => match hard_now.get(&r.cpu) {
+                        None => Waker::Interrupt,
+                        Some(Some(irq)) => Waker::Driver(intern(&mut tr.strings, &mut strings, irq)),
+                        // a finished disk request passed on from another processor
+                        Some(None) if io_just_done => Waker::Driver(intern(&mut tr.strings, &mut strings, "disk")),
+                        // the processor's own clock is the one interrupt without a handler event
+                        Some(None) => Waker::Timer,
+                    },
+                    (Ctx::Soft, _) => match soft_now.get(&r.cpu) {
+                        Some(Some(1 | 8)) => Waker::Timer,
+                        Some(Some(4 | 5)) => Waker::Driver(intern(&mut tr.strings, &mut strings, "disk")),
+                        Some(Some(v @ (2 | 3 | 6 | 0))) => Waker::Driver(intern(&mut tr.strings, &mut strings, &soft_name(*v))),
+                        _ => Waker::Interrupt,
+                    },
                     _ => Waker::Interrupt,
                 };
                 if let Some((ix, state)) = th.entry(target).or_default().open.take() {
@@ -157,7 +180,10 @@ pub fn build(mut raw: Vec<Raw>, names: Names, lost: u64) -> Trace {
                         *why = match *why {
                             // A kernel lock looks like a disk wait until we see that a program ended it.
                             Why::Io if state & 2 != 0 && by_program && !io_just_done => Why::Object,
-                            Why::Unknown if io_just_done && r.ctx != Ctx::Thread => Why::Io,
+                            Why::Unknown if io_just_done && r.ctx != Ctx::Thread && by != Waker::Timer => Why::Io,
+                            // with system calls recorded we know it did not simply sleep: a wait that ran out of time
+                            Why::Unknown if by == Waker::Timer => if calls { Why::Object } else { Why::Sleep },
+                            // we cannot see which interrupt it was; most are the clock
                             Why::Unknown if r.ctx == Ctx::Hard && by == Waker::Interrupt => Why::Sleep,
                             Why::Unknown => Why::Object,
                             w => w,
@@ -221,15 +247,23 @@ pub fn build(mut raw: Vec<Raw>, names: Names, lost: u64) -> Trace {
                 packet.insert(r.cpu, (r.t, r.tid));
             }
             Ev::IrqIn { irq, name } => {
+                hard_now.insert(r.cpu, Some(name.clone()));
                 irq_in.insert((r.cpu, true, irq.into()), (r.t, name));
             }
             Ev::SoftIn { vec } => {
-                irq_in.insert((r.cpu, false, vec.into()), (r.t, format!("softirq {}", SOFT.get(vec as usize).unwrap_or(&"?"))));
+                soft_now.insert(r.cpu, Some(vec));
+                irq_in.insert((r.cpu, false, vec.into()), (r.t, soft_name(vec)));
             }
             Ev::IrqOut { .. } | Ev::SoftOut { .. } => {
                 let key = match r.ev {
-                    Ev::IrqOut { irq } => (r.cpu, true, irq.into()),
-                    Ev::SoftOut { vec } => (r.cpu, false, vec.into()),
+                    Ev::IrqOut { irq } => {
+                        hard_now.insert(r.cpu, None);
+                        (r.cpu, true, irq.into())
+                    }
+                    Ev::SoftOut { vec } => {
+                        soft_now.insert(r.cpu, None);
+                        (r.cpu, false, vec.into())
+                    }
                     _ => continue,
                 };
                 if let Some((from, name)) = irq_in.remove(&key) {
@@ -285,4 +319,61 @@ pub fn build(mut raw: Vec<Raw>, names: Names, lost: u64) -> Trace {
     }
     tr.processes = process;
     tr
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wake(before: Vec<Ev>, ctx: Ctx) -> (Off, String) {
+        let r = |t: u64, tid, ctx, ev| Raw { t: t * 1000, cpu: 0, tid, ctx, ev };
+        let mut v = vec![r(1, 7, Ctx::Thread, Ev::Switch { prev: 7, next: 0, state: 1, next_prio: 0 })];
+        v.extend(before.into_iter().map(|e| r(5000, 0, Ctx::Thread, e)));
+        v.push(r(5001, 0, ctx, Ev::Wake { target: 7 }));
+        let t = build(v, Names::default(), 0);
+        let off = t.events.iter().find_map(|e| if let Kind::Switch { off, .. } = e.kind { Some(off) } else { None }).unwrap();
+        let by = t.events.iter().find_map(|e| if let Kind::Wake { by, .. } = e.kind { Some(by) } else { None }).unwrap();
+        (off, match by { Waker::Driver(s) => t.strings[s as usize].clone(), o => format!("{o:?}") })
+    }
+    fn irq(n: &str) -> Ev {
+        Ev::IrqIn { irq: 5, name: n.into() }
+    }
+
+    #[test]
+    fn who_ended_the_wait() {
+        let out = Ev::IrqOut { irq: 5 };
+        // without interrupt events in the recording we must not pretend to know
+        assert_eq!(wake(vec![], Ctx::Hard), (Off::Wait(Why::Sleep), "Interrupt".into()));
+        assert_eq!(wake(vec![], Ctx::Soft), (Off::Wait(Why::Object), "Interrupt".into()));
+        assert_eq!(wake(vec![Ev::SoftIn { vec: 3 }], Ctx::Hard).1, "Interrupt");
+        assert_eq!(wake(vec![irq("eth0"), out.clone()], Ctx::Soft).1, "Interrupt");
+        // with them we do
+        assert_eq!(wake(vec![irq("eth0")], Ctx::Hard), (Off::Wait(Why::Object), "eth0".into()));
+        assert_eq!(wake(vec![irq("eth0"), out], Ctx::Hard), (Off::Wait(Why::Sleep), "Timer".into()));
+        assert_eq!(wake(vec![Ev::SoftIn { vec: 1 }], Ctx::Soft), (Off::Wait(Why::Sleep), "Timer".into()));
+        assert_eq!(wake(vec![Ev::SoftIn { vec: 3 }], Ctx::Soft), (Off::Wait(Why::Object), "softirq NET_RX".into()));
+        assert_eq!(wake(vec![Ev::SoftIn { vec: 4 }], Ctx::Soft).1, "disk");
+        assert_eq!(wake(vec![Ev::SoftIn { vec: 9 }], Ctx::Soft).1, "Interrupt");
+        // a wait that ran out of time is not a sleep when the calls are recorded
+        assert_eq!(wake(vec![Ev::SysIn { nr: 7 }, Ev::SoftIn { vec: 1 }], Ctx::Soft), (Off::Wait(Why::Object), "Timer".into()));
+    }
+
+    #[test]
+    fn a_split_disk_request_ends_with_its_last_piece() {
+        let r = |t, ev| Raw { t, cpu: 0, tid: 3, ctx: Ctx::Thread, ev };
+        let d = 254 << 20;
+        let t = build(
+            vec![
+                r(1, Ev::Bio { dev: d + 1, sector: 100, sectors: 16, write: false }),
+                r(2, Ev::Bio { dev: d + 1, sector: 500, sectors: 8, write: true }),
+                r(3, Ev::Done { dev: d, sector: 108, sectors: 8 }),
+                r(4, Ev::Done { dev: d, sector: 100, sectors: 8 }),
+            ],
+            Names::default(),
+            0,
+        );
+        let done: Vec<_> = t.events.iter().filter(|e| matches!(e.kind, Kind::IoDone { .. })).collect();
+        assert_eq!(done, [&Event { t: 4, kind: Kind::IoDone { id: 1, dev: d } }]);
+        assert!(matches!(t.events[0].kind, Kind::IoStart { id: 1, dev, bytes: 8192, .. } if dev == d));
+    }
 }

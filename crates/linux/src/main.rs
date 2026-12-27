@@ -1,7 +1,9 @@
 //! The Linux recorder and proving ground. See docs/COST.md for what it costs.
-use lagcam_linux::{cost, explain, load, rec, sys};
+use lagcam_linux::{cost, explain, load, rec, sys, watch};
 
 const HELP: &str = "lagcam-linux: who made this computer stutter?
+  watch <program or number> [--ms N] [--mb N] [--save DIR] [--json]
+                                                     speak up only when it froze for N ms (200)
   explain <ftrace-text> <stalls.json> [procs.json]   judge a saved recording
   dump <recording>                                   show what was understood
   record <file> [--secs N] [--mb N] [--drivers]      record until the time is up or Ctrl-C, then save";
@@ -61,6 +63,10 @@ fn main() {
     let r = match a[..] {
         ["explain", t, s] => explain::run(t, s, None),
         ["explain", t, s, p] => explain::run(t, s, Some(p)),
+        ["watch", who, ..] => (|| {
+            let save = a.iter().position(|x| *x == "--save").and_then(|i| a.get(i + 1)).copied();
+            watch::run(who, &watch::Options { setup: setup(&a)?, min_ms: opt(&a, "--ms", 200)?, save, json: a.contains(&"--json"), secs: opt(&a, "--secs", u32::MAX)? })
+        })(),
         ["cost", ref rest @ ..] => measure(rest),
         ["record", f, ..] if !f.starts_with("--") => record(f, &a),
         ["dump", t] => std::fs::read(t).map_err(|e| format!("{t}: {e}")).map(|b| {

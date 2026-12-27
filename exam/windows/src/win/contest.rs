@@ -91,6 +91,9 @@ pub fn run(o: &Options) -> Result<(), String> {
                             .filter(|k| !matches!(j.get(k), Json::Null | Json::Int(0)) && j.get(k) != &Json::Arr(vec![]))
                             .for_each(|k| notes += &format!("; {k}: {}", j.get(k)));
                         println!("{seed} {:<12} {:<11} {:>3.0} s  froze {}{notes}", cause.key(), c.name, ms(qpc() - began) / 1000.0, silences.join(", "));
+                        if c.family != Family::Nobody {
+                            case(&plan, &out);
+                        }
                     }
                     Err(e) => {
                         broken_in_a_row += 1;
@@ -110,4 +113,28 @@ pub fn run(o: &Options) -> Result<(), String> {
 fn line(s: &Json) -> String {
     let what = if s.get("planned").is_null() { "unplanned ".into() } else { format!("#{} ", s.get("planned").int() + 1) };
     format!("{what}{:.0} ms{}", s.get("ms").num(), if s.get("in_front").bool() { "" } else { " (behind)" })
+}
+
+/// One line per planted stall for the job log: the truth, the answer, the score. Whether the round
+/// is void is only known at the end, from the control round.
+fn case(plan: &Plan, dir: &Path) {
+    let guilty = if plan.cause.own_fault() { Role::Victim } else { Role::Culprit };
+    match crate::score::read_round(dir) {
+        Err(e) => println!("::warning::{}: {e}", dir.display()),
+        Ok(r) => r.rows(true).into_iter().for_each(|w| {
+            let line = Json::obj([
+                ("case", (w.seed).into()),
+                ("cause", w.cause.key().into()),
+                ("who", w.contestant.into()),
+                ("stall", (w.stall + 1).into()),
+                ("froze_ms", (w.ms.round() as i64).into()),
+                ("truth", plan.exe(guilty).into()),
+                ("victim", plan.exe(Role::Victim).into()),
+                ("score", w.top.map_or("no stall", |t| t.text()).into()),
+                ("anywhere", w.anywhere.into()),
+                ("said", w.said.into()),
+            ]);
+            println!("{line}");
+        }),
+    }
 }

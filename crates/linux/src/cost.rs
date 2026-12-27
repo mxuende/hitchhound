@@ -119,7 +119,10 @@ impl Mode {
             r.events(yes, &self.events);
         }
     }
-    /// Events written so far, and bytes held now.
+    fn reader(&self) -> String {
+        self.live.as_ref().map(|l| format!("; live reader itself {:.0} ns/event", l.cpu_ns.load(Relaxed) as f64 / l.events.load(Relaxed).max(1) as f64)).unwrap_or_default()
+    }
+    /// Events written so far.
     pub fn count(&self) -> u64 {
         self.rec.as_ref().map_or(0, |r| (0..r.cpus).map(|c| { let s = r.stats(c); s.0 + s.1 + self.live.as_ref().map_or(0, |_| read_events(r, c)) }).sum())
     }
@@ -401,35 +404,100 @@ impl Drop for Soak {
     }
 }
 
+// ---------- is anybody else using the machine right now? ----------
+
+/// Processor time used by everybody except this program and its children, in ns. The kernel books both
+/// numbers at the same moments, so their difference is exact enough for blocks of a few milliseconds.
+fn others() -> Option<u64> {
+    let all: u64 = std::fs::read_to_string("/sys/fs/cgroup/cpuacct/cpuacct.usage").ok()?.trim().parse().ok()?;
+    Some(all.saturating_sub(clock(libc::CLOCK_PROCESS_CPUTIME_ID) + sys::children_ns()))
+}
+
+/// A round counts only if in each of its four blocks others used at most this share of the machine.
+/// Fixed before any on/off comparison was made with it; see docs/COST.md.
+const OTHERS_MAX: f64 = 0.02;
+
 // ---------- pairs ----------
+
+#[derive(Default, Clone)]
+struct Round {
+    off: f64,
+    on: f64,
+    /// Events written during the two "on" blocks and how long those lasted together.
+    events: f64,
+    secs: f64,
+    /// Largest share of the machine used by others in one block, and the averages per side.
+    worst: f64,
+    others_off: f64,
+    others_on: f64,
+}
+
+struct Rounds {
+    kept: Vec<Round>,
+    thrown: usize,
+}
+
+impl Rounds {
+    fn of(&self, f: impl Fn(&Round) -> f64) -> Vec<f64> {
+        self.kept.iter().map(f).collect()
+    }
+    fn per_event(&self, f: impl Fn(&Round) -> f64) -> (f64, f64, f64) {
+        summary(&self.kept.iter().filter(|r| r.events > 0.0).map(|r| f(r) / r.events).collect::<Vec<_>>())
+    }
+    fn rate(&self) -> f64 {
+        summary(&self.of(|r| r.events / r.secs)).0
+    }
+    fn about(&self) -> String {
+        let n = self.kept.len() + self.thrown;
+        let bad = if self.kept.len() * 2 < n || self.kept.len() < 20 { " INVALID: machine too busy, repeat" } else { "" };
+        format!("{} rounds kept, {} thrown away; others used {:.2}% off, {:.2}% on{bad}", self.kept.len(), self.thrown, summary(&self.of(|r| r.others_off)).0 * 100.0, summary(&self.of(|r| r.others_on)).0 * 100.0)
+    }
+}
 
 /// Rounds of four blocks, off-on-on-off or the other way round (random), so that a machine that is
 /// slowly getting faster or slower cancels out. Gives per round (off, on, events during on, seconds of on).
-fn pairs(m: &Mode, n: usize, secs: f64, mut block: impl FnMut() -> f64) -> Vec<(f64, f64, f64, f64)> {
+fn rounds(m: &Mode, secs: f64, raw: Option<&str>, what: &str, mut block: impl FnMut() -> f64) -> Rounds {
     let mut r = Rng(now() | 1);
     let mut v = vec![];
+    let cpus = rec::cpu_count() as f64;
     block();
     let end = now() + (secs * 1e9) as u64;
-    while v.len() < n && now() < end && !sys::stopped() {
+    while now() < end && !sys::stopped() {
         let first = r.below(2) == 1;
-        let (mut off, mut on, mut ev, mut took) = (0.0, 0.0, 0.0, 0.0);
+        let mut o = Round::default();
         for k in [first, !first, !first, first] {
             m.on(k);
             // let the kernel finish patching itself before the clock starts
             std::thread::sleep(Duration::from_millis(2));
+            let c = if k { m.count() } else { 0 };
+            let (t, other) = (now(), others());
+            let x = block() / 2.0;
+            let other = others().zip(other).map_or(0, |(b, a)| b.saturating_sub(a));
+            let took = (now() - t) as f64;
+            let share = other as f64 / took / cpus;
+            o.worst = o.worst.max(share);
             if k {
-                let (c, t) = (m.count(), now());
-                on += block() / 2.0;
-                took += (now() - t) as f64 / 1e9;
-                ev += (m.count() - c) as f64;
+                o.on += x;
+                o.secs += took / 1e9;
+                o.events += (m.count() - c) as f64;
+                o.others_on += share / 2.0;
             } else {
-                off += block() / 2.0;
+                o.off += x;
+                o.others_off += share / 2.0;
             }
         }
         m.on(false);
-        v.push((off, on, ev, took));
+        v.push(o);
     }
-    v
+    if let Some(mut f) = raw.and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok()) {
+        use std::io::Write;
+        for r in &v {
+            let _ = writeln!(f, "{what}\t{:.0}\t{:.0}\t{:.0}\t{:.4}\t{:.4}\t{:.4}\t{:.4}", r.off, r.on, r.events, r.secs, r.worst, r.others_off, r.others_on);
+        }
+    }
+    let n = v.len();
+    v.retain(|r| r.worst <= OTHERS_MAX);
+    Rounds { thrown: n - v.len(), kept: v }
 }
 
 fn pct(v: &[f64]) -> String {
@@ -437,32 +505,16 @@ fn pct(v: &[f64]) -> String {
     format!("{:+.3}% [{:+.3} .. {:+.3}]", m * 100.0, a * 100.0, b * 100.0)
 }
 
-fn save(raw: Option<&str>, what: &str, v: &[(f64, f64, f64, f64)]) {
-    use std::io::Write;
-    let Some(p) = raw else { return };
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
-        for (a, b, e, t) in v {
-            let _ = writeln!(f, "{what}\t{a:.0}\t{b:.0}\t{e:.0}\t{t:.4}");
-        }
-    }
-}
-
 /// `cost dial <events per second> <mode> [seconds]`
 pub fn dial(rate: u64, mode: &str, secs: f64, ms: u64, raw: Option<&str>) -> Result<String, String> {
     let m = Mode::new(mode)?;
     let d = Dial::new(rate, ms);
-    let mut wall = vec![];
-    let v = pairs(&m, 100_000, secs, || { let (c, w) = d.block(); wall.push(w); c });
-    save(raw, &format!("dial {rate} {mode}"), &v);
-    let slow: Vec<f64> = v.iter().map(|p| p.1 / p.0 - 1.0).collect();
-    let per: Vec<f64> = v.iter().filter(|p| p.2 > 0.0).map(|p| (p.1 - p.0) * 2.0 / p.2).collect();
-    let rate = summary(&v.iter().map(|p| p.2 / p.3).collect::<Vec<_>>()).0;
-    let (n, a, b) = summary(&per);
-    let live = m.live.as_ref().map(|l| format!("; reader {:.0} ns/event of its own", l.cpu_ns.load(Relaxed) as f64 / l.events.load(Relaxed).max(1) as f64)).unwrap_or_default();
-    Ok(format!("dial {rate:.0}/s {mode}: {} rounds, block {:.1} ms, slower by {}, per event {n:.0} ns [{a:.0} .. {b:.0}]{live}\n", v.len(), summary(&wall).0 / 1e6, pct(&slow)))
+    let v = rounds(&m, secs, raw, &format!("dial {rate} {mode}"), || d.block().0);
+    let (n, a, b) = v.per_event(|r| (r.on - r.off) * 2.0);
+    Ok(format!("dial {rate} {mode}: {:.0} events/s, slower by {}, per event {n:.0} ns [{a:.0} .. {b:.0}]{}; {}\n", v.rate(), pct(&v.of(|r| r.on / r.off - 1.0)), m.reader(), v.about()))
 }
 
-/// `cost soak <idle|office|heavy> <mode>`: share of the whole machine that recording takes away.
+/// `cost soak <idle|office|busy|heavy> <mode>`: share of the whole machine that recording takes away.
 pub fn soak(load: &str, mode: &str, secs: f64, ms: u64, raw: Option<&str>) -> Result<String, String> {
     let (wakes, us) = match load { "idle" => (0, 0.0), "office" => (1700, 100.0), "busy" => (7000, 100.0), "heavy" => (20_000, 80.0), _ => return Err("load: idle, office, busy or heavy".into()) };
     let cpus = rec::cpu_count() as f64;
@@ -470,20 +522,16 @@ pub fn soak(load: &str, mode: &str, secs: f64, ms: u64, raw: Option<&str>) -> Re
     let free = 1.0 - wakes as f64 * (us + 5.0) / 1e6 / cpus;
     let m = Mode::new(mode)?;
     let s = Soak::new(wakes, us, ms);
-    let v = pairs(&m, 100_000, secs, || s.block(ms));
-    save(raw, &format!("soak {load} {mode}"), &v);
-    let lost: Vec<f64> = v.iter().map(|p| (1.0 - p.1 / p.0) * free).collect();
-    let rate = summary(&v.iter().map(|p| p.2 / p.3).collect::<Vec<_>>()).0;
-    let per: Vec<f64> = v.iter().filter(|p| p.2 > 0.0).map(|p| (1.0 - p.1 / p.0) * free * p.3 * 1e9 * cpus / p.2).collect();
-    let (n, a, b) = summary(&per);
-    Ok(format!("soak {load} {mode}: {} rounds of {ms} ms, {rate:.0} events/s, takes {} of the whole machine, per event {n:.0} ns [{a:.0} .. {b:.0}], machine otherwise {:.0}% free\n", v.len(), pct(&lost), free * 100.0))
+    let v = rounds(&m, secs, raw, &format!("soak {load} {mode}"), || s.block(ms));
+    let (n, a, b) = v.per_event(|r| (1.0 - r.on / r.off) * free * r.secs * 1e9 * cpus);
+    Ok(format!("soak {load} {mode}: {:.0} events/s, takes {} of the whole machine, per event {n:.0} ns [{a:.0} .. {b:.0}]{}; {}\n", v.rate(), pct(&v.of(|r| (1.0 - r.on / r.off) * free)), m.reader(), v.about()))
 }
 
-/// `cost job <mode> <seconds> <shell command>`: any real job, wall time.
+/// `cost job <mode> <shell command>`: any real job, wall time.
 pub fn job(mode: &str, secs: f64, cmd: &str, raw: Option<&str>) -> Result<String, String> {
     let m = Mode::new(mode)?;
     let mut bad = false;
-    let v = pairs(&m, 100_000, secs, || {
+    let v = rounds(&m, secs, raw, &format!("job {mode}"), || {
         let t = now();
         bad |= !std::process::Command::new("sh").args(["-c", cmd]).status().is_ok_and(|s| s.success());
         (now() - t) as f64
@@ -491,7 +539,5 @@ pub fn job(mode: &str, secs: f64, cmd: &str, raw: Option<&str>) -> Result<String
     if bad {
         return Err("the job failed".into());
     }
-    save(raw, &format!("job {mode}"), &v);
-    let slow: Vec<f64> = v.iter().map(|p| p.1 / p.0 - 1.0).collect();
-    Ok(format!("job {mode}: {} rounds of {:.0} ms, {:.0} events/s, slower by {}\n", v.len(), summary(&v.iter().map(|p| p.0 / 1e6).collect::<Vec<_>>()).0, summary(&v.iter().map(|p| p.2 / p.3).collect::<Vec<_>>()).0, pct(&slow)))
+    Ok(format!("job {mode}: {:.0} ms each, {:.0} events/s, slower by {}{}; {}\n", summary(&v.of(|r| r.off / 1e6)).0, v.rate(), pct(&v.of(|r| r.on / r.off - 1.0)), m.reader(), v.about()))
 }

@@ -1,7 +1,7 @@
 //! The part a person sees: icon, menu, note, history. Everything here sleeps until Windows sends a message.
 use crate::etw::names;
-use crate::hub::{self, Cfg, Hub, FRESH, WM_FRESH, WM_TRAY};
-use crate::logic::Notes;
+use crate::hub::{self, Cfg, Hub, FRESH, GREW, WM_FRESH, WM_TRAY};
+use crate::logic::{Notes, grow};
 use crate::setup;
 use crate::sys::*;
 use lagcam_face::{note, note_for, page, when::day_of, words, Act, Choice, Hiccup, Lang, Report, PRODUCT};
@@ -77,13 +77,17 @@ fn history() -> Vec<Hiccup> {
     String::from_utf8_lossy(&std::fs::read(data_folder().join("history.txt")).unwrap_or_default()).lines().filter_map(Hiccup::from_line).collect()
 }
 
+fn rewrite(all: &[Hiccup]) {
+    let text: String = all.iter().map(|h| h.to_line() + "\n").collect();
+    let _ = std::fs::write(data_folder().join("history.txt"), text);
+}
+
 fn remember(h: &Hiccup) {
     let file = data_folder().join("history.txt");
     let _ = std::fs::create_dir_all(data_folder());
     if std::fs::metadata(&file).is_ok_and(|m| m.len() > 512 * 1024) {
         let all = history();
-        let keep: String = all[all.len() / 2..].iter().map(|h| h.to_line() + "\n").collect();
-        let _ = std::fs::write(&file, keep);
+        rewrite(&all[all.len() / 2..]);
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&file) {
         let _ = f.write_all(format!("{}\n", h.to_line()).as_bytes());
@@ -230,6 +234,7 @@ fn show_note(hwnd: HWND, h: Hiccup, lang: Lang) {
 fn fresh(hwnd: HWND) {
     let all = std::mem::take(&mut *FRESH.lock().unwrap_or_else(|e| e.into_inner()));
     all.iter().for_each(remember);
+    grown();
     // One look can explain several freezes at the same moment; the longest one is the one that was felt.
     let Some(h) = all.into_iter().max_by_key(|h| h.verdict.took) else { return };
     let key = words::mute_key(&h);
@@ -245,6 +250,24 @@ fn fresh(hwnd: HWND) {
     if let Some(Some(lang)) = note {
         show_note(hwnd, h, lang);
     }
+}
+
+/// Corrects the length of freezes we looked at while they were still going on.
+fn grown() {
+    let mut grew = GREW.lock().unwrap_or_else(|e| e.into_inner());
+    if grew.is_empty() {
+        return;
+    }
+    let mut all = history();
+    let now = local_now();
+    let before = grew.len();
+    grew.retain(|(victim, ms)| !grow(&mut all, victim, *ms, now)); // the rest waits for its verdict
+    if grew.len() < before {
+        rewrite(&all);
+        with(|a| a.last = all.pop());
+    }
+    let extra = grew.len().saturating_sub(8);
+    grew.drain(..extra);
 }
 
 fn chosen() {
@@ -290,13 +313,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
 }
 
 /// The installed program. Returns when the user quits.
-pub fn run() -> Result<(), String> {
+pub fn run(cfg: Cfg) -> Result<(), String> {
     let _one = unsafe { Handle(CreateMutexW(null(), 1, wide(&format!("Local\\{PRODUCT}")).as_ptr())) };
     if last_error() == ERROR_ALREADY_EXISTS {
         poke();
         return Ok(());
     }
-    let cfg = Cfg { sessions: names(true), log: None, always: false, no_limit: false, win32k: true, heartbeat: true, ask: false, fake: None };
     let hub = Hub::new(cfg);
     let settings = Settings::load();
     let lang = settings.lang;

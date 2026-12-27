@@ -51,6 +51,23 @@ pub struct Row {
     /// The top finding; None if the stall is void.
     pub top: Option<Outcome>,
     pub anywhere: bool,
+    /// The answer in the contestant's own words, shortened.
+    pub said: String,
+}
+
+struct Answer {
+    top: Outcome,
+    anywhere: bool,
+    said: String,
+}
+
+fn silent() -> Answer {
+    Answer { top: Nothing, anywhere: false, said: String::new() }
+}
+
+fn short(s: &str) -> String {
+    let one_line = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    one_line.chars().take(700).collect()
 }
 
 /// One round as it was recorded, with the contestant's own files.
@@ -63,7 +80,7 @@ pub struct Round {
     pub silences: Vec<Silence>,
     /// Accusations of innocent programs outside every silence of the victim.
     pub false_alarms: usize,
-    answers: Vec<(Outcome, bool)>,
+    answers: Vec<Answer>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -132,7 +149,7 @@ pub fn read_round(dir: &Path) -> Result<Round, String> {
     score(&j, &files)
 }
 
-type Answers = (Vec<(Outcome, bool)>, usize);
+type Answers = (Vec<Answer>, usize);
 type Found = dyn Fn(usize) -> Option<Silence>;
 
 /// `files`: what the contestant wrote, one text per file.
@@ -166,7 +183,7 @@ pub fn score(j: &Json, files: &[String]) -> Result<Round, String> {
         Family::Lagcam => lagcam(&scene, files, planned, &of),
         Family::Stut => stuttometer(&scene, files, planned, &of),
         Family::Wtfis => wtfis(&scene, files, planned, &of),
-        Family::Nobody => (vec![(Nothing, false); planned], 0),
+        Family::Nobody => ((0..planned).map(|_| silent()).collect(), 0),
     };
     let trouble = j.get("trouble").str().to_string();
     Ok(Round { seed: j.get("seed").int(), cause, contestant, trouble, planned, silences, false_alarms, answers })
@@ -191,17 +208,17 @@ fn lagcam(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
         let mut all = String::new();
         ["name", "chain", "shares"].iter().for_each(|k| j.get(k).all_text(&mut all));
         // In its own fault the victim is the start of every chain; being listed there is no answer.
-        (top, top == Right || !s.cause.own_fault() && s.names_culprit(&all))
+        Answer { top, anywhere: top == Right || !s.cause.own_fault() && s.names_culprit(&all), said: short(&j.to_string()) }
     };
     let answer = |i: usize| {
-        let Some(gap) = of(i) else { return (Nothing, false) };
+        let Some(gap) = of(i) else { return silent() };
         let mine = |j: &&Json| {
             let (from, to) = times(j);
             from < gap.to && to > gap.from && s.part_of("", j.get("victim").get("pid").int()) == Some(s.frozen())
         };
-        lines.iter().find(mine).map_or((Nothing, false), judge)
+        lines.iter().find(mine).map_or_else(silent, judge)
     };
-    let alarms = lines.iter().filter(|j| s.quiet(times(j).0, times(j).1) && judge(j).0 == Innocent).count();
+    let alarms = lines.iter().filter(|j| s.quiet(times(j).0, times(j).1) && judge(j).top == Innocent).count();
     ((0..planned).map(answer).collect(), alarms)
 }
 
@@ -235,15 +252,17 @@ fn stuttometer(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answe
             ("context_switch_interference", None) if s.takes_processors() => Kind,
             _ => Other,
         };
-        (top, top == Right || in_evidence(j.get("diagnoses")))
+        let said = format!("{} pid {}: {guess}, {}", a.get("process").str(), a.get("pid").int(), first.get("summary").str());
+        Answer { top, anywhere: top == Right || in_evidence(j.get("diagnoses")), said: short(&said) }
     };
     let answer = |i: usize| {
-        let Some(gap) = of(i) else { return (Nothing, false) };
+        let Some(gap) = of(i) else { return silent() };
         let near = |j: &&Json| time(j) >= s.after(gap.from, -50.0) && time(j) <= s.after(gap.to, 500.0);
-        let found: Vec<(Outcome, bool)> = reports.iter().filter(near).map(judge).collect();
-        (found.iter().map(|f| f.0).min().unwrap_or(Nothing), found.iter().any(|f| f.1))
+        let found: Vec<Answer> = reports.iter().filter(near).map(judge).collect();
+        let anywhere = found.iter().any(|f| f.anywhere);
+        found.into_iter().min_by_key(|f| f.top).map_or_else(silent, |f| Answer { anywhere, ..f })
     };
-    let alarms = reports.iter().filter(|j| s.quiet(time(j), time(j)) && judge(j).0 == Innocent).count();
+    let alarms = reports.iter().filter(|j| s.quiet(time(j), time(j)) && judge(j).top == Innocent).count();
     ((0..planned).map(answer).collect(), alarms)
 }
 
@@ -312,7 +331,9 @@ fn wtfis(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
     let log = paragraphs(&report);
     let result = report.split_once("\nRESULT").map_or("", |x| x.1).split(EVENT_LOG).next().unwrap_or("");
     let clock = |q: i64| s.clock.1 + ((q - s.clock.0) as f64 * 1000.0 / s.freq) as i64;
-    let first = match first_finding(result) {
+    let finding = first_finding(result);
+    let title = finding.as_ref().map_or(String::new(), |(w, t, e)| format!("1. [{w}] {t}: {e}"));
+    let first = match finding {
         None => Nothing,
         Some((weight, title, evidence)) => {
             // "X - was held up" describes a victim; only who woke it is a hint at a cause.
@@ -340,7 +361,7 @@ fn wtfis(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
         }
     };
     let answer = |i: usize| {
-        let Some(gap) = of(i) else { return (Nothing, false) };
+        let Some(gap) = of(i) else { return silent() };
         let (from, to) = (clock(gap.from), clock(gap.to));
         // The key is pressed half a second after the planned end; the stall itself may end later.
         let here = |(t, text): &&(i64, String)| {
@@ -361,7 +382,11 @@ fn wtfis(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
             b => b,
         };
         let whole: String = log.iter().filter(here).map(|(_, t)| t.as_str()).collect();
-        (top, top == Right || !s.cause.own_fault() && (s.names_culprit(result) || s.names_culprit(&whole)))
+        Answer {
+            top,
+            anywhere: top == Right || !s.cause.own_fault() && (s.names_culprit(result) || s.names_culprit(&whole)),
+            said: short(&format!("{title} | {said}")),
+        }
     };
     // Its own stall entries outside every silence of the victim that blame an innocent program.
     let alarm = |(t, text): &&(i64, String)| {
@@ -384,8 +409,9 @@ impl Round {
             contestant: self.contestant.clone(),
             stall: i,
             ms: self.silences.iter().find(|s| s.planned == Some(i)).map_or(0.0, |s| s.ms),
-            top: (proven && self.froze(i)).then_some(self.answers[i].0),
-            anywhere: self.answers[i].1,
+            top: (proven && self.froze(i)).then_some(self.answers[i].top),
+            anywhere: self.answers[i].anywhere,
+            said: self.answers[i].said.clone(),
         };
         (0..self.planned).map(row).collect()
     }

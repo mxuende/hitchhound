@@ -1,0 +1,57 @@
+# Tests on Linux and Windows, and the Windows program as a download. Started by hand.
+name: build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tests
+        run: cargo test --release --locked --workspace --exclude lagcam-win
+      - name: Tests of the contest's rules and scoring
+        run: cargo test --locked --manifest-path exam/windows/Cargo.toml
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tests
+        run: cargo test --release --locked --workspace --exclude lagcam-linux
+      - name: Build
+        run: |
+          cargo build --release --locked -p lagcam-win
+          mkdir -p out
+          cp target/release/lagcam.exe out/
+          ls -l out/lagcam.exe
+          sha256sum out/lagcam.exe
+      - name: Does it start, and does its own check pass?
+        run: timeout 60 ./out/lagcam.exe check
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lagcam-windows
+          path: out/lagcam.exe
+          retention-days: 30
+          if-no-files-found: error

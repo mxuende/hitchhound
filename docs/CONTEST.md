@@ -12,7 +12,7 @@ A window freezes because some program did something. Which contestant names that
 * three **noise programs** with ordinary small work, always.
 * in most rounds an **innocent decoy** that is conspicuous at just the wrong moment: uses the processor at low priority, writes a little to disk, or holds a lock nobody needs.
 
-All of them get their orders once at the start. Nobody is prompted during a freeze, so the runner is never part of the chain. Each round has two planted freezes, 11 to 12.5 s apart, of 0.3 to 1.2 s. In two rounds out of three the mouse is moved as if somebody were working. The culprit holds things up by calculating in half of the rounds and by sleeping in the other half.
+All of them get their orders once at the start. Nobody is prompted during a freeze, so the runner is never part of the chain. Each round has two planted freezes, 11 to 12.5 s apart, of 0.3 to 1.2 s. The first freeze comes at least 11 s after the contestant is ready, because LagCam ignores freezes of programs that were started less than 10 s ago; the wait is the same for everybody. In two rounds out of three the mouse is moved as if somebody were working. The culprit holds things up by calculating in half of the rounds and by sleeping in the other half.
 
 | Cause | What happens | Right answer |
 |---|---|---|
@@ -73,7 +73,7 @@ How each program's answer is read, always in the rival's favour where there is d
 * Also printed, never hidden: the table per cause, all six boxes, false alarms (accusations outside any freeze), and the same comparison **only for the causes WTFIsStalling is built for** (hog, high-burst, child-swarm, disk-flood, memory).
 
 ## Cost
-Same noise, no planted freeze. A fixed job runs (calculation, two threads handing over to each other, small direct reads), blocks of about 10 s in shuffled order, among them blocks with no contestant at all. For each contestant: processor time of all its processes, highest memory, bytes written, kernel buffers held, and how much longer the fixed job took than in the neighbouring blocks without contestant. Rivals are measured in their **default** settings and in the contest settings; R2 is judged against their defaults, because that is what people run.
+Same noise, no planted freeze, the mouse is moved. A fixed job runs (calculation, two threads handing over to each other, small direct reads), blocks of about 10 s in shuffled order, among them blocks with no contestant at all. For each contestant: processor time of all its processes, highest memory, bytes written, kernel buffers held, and how much longer the fixed job took than in the blocks without contestant of the same turn. Rivals are measured in their **default** settings and in the contest settings; R2 is judged against their defaults, because that is what people run.
 
 ## What this contest does not show
 * Drivers, firmware, graphics, sound and whole-computer freezes. The rivals are strong there and we cannot plant such faults without a driver. docs/RIVALS.md says so.

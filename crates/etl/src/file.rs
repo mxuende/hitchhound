@@ -204,11 +204,10 @@ impl<'a> File<'a> {
         let mut seen: Vec<(u64, u16, usize)> = vec![];
         let (mut at, mut lost_at) = (0, None);
         while at + BUF <= bytes.len() {
-            // After damage any bytes might pass for a header, so an event must follow it too.
-            let Some(h) = head(bytes, at).filter(|h| lost_at.is_none() || event_follows(&bytes[at..], h)) else {
-                // Damaged header: look for the next buffer. Packed buffers have any length.
+            let Some(h) = head(bytes, at).filter(|h| lost_at.is_none() || (at % step == 0 && h.size == step && !h.packed) || is_buffer(bytes, at, h)) else {
+                // Damaged header: look for the next one. Packed buffers can start anywhere.
                 lost_at.get_or_insert(at);
-                at += if f.packed > 0 { 1 } else { step - at % step };
+                at += 1;
                 continue;
             };
             if let Some(from) = lost_at.take() {
@@ -369,13 +368,22 @@ impl<'a> File<'a> {
     }
 }
 
-fn event_follows(b: &[u8], h: &Head) -> bool {
+/// Not every plausible header is one: an event must follow it, and another header its data.
+fn is_buffer(b: &[u8], at: usize, h: &Head) -> bool {
+    let end = at + h.size;
+    // Windows makes buffers in whole kilobytes; only packing gives other sizes.
+    if !h.packed && h.size % 1024 != 0 {
+        return false;
+    }
+    if end != b.len() && head(b, end).is_none() {
+        return false;
+    }
     let mut few = vec![];
     let start = if h.packed {
-        unpack(&b[BUF..], 8, &mut few);
+        unpack(&b[at + BUF..], 8, &mut few);
         &few[..]
     } else {
-        &b[BUF..]
+        &b[at + BUF..]
     };
     start.len() >= 8 && is_event(start)
 }

@@ -266,3 +266,64 @@ fn kernel_worker_with_nobody_behind_it() {
     d.run(0, app, 1.0, 2.0, READY).run(0, k, 2.0, 302.0, WAIT).run(0, app, 302.0, 303.0, WAIT);
     expect(&d.ask(app, 1.0, 303.0), "system", How::TookProcessor, Likely);
 }
+
+// ---- waits ended by an interrupt: the clock, the network, the disk, or nobody knows ----
+
+/// app.exe waits from 1 to 500 ms for "some object"; the recording says `by` ended it.
+fn timed_wait(by: impl Fn(&mut Draw) -> Waker) -> Verdict {
+    let mut d = Draw::new(2);
+    let (app, busy) = (d.program("app.exe"), d.program("busy.exe"));
+    let by = by(&mut d);
+    d.run(1, busy, 0.0, 600.0, READY);
+    d.run(0, app, 0.0, 1.0, WAIT).woken_by(500.0, app, by).run(0, app, 500.05, 501.0, WAIT);
+    d.ask(app, 0.0, 501.0)
+}
+
+#[test]
+fn a_wait_that_ran_into_its_time_limit_is_its_own() {
+    expect(&timed_wait(|_| Waker::Timer), "itself", How::OwnWait, Certain);
+}
+
+#[test]
+fn a_wait_ended_by_a_network_driver_is_the_network() {
+    for m in ["ndis.sys", "tcpip.sys", "afd.sys", "NETIO.SYS", "e1i68x64.sys", "rt640x64.sys", "netvsc.sys", "vmbus.sys", "Netwtw10.sys"] {
+        expect(&timed_wait(|d| Waker::Driver(d.text(m))), "network", How::SlowAnswer, Certain);
+    }
+}
+
+#[test]
+fn an_interrupt_nobody_explains_is_not_blamed_on_the_network() {
+    // seen on real Windows: thread::sleep shows up as "object" wait ended by "some interrupt"
+    assert_eq!(timed_wait(|_| Waker::Interrupt).sure, Unsure);
+}
+
+#[test]
+fn a_wait_ended_by_a_disk_driver_is_the_disk() {
+    let mut d = Draw::new(2);
+    let (app, flood) = (d.program("app.exe"), d.program("copy.exe"));
+    let by = Waker::Driver(d.text("stornvme.sys"));
+    d.run(1, flood, 0.0, 1.0, WAIT);
+    for i in 0..60 {
+        d.disk(flood, 0.5, 5.0 * (i + 1) as f64, 4096);
+    }
+    d.run(0, app, 2.0, 3.0, WAIT).disk(app, 2.9, 250.0, 64).woken_by(250.0, app, by).run(0, app, 250.1, 251.0, WAIT);
+    expect(&d.ask(app, 2.0, 251.0), "copy.exe", How::FloodedDisk, Certain);
+}
+
+#[test]
+fn whoever_only_slept_while_others_waited_is_the_culprit() {
+    let mut d = Draw::new(2);
+    let (app, b) = (d.program("app.exe"), d.program("b.exe"));
+    d.run(1, b, 0.0, 1.0, WAIT).run(0, app, 1.0, 2.0, WAIT);
+    d.woken_by(400.0, b, Waker::Timer).run(1, b, 400.0, 400.3, WAIT).wake(400.2, app, b).run(0, app, 400.3, 401.0, WAIT);
+    expect(&d.ask(app, 1.0, 401.0), "b.exe", How::HeldLock, Certain);
+}
+
+#[test]
+fn crumbs_are_not_listed() {
+    let mut d = Draw::new(1);
+    let (app, tiny) = (d.program("app.exe"), d.program("lagcam.exe"));
+    d.run(0, app, 0.0, 1.0, READY).run(0, tiny, 1.0, 1.05, WAIT).run(0, app, 1.05, 400.0, WAIT);
+    let v = d.ask(app, 0.0, 400.0);
+    assert_eq!(v.shares.len(), 1, "{v:?}");
+}

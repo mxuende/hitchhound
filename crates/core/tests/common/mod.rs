@@ -79,6 +79,10 @@ impl Draw {
         self.other.push(Event { t: ms(t), kind: Kind::Wake { target, by: Waker::Interrupt } });
         self
     }
+    pub fn woken_by(&mut self, t: f64, target: Tid, by: Waker) -> &mut Draw {
+        self.other.push(Event { t: ms(t), kind: Kind::Wake { target, by } });
+        self
+    }
     /// A disk request of `tid` from `a` to `b`; does not wake anybody by itself.
     pub fn disk(&mut self, tid: Tid, a: f64, b: f64, kb: u32) -> &mut Draw {
         self.disk_file(tid, a, b, kb, None)

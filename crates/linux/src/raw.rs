@@ -252,3 +252,58 @@ pub fn decode(fm: &Formats, cpus: &[Vec<u8>], cut: &[bool], page_size: usize) ->
     let names = Names { comm: comms.0.into_iter().map(|(t, b)| (t, cstr(&b))).collect(), ..Default::default() };
     Decoded { raw, names, lost, complete_from }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const F: &str = "name: sched_waking\nID: 300\nformat:\n\tfield:unsigned short common_type;\toffset:0;\tsize:2;\tsigned:0;\n\n\tfield:char comm[16];\toffset:8;\tsize:16;\tsigned:0;\n\tfield:pid_t pid;\toffset:24;\tsize:4;\tsigned:1;\n";
+
+    fn record(delta: u32, tid: u32, target: u32) -> Vec<u8> {
+        let mut v = (7 | delta << 5).to_le_bytes().to_vec();
+        v.extend(300u16.to_le_bytes());
+        v.extend([0x10, 0]);
+        v.extend(tid.to_le_bytes());
+        v.extend(b"name\0-----------");
+        v.extend(target.to_le_bytes());
+        v
+    }
+    fn a_page() -> Vec<u8> {
+        let mut body = record(5, 1, 2);
+        body.extend((30u32 | 3 << 5).to_le_bytes()); // a long gap: 3 + (1 << 27)
+        body.extend(1u32.to_le_bytes());
+        body.extend((29u32 | 1 << 5).to_le_bytes()); // thrown away by a filter: 12 bytes in all
+        body.extend(8u32.to_le_bytes());
+        body.extend([0; 4]);
+        body.extend(record(1, 3, 4));
+        let mut p = 1000u64.to_le_bytes().to_vec();
+        p.extend((body.len() as u64 | 1 << 31).to_le_bytes());
+        p.extend(body);
+        p.resize(4096, 0);
+        p
+    }
+    #[test]
+    fn walks_a_page() {
+        let mut f = Formats::default();
+        f.add(F).unwrap();
+        assert!(f.add("name: other\nID: 1\n").is_none());
+        let mut v = vec![];
+        let (p, mut lost) = (a_page(), 0);
+        lost += page(&p, &f, |r| v.push((r.t, r.tid, r.ctx(), r.event())));
+        assert_eq!(lost, 1);
+        assert_eq!(v, [(1005, 1, Ctx::Soft, Ev::Wake { target: 2 }), (1005 + 3 + (1 << 27) + 1, 3, Ctx::Soft, Ev::Wake { target: 4 })]);
+    }
+    #[test]
+    fn broken_pages_never_panic() {
+        let mut f = Formats::default();
+        f.add(F).unwrap();
+        let p = a_page();
+        for i in 0..100 {
+            page(&p[..i], &f, |r| { r.event(); });
+            for x in [0, 29, 30, 31, 255] {
+                let mut q = p.clone();
+                q[i] = x;
+                decode(&f, &[q], &[true], 4096);
+            }
+        }
+    }
+}

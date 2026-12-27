@@ -25,9 +25,9 @@ check                                 can this computer record? exit code 0 = ye
 watch [--log f.jsonl] [--seconds N]   the whole program without windows; prints \"ready\"
       [--always] [--no-limit] [--detector win32k|heartbeat|ask|both|all]
 record --seconds N --out x.etl        save what the memory ring holds after N seconds; names go to x.etl.names
-       [--load]                       meanwhile switch between threads as fast as possible
+       [--load]                       meanwhile keep all processors busy with short work that waits for each other
 explain x.etl [--stalls s.json]       one JSON line per stall; without stalls: what the recording holds
-cost --seconds N [--always]           what the program itself uses
+cost --seconds N [--always] [--load]  what the program itself uses, with --load on a busy computer
 slowdown --pairs N                    how much the recording slows other work down";
 
 pub fn run(args: &[String]) -> Result<Vec<String>, String> {
@@ -45,7 +45,7 @@ pub fn run(args: &[String]) -> Result<Vec<String>, String> {
         attach_console();
     }
     match command.as_str() {
-        "tray" => shown(tray::run()),
+        "tray" => shown(settings(rest, true).and_then(tray::run)),
         "install" => shown(setup::install()),
         "uninstall" if !elevated() => {
             setup::run_elevated("uninstall");
@@ -121,11 +121,7 @@ fn record(args: &[String]) -> Result<Vec<String>, String> {
     ready();
     let started = qpc();
     let time = Duration::from_secs(seconds(args, 10));
-    if args.iter().any(|a| a == "--load") {
-        cost::load(std::time::Instant::now() + time);
-    } else {
-        std::thread::sleep(time);
-    }
+    cost::wait(args, time);
     let at = qpc();
     let saved = s.save(&out);
     let took = (qpc() - at) as f64 * 1000.0 / freq() as f64;
@@ -215,7 +211,8 @@ unsafe extern "system" fn on_ctrl(kind: u32) -> BOOL {
     1
 }
 
-fn watch(args: &[String]) -> Result<Vec<String>, String> {
+/// The switches of `watch`. The installed program understands them too, for tests.
+fn settings(args: &[String], real: bool) -> Result<Cfg, String> {
     let has = |n: &str| args.iter().any(|a| a == n);
     let which = option(args, "--detector").unwrap_or("both");
     if !["win32k", "heartbeat", "ask", "both", "all"].contains(&which) {
@@ -225,8 +222,8 @@ fn watch(args: &[String]) -> Result<Vec<String>, String> {
         Some(f) => Some(Mutex::new(std::fs::File::create(f).map_err(|e| format!("{f}: {e}"))?)),
         None => None,
     };
-    let hub = Hub::new(Cfg {
-        sessions: names(false),
+    Ok(Cfg {
+        sessions: names(real),
         log,
         always: has("--always"),
         no_limit: has("--no-limit"),
@@ -234,7 +231,11 @@ fn watch(args: &[String]) -> Result<Vec<String>, String> {
         heartbeat: matches!(which, "heartbeat" | "both" | "all"),
         ask: matches!(which, "ask" | "all"),
         fake: option(args, "--fake").map(str::to_string),
-    });
+    })
+}
+
+fn watch(args: &[String]) -> Result<Vec<String>, String> {
+    let hub = Hub::new(settings(args, false)?);
     *HUB.lock().unwrap_or_else(|e| e.into_inner()) = Some(hub.clone());
     let hwnd = hub::window(Some(proc));
     WINDOW.store(hwnd as isize, Relaxed);

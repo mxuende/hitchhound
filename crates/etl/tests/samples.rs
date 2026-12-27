@@ -1,7 +1,8 @@
 //! Checks against real Windows recordings. They are too large for the repository:
 //! set LAGCAM_ETL_SAMPLES to a folder (docs/ETL.md says which files to put there).
+mod sanity;
 use lagcam_core::model::*;
-use lagcam_etl::{read_with, summary, Known, DEV_UNKNOWN};
+use lagcam_etl::{read_with, summary, Known};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -60,58 +61,39 @@ fn counts_agree_with_microsofts_reader() {
     eprintln!("{compared} counts compared");
 }
 
-/// What must be true of any recording, whatever happened in it.
 #[test]
 fn recordings_make_sense() {
+    let mut seen: HashMap<&str, u64> = HashMap::new();
     for p in samples("recordings_make_sense") {
         let r = read_with(&std::fs::read(&p).unwrap(), &Known::default()).unwrap();
-        let t = &r.trace;
-        assert!(t.events.windows(2).all(|w| w[0].t <= w[1].t), "out of order: {p:?}");
-
-        let mut running: HashMap<u16, Tid> = HashMap::new();
-        let mut on: HashMap<Tid, u16> = HashMap::new();
-        let (mut switches, mut broken, mut twice, mut wakes, mut woke_running, mut ran_after) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
-        let mut woken: HashSet<Tid> = HashSet::new();
-        let (mut by_thread, mut waker_known) = (0u64, 0u64);
-        let mut open: HashSet<u64> = HashSet::new();
-        for e in &t.events {
-            match e.kind {
-                Kind::Switch { cpu, prev, next, .. } => {
-                    switches += 1;
-                    assert!(cpu < t.cpus);
-                    if let Some(&r) = running.get(&cpu) {
-                        broken += (r != prev) as u64;
-                    }
-                    if prev != 0 {
-                        on.remove(&prev);
-                    }
-                    if next != 0 {
-                        twice += on.insert(next, cpu).is_some_and(|c| c != cpu) as u64;
-                    }
-                    ran_after += woken.remove(&next) as u64;
-                    running.insert(cpu, next);
-                }
-                Kind::Wake { target, by } => {
-                    wakes += 1;
-                    woke_running += on.contains_key(&target) as u64;
-                    woken.insert(target);
-                    if let Waker::Thread(w) = by {
-                        by_thread += 1;
-                        waker_known += t.threads.contains_key(&w) as u64;
-                    }
-                }
-                Kind::IoStart { id, .. } => assert!(open.insert(id)),
-                Kind::IoDone { id, .. } => assert!(open.remove(&id), "finished but never started: {p:?}"),
-                Kind::HardFault { took, .. } | Kind::Driver { took, .. } => assert!(took <= e.t, "{p:?}"),
-            }
+        // Another program wrote these, not Windows: 64-bit payloads marked as 32-bit.
+        if p.to_string_lossy().contains("sawbuck") && p.to_string_lossy().contains("_64_") {
+            continue;
         }
-        let never = t.events.iter().filter(|e| matches!(e.kind, Kind::IoStart { dev: DEV_UNKNOWN, .. })).count();
-        assert_eq!(never, open.len());
-        eprintln!(
-            "{p:?}: {switches} switches, {broken} where the old thread was not the one running, {twice} threads on two processors; \
-             {wakes} wakes, {woke_running} of running threads, {ran_after} followed by running; by thread {by_thread}, thread known {waker_known}; \
-             disk requests never finished {never}; lost {}", t.lost
-        );
+        assert_eq!((r.trace.lost, r.skipped_bytes), (r.info.events_lost as u64 + r.info.buffers_lost as u64, 0), "{p:?}");
+        for c in sanity::check(&r.trace) {
+            assert!(c.good == c.of || !c.must, "{p:?}: {} of {} {}", c.good, c.of, c.name);
+            *seen.entry(c.name).or_default() += c.of;
+            // Without lost events every wait has an end that somebody caused.
+            assert!(c.name != "waits that ended with a wake-up before" || c.good == c.of, "{p:?}: {} of {}", c.good, c.of);
+        }
+    }
+    eprintln!("{seen:#?}");
+}
+
+/// Two programs whose names sawbuck's own tests expect in its 32-bit recordings.
+#[test]
+fn processes_of_32_bit_recordings() {
+    for p in samples("processes_of_32_bit_recordings") {
+        let v = p.file_name().unwrap().to_string_lossy().into_owned();
+        if !v.starts_with("process_data_32_v") {
+            continue;
+        }
+        let t = read_with(&std::fs::read(&p).unwrap(), &Known::default()).unwrap().trace;
+        let has = |pid: Pid, name: &str, parent: Pid| t.processes.get(&pid).is_some_and(|q| q.name == name && q.parent == parent);
+        assert!(has(1776, "notepad.exe", 988), "{p:?}: {:?}", t.processes.get(&1776));
+        assert!(v.contains("v1") || (has(264, "smss.exe", 4) && has(4, "System", 0)), "{p:?}");
+        eprintln!("{v}: as expected");
     }
 }
 

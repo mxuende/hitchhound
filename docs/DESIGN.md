@@ -19,11 +19,13 @@ Cost while nothing is wrong
 * C4 disk writes while nothing is wrong: zero; the .exe at most 3 MB
 * C5 nobody at the computer: no wake-ups from us at all
 Accuracy, on recordings the engine's author has never seen, including causes they were not told about
-* A1 first-named culprit right in at least 95% of the planted stalls it names
-* A2 an innocent program named in at most 2% of all stalls
-* A3 "not sure" in at most 10%
-* A4 programs that froze themselves: says so in at least 95%
+(made stricter on 2026-12-26 after the first run on real Windows blamed wrongly 6 times out of 6; a wrong name is the one thing the user will not accept)
+* A1 when it names a cause, it is right: at least 99%
+* A2 an innocent program named: 0 in the whole test
+* A3 "not sure" in at most 20%. Doubt is always the better answer than a guess
+* A4 programs that froze themselves: never blamed on somebody else, and said so in at least 95%
 * A5 from the end of the stall to the verdict: at most 2 s
+**Gate: nothing is offered for download until A1, A2 and A4 pass on real Windows, for every planted cause, with at least 10 separate cases per cause.**
 Against the rivals
 * R1 on the same planted stalls on a real Windows machine: at least 20 points more right than WTFIsStalling, or the project is not worth it
 * R2 lower running cost than both rivals on the same machine

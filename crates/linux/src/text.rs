@@ -204,3 +204,45 @@ fn event(h: &Head, names: &mut Names) -> Option<Option<Ev>> {
         _ => return Some(None),
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const T: &str = "# tracer: nop
+##### CPU 1 buffer started ####
+          <idle>-0       (-------) [002] d..2.  1169.876656: sched_switch: prev_comm=swapper/2 prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=a b-3 [1] next_pid=19360 next_prio=-5
+       a b-3 [1]-19360   (  19358) [002] d.s6.  1169.878380: sched_waking: comm=x pid=1 y pid=30253 prio=120 target_cpu=002
+             sh-9       [001] R+..  5.000001: sched_switch: prev_comm=sh prev_pid=9 prev_prio=120 prev_state=D|K ==> next_comm=sh next_pid=8 next_prio=120
+CPU:2 [LOST 17 EVENTS]
+              dd-77     (     77) [000] d..1.  6.500000: block_rq_complete: 254,0 WS () 8391680 + 128 none,0,0 [0]
+              dd-77     (     77) [000] .....  6.600000: block_bio_queue: 254,3 R 8 + 16 [d d]
+     garbage line
+              dd-77     (     77) [000] .....  6.7: sched_switch: prev_comm=
+";
+    #[test]
+    fn reads_real_and_nasty_lines() {
+        let r = read(T.as_bytes());
+        assert_eq!((r.raw.len(), r.lost, r.bad), (5, 17, 2));
+        assert_eq!(r.complete_from, 1_169_876_656_000);
+        assert_eq!(r.raw[0], Raw { t: 1_169_876_656_000, cpu: 2, tid: 0, ctx: Ctx::Thread, ev: Ev::Switch { prev: 0, next: 19360, state: 0, next_prio: -5 } });
+        assert_eq!((r.raw[1].ctx, &r.raw[1].ev), (Ctx::Soft, &Ev::Wake { target: 30253 }));
+        assert_eq!(r.raw[2].ev, Ev::Switch { prev: 9, next: 8, state: 2, next_prio: 120 });
+        assert_eq!(r.raw[3].ev, Ev::Done { dev: 254 << 20, sector: 8391680, sectors: 128 });
+        assert_eq!(r.raw[4].ev, Ev::Bio { dev: 254 << 20 | 3, sector: 8, sectors: 16, write: false });
+        assert_eq!(r.names.comm[&19360], "a b-3 [1]");
+        assert_eq!(r.names.comm[&30253], "x pid=1 y");
+        assert_eq!(r.names.tgid[&19360], 19358);
+    }
+    #[test]
+    fn broken_input_never_panics() {
+        let b = T.as_bytes();
+        for i in 0..b.len() {
+            read(&b[..i]);
+            read(&b[i..]);
+            let mut x = b.to_vec();
+            x[i] = x[i].wrapping_add(77);
+            crate::load(&x);
+        }
+    }
+}

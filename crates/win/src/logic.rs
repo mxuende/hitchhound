@@ -2,6 +2,7 @@
 //! and the text formats of the command line. Tested on any system.
 use lagcam_core::model::{Culprit, How, Process, Sure, Verdict};
 use lagcam_etl::{Driver, Known};
+use lagcam_face::Hiccup;
 use std::collections::VecDeque;
 use std::fmt::Write;
 
@@ -168,13 +169,31 @@ pub fn merge(mut all: Vec<Found>) -> Vec<Found> {
     let mut out: Vec<Found> = Vec::new();
     for f in all {
         match out.last_mut() {
-            Some(l) if l.tid == f.tid && f.from <= l.to => l.to = l.to.max(f.to),
+            Some(l) if l.tid == f.tid && f.from <= l.to => {
+                l.to = l.to.max(f.to);
+                if l.raw.is_empty() {
+                    l.raw = f.raw;
+                }
+            }
             _ => out.push(f),
         }
     }
     out.sort_by_key(|f| std::cmp::Reverse(f.to - f.from));
     out.truncate(4);
     out
+}
+
+/// A window that hangs for 5 s is looked at while it still hangs. When it comes back we know the whole length:
+/// puts it into the newest entry about this program. False = there is no such entry (yet).
+pub fn grow(history: &mut [Hiccup], victim: &str, ms: u64, now: i64) -> bool {
+    let recent = now - (ms / 1000) as i64 - 30;
+    match history.iter_mut().rev().find(|h| h.victim == victim && h.at >= recent) {
+        Some(h) => {
+            h.verdict.took = h.verdict.took.max(ms * 1_000_000);
+            true
+        }
+        None => false,
+    }
 }
 
 /// A look costs one 32 MB file and a second of low-priority work, so it has a price: at most one per 10 s,
@@ -454,6 +473,34 @@ mod tests {
     fn overlapping_reports_are_one_freeze() {
         let m = merge(vec![found(1, 0, 300), found(2, 0, 250), found(1, 100, 700), found(1, 900, 1200)]);
         assert_eq!(m.iter().map(|f| (f.tid, f.ms(F))).collect::<Vec<_>>(), [(1, 700), (1, 300), (2, 250)]);
+    }
+
+    #[test]
+    fn the_longer_report_wins_and_keeps_its_numbers() {
+        let mut windows = found(5, 1_000, 1_600);
+        windows.raw = "\"id\":38".into();
+        let mut asked = found(5, 1_195, 1_605);
+        asked.by = By::Ask;
+        let m = merge(vec![asked.clone(), windows]);
+        assert_eq!((m.len(), m[0].from, m[0].to, m[0].by), (1, ms_qpc(1_000, F), ms_qpc(1_605, F), By::Win32k));
+        // The other way round: the report without numbers begins first.
+        let (mut early, mut late) = (asked, found(5, 1_300, 1_600));
+        early.from = ms_qpc(900, F);
+        late.raw = "\"id\":38".into();
+        let m = merge(vec![late, early]);
+        assert_eq!((m[0].from, m[0].raw.as_str()), (ms_qpc(900, F), "\"id\":38"));
+    }
+
+    #[test]
+    fn a_hang_gets_its_full_length_later() {
+        let h = |at, victim: &str, ms| Hiccup { at, victim: victim.into(), verdict: verdict(ms, Sure::Likely), complete: true };
+        let mut all = vec![h(100, "a.exe", 5_000), h(1_000, "a.exe", 5_000), h(1_001, "b.exe", 300)];
+        assert!(grow(&mut all, "a.exe", 31_000, 1_026));
+        let ms: Vec<u64> = all.iter().map(|h| h.verdict.took / 1_000_000).collect();
+        assert_eq!(ms, [5_000, 31_000, 300]);
+        assert!(!grow(&mut all, "c.exe", 9_000, 1_026), "nothing about this program yet");
+        assert!(!grow(&mut all, "a.exe", 9_000, 9_000), "that was long ago");
+        assert!(grow(&mut all, "a.exe", 100, 1_026) && all[1].verdict.took == 31_000_000_000, "never shorter");
     }
 
     #[test]

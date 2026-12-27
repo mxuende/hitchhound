@@ -75,3 +75,22 @@ pub fn sleep_until(t: Ns) {
     // SAFETY: reads our own timespec.
     unsafe { libc::clock_nanosleep(libc::CLOCK_MONOTONIC, libc::TIMER_ABSTIME, &t, std::ptr::null_mut()) };
 }
+
+/// After looking at a recording: hand the memory back to the system at once.
+pub fn give_back_memory() {
+    #[cfg(target_env = "gnu")]
+    // SAFETY: no pointers involved.
+    unsafe { libc::malloc_trim(0) };
+}
+
+/// Processor time of finished child programs.
+pub fn children_ns() -> Ns {
+    // SAFETY: writes into our own zeroed struct.
+    let u = unsafe {
+        let mut u: libc::rusage = std::mem::zeroed();
+        libc::getrusage(libc::RUSAGE_CHILDREN, &mut u);
+        u
+    };
+    let ns = |t: libc::timeval| t.tv_sec as Ns * 1_000_000_000 + t.tv_usec as Ns * 1000;
+    ns(u.ru_utime) + ns(u.ru_stime)
+}

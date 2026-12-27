@@ -78,7 +78,8 @@ fn judge(ix: &Index, b: &Blame, victim: Th, nobody: Verdict) -> Verdict {
         }
     }
     shares.sort_by(|x, y| y.1.total_cmp(&x.1));
-    let listed = shares.iter().map(|s| (culprit(ix, b, s.0, me), s.1.min(took) as Ns)).filter(|s| s.1 > 0).collect();
+    // crumbs explain nothing and only confuse
+    let listed = shares.iter().filter(|s| s.1 >= 0.005 * took).map(|s| (culprit(ix, b, s.0, me), s.1.min(took) as Ns)).collect();
     let known: Vec<_> = shares.iter().filter(|s| s.0 != Actor::Nobody).collect();
     let Some(&&(who, first)) = known.first() else { return Verdict { shares: listed, ..nobody } };
     let second = known.get(1).map_or(0.0, |s| s.1);
@@ -116,9 +117,9 @@ fn judge(ix: &Index, b: &Blame, victim: Th, nobody: Verdict) -> Verdict {
     if ix.trace.lost > 0 {
         sure = sure.min(Sure::Likely);
     }
-    // many events lost and no clear lead, or a program accused on a guess
+    // many events lost and no clear lead, or an answer that is mostly a guess
     let much_lost = ix.trace.lost as f64 > 0.02 * ix.trace.events.len() as f64;
-    let guessed = b.weak > 0.4 * first && matches!(who, Actor::Prog(p) if p != me);
+    let guessed = b.weak > 0.4 * first;
     if ix.sort(victim) != Sort::User || chain.is_empty() || guessed || much_lost && first < 0.62 * took {
         sure = Sure::Unsure;
     }

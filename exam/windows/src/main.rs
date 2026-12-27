@@ -1,6 +1,7 @@
 //! The contest between LagCam and its rivals on a real Windows computer. Rules: docs/CONTEST.md.
 
 #![cfg_attr(not(windows), allow(dead_code))]
+#![allow(dropping_copy_types)] // `drop(x)` as "never mind the result"
 
 mod contestants;
 mod json;

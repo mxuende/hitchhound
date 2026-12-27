@@ -29,8 +29,13 @@ pub type Map<K, V> = HashMap<K, V, BuildHasherDefault<Quick>>;
 pub type Th = u32;
 /// Position in `Index::programs`.
 pub type Prog = u32;
+/// Everything from here on is not a thread but another kind of waker.
+pub const SPECIAL: Th = 1 << 31;
+/// The recording does not say who.
 pub const NOBODY: Th = u32::MAX;
+/// An interrupt, but the recording does not say which.
 pub const INTERRUPT: Th = u32::MAX - 1;
+pub const TIMER: Th = u32::MAX - 2;
 pub const NO_PRIO: i16 = i16::MIN;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -55,7 +60,7 @@ pub struct Run {
 pub struct Wake {
     pub t: Ns,
     pub target: Th,
-    /// A thread, `INTERRUPT` or `NOBODY`.
+    /// A thread, `NOBODY`, `INTERRUPT`, `TIMER`, or `SPECIAL` plus the name of a driver.
     pub by: Th,
 }
 
@@ -130,8 +135,7 @@ pub struct Index<'a> {
     pub faults: usize,
     /// Windows counts important threads up, Linux counts them down.
     small_is_important: bool,
-    /// Does this recording ever say that a thread chose to sleep?
-    pub knows_sleep: bool,
+    knows_sleep: bool,
 }
 
 const KERNEL: [&str; 24] = [
@@ -251,14 +255,17 @@ impl<'a> Index<'a> {
                 Kind::Wake { target, by } => {
                     let target = ix.add_thread(target, &mut names);
                     let by = match by {
-                        Waker::Thread(0) | Waker::Interrupt | Waker::Timer | Waker::Driver(_) => INTERRUPT,
+                        Waker::Thread(0) | Waker::Interrupt => INTERRUPT,
+                        Waker::Timer => TIMER,
+                        Waker::Driver(m) if (m as usize) < trace.strings.len().min(TIMER as usize - SPECIAL as usize) => SPECIAL + m,
+                        Waker::Driver(_) => INTERRUPT,
                         Waker::Thread(q) => ix.add_thread(q, &mut names),
                         Waker::Unknown => NOBODY,
                     };
                     let n = ix.wakes.len() as u32;
                     ix.wakes.push(Wake { t, target, by });
                     ix.threads[target as usize].woken.push(n);
-                    if by < INTERRUPT && by != target {
+                    if by < SPECIAL && by != target {
                         if let Some(x) = acted.get_mut(by as usize) {
                             *x = t.min(*x);
                         }
@@ -331,7 +338,7 @@ impl<'a> Index<'a> {
                 // the end was not recorded: it is over at the latest when the asker goes on
                 let th = &self.threads[io.th as usize];
                 let k = th.woken.partition_point(|w| self.wakes[*w as usize].t <= io.a);
-                let next = th.woken[k..].iter().map(|w| self.wakes[*w as usize]).find(|w| w.by == INTERRUPT).map_or(Ns::MAX, |w| w.t);
+                let next = th.woken[k..].iter().map(|w| self.wakes[*w as usize]).find(|w| w.by >= SPECIAL && w.by != TIMER && w.by != NOBODY).map_or(Ns::MAX, |w| w.t);
                 self.ios[i].b = next.min(io.a.saturating_add(1_000_000_000)).min(self.end.max(io.a));
             }
             let f = io.file.and_then(|f| self.trace.strings.get(f as usize));
@@ -366,6 +373,10 @@ impl<'a> Index<'a> {
     /// Would `a` have to step aside for `b`?
     pub fn less_important(&self, a: i16, b: i16) -> bool {
         a != NO_PRIO && b != NO_PRIO && if self.small_is_important { a > b } else { a < b }
+    }
+    /// Does this recorder tell sleeping from every other wait? Linux does; Windows says "object" for many timed waits.
+    pub fn marks_every_sleep(&self) -> bool {
+        self.small_is_important && self.knows_sleep
     }
     pub fn text(&self, s: Str) -> &str {
         self.trace.strings.get(s as usize).map_or("", |s| s)

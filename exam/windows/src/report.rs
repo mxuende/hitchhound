@@ -212,7 +212,7 @@ pub fn cost(files: &[Vec<Json>]) -> String {
     );
     let mut cpu_of: BTreeMap<String, (f64, f64)> = BTreeMap::new();
     for (name, v) in &mut per {
-        let mut take = |f: &dyn Fn(&Json) -> f64| median(&mut v.iter().map(|(_, b)| f(b)).collect::<Vec<_>>());
+        let take = |f: &dyn Fn(&Json) -> f64| median(&mut v.iter().map(|(_, b)| f(b)).collect::<Vec<_>>());
         let cpu = take(&|b| b.get("cpu_ms").num() / (10.0 * b.get("seconds").num().max(0.001)));
         let memory = take(&|b| b.get("memory_mb").num());
         let buffers = take(&|b| b.get("buffers_mb").num());
@@ -250,7 +250,7 @@ mod tests {
     use super::*;
 
     fn row(seed: i64, contestant: &str, cause: Cause, top: Outcome) -> Row {
-        Row { seed, cause, contestant: contestant.into(), stall: 0, ms: 500.0, top: Some(top), anywhere: false }
+        Row { seed, cause, contestant: contestant.into(), stall: 0, ms: 500.0, top: Some(top), anywhere: false, said: String::new() }
     }
 
     #[test]

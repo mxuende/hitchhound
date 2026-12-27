@@ -88,3 +88,39 @@ fn only_one_recorder_and_nothing_left_behind() {
     drop(r);
     assert!(!p.exists());
 }
+
+/// We switch off a costly list of thread names for ourselves only. Somebody else's recording must
+/// still get its names, while we run and afterwards. (An earlier version broke this.)
+#[test]
+#[ignore]
+fn recordings_of_others_keep_their_thread_names() {
+    let other = std::path::PathBuf::from(rec::ROOT).join("instances/lagcam_test_other");
+    let _ = std::fs::remove_dir(&other);
+    std::fs::create_dir(&other).unwrap();
+    let put = |f: &str, v: &str| std::fs::write(other.join(f), v).unwrap();
+    let named = || {
+        put("trace", "");
+        put("tracing_on", "1");
+        std::thread::Builder::new().name("lc_namecheck".into()).spawn(|| std::thread::sleep(std::time::Duration::from_millis(5))).unwrap().join().unwrap();
+        put("tracing_on", "0"); // reading makes calls, which would be recorded, for ever
+        std::fs::read_to_string(other.join("trace")).unwrap().contains("lc_namecheck-")
+    };
+    // one single event: the most fragile case
+    put("events/raw_syscalls/sys_enter/enable", "1");
+    let before = named();
+    let r = rec::Rec::start(&setup("lagcam_test4", 600)).unwrap();
+    let own = std::fs::read_to_string(r.path("trace_options")).unwrap();
+    let during = named();
+    drop(r);
+    let after = named();
+    put("events/enable", "0");
+    let again = {
+        put("events/raw_syscalls/sys_enter/enable", "1");
+        named()
+    };
+    put("events/enable", "0");
+    std::fs::remove_dir(&other).unwrap();
+    assert!(own.contains("norecord-cmd"), "{own}");
+    assert!(std::fs::read_to_string(std::path::Path::new(rec::ROOT).join("trace_options")).unwrap().contains("\nrecord-cmd"));
+    assert_eq!((before, during, after, again), (true, true, true, true));
+}

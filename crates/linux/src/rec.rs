@@ -60,21 +60,31 @@ pub fn cpu_count() -> usize {
     s.trim().rsplit(['-', ',']).next().and_then(|n| n.parse::<usize>().ok()).map_or(1, |n| n + 1)
 }
 
+/// Creates the private recording. The kernel's own list of thread names costs more than all the rest
+/// together, and our events carry the names anyway, so ours goes without. A private recording has no
+/// switch for it, but it copies the general one when it is born. Exactly one off and one on: the
+/// kernel counts them, and any other order breaks the names in recordings of others.
+fn make(dir: &std::path::Path, names: bool) -> std::io::Result<()> {
+    let all = PathBuf::from(ROOT).join("trace_options");
+    let quiet = !names && fs::read_to_string(&all).is_ok_and(|o| o.lines().any(|l| l == "record-cmd")) && fs::write(&all, "norecord-cmd").is_ok();
+    let made = fs::create_dir(dir);
+    if quiet {
+        fs::write(&all, "record-cmd")?;
+    }
+    made
+}
+
 impl Rec {
     pub fn start(s: &Setup) -> Result<Rec, String> {
         let dir = PathBuf::from(ROOT).join("instances").join(s.name);
         if !PathBuf::from(ROOT).join("instances").is_dir() {
             return Err(format!("{ROOT} is not available. As root: mount -t tracefs nodev {ROOT}"));
         }
-        match fs::create_dir(&dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                // left over from a killed run; refused by the kernel while another run is alive
-                fs::remove_dir(&dir).map_err(|e| format!("another recording is already running ({e})"))?;
-                fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            }
-            Err(e) => return Err(format!("cannot start recording ({e}). Are you root?")),
+        if dir.is_dir() {
+            // left over from a killed run; refused by the kernel while another run is alive
+            fs::remove_dir(&dir).map_err(|e| format!("another recording is already running ({e})"))?;
         }
+        make(&dir, s.record_cmd).map_err(|e| format!("cannot start recording ({e}). Are you root?"))?;
         let r = Rec::fill(&dir, s);
         if r.is_err() {
             let _ = fs::remove_dir(&dir);
@@ -88,18 +98,9 @@ impl Rec {
         put("tracing_on", "0")?;
         put("trace_clock", s.clock)?;
         put("options/overwrite", "1")?;
-        if !s.record_cmd {
-            // The kernel's own list of thread names costs more than all the rest together, and our
-            // events carry the names anyway. Switching it off here also switches it off in recordings
-            // of others that are running right now, so set it again for them before ours starts.
-            put("trace_options", "norecord-cmd")?;
-            let all = PathBuf::from(ROOT).join("trace_options");
-            if fs::read_to_string(&all).is_ok_and(|o| o.lines().any(|l| l == "record-cmd")) {
-                let _ = fs::write(&all, "norecord-cmd");
-                let _ = fs::write(&all, "record-cmd");
-            }
+        if s.record_tgid {
+            put("options/record-tgid", "1")?;
         }
-        put("options/record-tgid", if s.record_tgid { "1" } else { "0" })?;
         // the kernel adds a few pages of its own per processor; stay under the promise
         let per = (s.total_kb / cpus as u32).saturating_sub(12).max(16);
         put("buffer_size_kb", &per.to_string())?;
