@@ -114,6 +114,17 @@ pub struct Refused {
     pub holder: Pid,
 }
 
+/// How much memory a program had to itself when the freeze was looked at, and a while before.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MemoryUse {
+    pub pid: Pid,
+    pub name: String,
+    /// Bytes nobody else can use.
+    pub now: u64,
+    /// The same at the last note before the freeze. `None`: it was not there yet, or nobody took a note.
+    pub before: Option<u64>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Trace {
     /// Sorted by time.
@@ -124,6 +135,8 @@ pub struct Trace {
     /// Sorted by time. Empty: nobody looked, which proves nothing.
     pub stacks: Vec<Stack>,
     pub refused: Vec<Refused>,
+    /// All programs, in no order. Shows who grew, never who is guilty. A program that has ended is missing.
+    pub memory: Vec<MemoryUse>,
     pub cpus: u16,
     /// Events the system could not record. Above zero the engine must lower its confidence.
     pub lost: u64,
@@ -148,7 +161,8 @@ pub enum Culprit {
     Driver { module: String },
     /// The disk was slow although nobody was hammering it.
     SlowDisk { dev: u32 },
-    /// Not enough memory: pages had to be fetched back.
+    /// Not enough memory: pages had to be fetched back. `biggest`: the one that clearly took most of it lately, told as a
+    /// fact and not as an accusation.
     Memory { biggest: Option<String> },
     /// Waiting for something outside this computer.
     Network,
