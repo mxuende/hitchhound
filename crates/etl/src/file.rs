@@ -148,6 +148,8 @@ pub struct Buffer {
     used: usize,
     packed: bool,
     pub cpu: u16,
+    /// Running number, counted over all buffers of a recording.
+    pub number: u64,
     /// Time of its first event.
     pub first: u64,
     /// Windows says it could not record something into this buffer.
@@ -234,7 +236,7 @@ impl<'a> File<'a> {
             }
             if let Some(first) = first {
                 seen.push((h.seq, h.cpu, f.buffers.len()));
-                f.buffers.push(Buffer { at, size, used: h.used, packed: h.packed, cpu: h.cpu, first, lossy: h.lossy });
+                f.buffers.push(Buffer { at, size, used: h.used, packed: h.packed, cpu: h.cpu, number: h.seq, first, lossy: h.lossy });
             } else if h.used > BUF && (h.packed || start.get(BUF..BUF + 4).is_some_and(not_filler)) {
                 f.damaged += 1;
                 f.skipped += size as u64;

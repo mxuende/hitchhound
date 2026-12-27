@@ -12,6 +12,7 @@ pub use kernel::{Info, DEV_UNKNOWN};
 pub use summary::{summary, Count, Summary};
 
 use lagcam_core::model::{Ns, Pid, Process, Tid, Trace};
+use std::collections::HashMap;
 use std::fmt;
 
 /// Why a file could not be read at all. Damage inside an otherwise readable file is not an
@@ -60,12 +61,21 @@ pub struct Recording {
     pub skipped_bytes: u64,
     /// What the file says about itself.
     pub info: Info,
+    /// For threads whose number was given to a new thread: until when, and their number in the trace.
+    earlier: HashMap<Tid, Vec<(Ns, Tid)>>,
 }
 
 impl Recording {
     /// Clock value (QueryPerformanceCounter) to time in the trace. Values before the start give 0.
     pub fn ns(&self, qpc: u64) -> Ns {
         to_ns(qpc, self.qpc_zero, self.qpc_freq)
+    }
+
+    /// The number that thread `tid` of Windows has in the trace, if we mean the one that lived at
+    /// time `t`. Windows gives the number of an ended thread to a new one; in the trace the newest
+    /// keeps it and the ones before get numbers above 0x8000_0000. Programs likewise.
+    pub fn thread_at(&self, tid: Tid, t: Ns) -> Tid {
+        self.earlier.get(&tid).and_then(|l| l.iter().find(|l| t < l.0)).map_or(tid, |l| l.1)
     }
 }
 

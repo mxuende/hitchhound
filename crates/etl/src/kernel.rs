@@ -39,6 +39,15 @@ pub mod hook {
     pub const ISR: u16 = 0x0f43;
     pub const DPC: u16 = 0x0f44;
     pub const DPC_TIMER: u16 = 0x0f45;
+    pub const TIMERS_START: u16 = 0x0f50;
+    /// A timer ran out: of a thread's own wait, or an object that somebody waits for.
+    pub const TIMER_EXPIRED: u16 = 0x0f51;
+    pub const TIMER_SET_THREAD: u16 = 0x0f54;
+    pub const TIMER2_EXPIRED: u16 = 0x0f69;
+    pub const TCP_RECEIVE: u16 = 0x060b;
+    pub const TCP_RECEIVE_6: u16 = 0x061b;
+    pub const UDP_RECEIVE: u16 = 0x080b;
+    pub const UDP_RECEIVE_6: u16 = 0x081b;
     pub const IMAGE_UNLOAD: u16 = 0x1402;
     pub const IMAGE_DC_START: u16 = 0x1403;
     pub const IMAGE_DC_END: u16 = 0x1404;
@@ -155,18 +164,70 @@ fn command_path(cmd: &str) -> Option<&str> {
     path.contains('\\').then_some(path)
 }
 
+/// Thread and process numbers need no protection against chosen keys, only speed.
+#[derive(Default)]
+struct Quick(u64);
+impl std::hash::Hasher for Quick {
+    fn write(&mut self, b: &[u8]) {
+        b.iter().for_each(|b| self.write_u64(*b as u64));
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(n as u64);
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0 ^ n).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29);
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+type Map<V> = HashMap<u32, V, std::hash::BuildHasherDefault<Quick>>;
+
+/// `Waker::Driver` while reading: an index into `Builder::routines`, or one of these.
+const NET: u32 = u32::MAX;
+const DISK: u32 = u32::MAX - 1;
+
+/// A thread that is waiting: index of the switch in `out`, when, and whether the reason
+/// ("executive") is one that also stands for the disk.
+#[derive(Clone, Copy)]
+struct Waiting {
+    at: usize,
+    since: u64,
+    maybe_io: bool,
+}
+
+/// A wake-up from interrupt context whose cause is not known yet.
+struct Open {
+    ts: u64,
+    at: usize,
+    /// A timer that was not the thread's own had just run out.
+    timer: bool,
+    wait: Option<Waiting>,
+}
+
 #[derive(Default)]
 struct Cpu {
     /// Unknown until the first switch on this processor.
     running: Option<Tid>,
     /// Wakes that happened before it.
     unknown: Vec<usize>,
-    /// Wakes from interrupt context, with their time, whose cause is not known yet: a routine
-    /// is recorded when it ends, so after the wakes it caused.
-    from_interrupt: Vec<(u64, usize)>,
+    /// A routine is recorded when it ends, so after the wakes it caused.
+    from_interrupt: Vec<Open>,
+    // What happened since the last switch or the end of the last routine:
+    /// timers that ran out,
+    expired: Vec<u64>,
+    /// another timer than those ran out,
+    timer: bool,
+    /// the last network data, with the process it was for,
+    received: Option<(u64, Pid)>,
+    /// finished disk requests, with the thread that wanted them,
+    finished: Vec<(u64, Tid)>,
+    /// wakes that a driver or the system may have done: time, index in `out`, the thread, its wait.
+    fresh: Vec<(u64, usize, Tid, Option<Waiting>)>,
 }
 
 struct Builder<'a> {
+    known_threads: Map<Pid>,
     zero: u64,
     freq: u64,
     out: Vec<m::Event>,
@@ -180,20 +241,30 @@ struct Builder<'a> {
     requests: u64,
     /// By IRP: index of the IoStart, its thread.
     open_io: HashMap<u64, (usize, Tid)>,
-    /// Threads in a wait that is a disk wait only if a request of theirs ends in it.
-    maybe_io: HashMap<Tid, (usize, u64)>,
-    last_done: HashMap<Tid, u64>,
+    waiting: Map<Waiting>,
+    last_done: Map<u64>,
+    /// Whose wait a timer ends: the thread that set it, by the address of the timer.
+    timers: HashMap<u64, Tid>,
     files: HashMap<u64, Cow<'a, [u8]>>,
     /// Events that wait for the name of a file that was opened before the recording.
     nameless: HashMap<u64, Vec<usize>>,
     images: BTreeMap<u64, (u64, String)>,
-    /// Interrupt routines; `Driver::module` is an index into this until the end.
-    routines: Vec<u64>,
-    routine_ids: HashMap<u64, u32>,
-    /// Wakes from interrupt context during which no routine ran.
-    no_routine: Vec<usize>,
+    /// Interrupt routines and whether a timer calls them; `Driver::module` is an index into
+    /// this until the end.
+    routines: Vec<(u64, bool)>,
+    routine_ids: HashMap<(u64, bool), u32>,
+    /// Threads whose number was given to a new thread later: until which time and which index
+    /// of `out` they had it, and the number they have in the trace instead.
+    earlier: HashMap<Tid, Vec<(Ns, usize, Tid)>>,
+    /// Next number for an earlier owner.
+    spare: u32,
+    /// Switches away from a thread that was not running: something is missing before them.
+    broken: u64,
     malformed: u64,
 }
+
+/// Windows' own numbers are multiples of four and small, these are neither.
+const SPARE: u32 = 0x8000_0001;
 
 impl<'a> Builder<'a> {
     fn ns(&self, ticks: u64) -> Ns {
@@ -212,7 +283,7 @@ impl<'a> Builder<'a> {
 
     fn event(&mut self, e: &Event<'_>, still: Option<&'a [u8]>) {
         // Most events are none of ours.
-        if matches!(e.hook >> 8, 0x01..=0x05 | 0x0f | 0x14) && self.kernel(e, still).is_none() {
+        if matches!(e.hook >> 8, 0x01..=0x06 | 0x08 | 0x0f | 0x14) && self.kernel(e, still).is_none() {
             self.malformed += 1;
         }
     }
@@ -229,28 +300,61 @@ impl<'a> Builder<'a> {
                 let t = self.ns(e.ts);
                 let (off, maybe_io) = why(state, reason);
                 let kind = Kind::Switch { cpu: e.cpu, prev, next, off, next_prio: prio as i16 };
-                let i = self.push(t, kind);
-                self.settle(next);
-                if maybe_io && prev != 0 {
-                    self.maybe_io.insert(prev, (i, e.ts));
+                let at = self.push(t, kind);
+                self.waiting.remove(&next);
+                if matches!(off, Off::Wait(_)) && prev != 0 {
+                    self.waiting.insert(prev, Waiting { at, since: e.ts, maybe_io });
                 }
+                self.no_routine(e.cpu, u64::MAX);
+                self.forget(e.cpu);
                 let c = self.cpu(e.cpu);
-                c.running = Some(next);
+                c.expired.clear();
+                let broken = c.running.replace(next).is_some_and(|r| r != prev);
                 for w in std::mem::take(&mut c.unknown) {
                     self.set_waker(w, waker(prev));
                 }
-                self.settle_interrupts(e.cpu, u64::MAX);
+                self.broken += broken as u64;
             }
             READY_THREAD => {
                 let (target, flags) = (d.u32(0)?, d.u8(6)?);
                 let by = if flags & 1 != 0 { Some(Waker::Interrupt) } else { self.cpu(e.cpu).running.map(waker) };
                 let t = self.ns(e.ts);
-                self.settle(target);
-                let i = self.push(t, Kind::Wake { target, by: by.unwrap_or(Waker::Unknown) });
-                match by {
-                    None => self.cpu(e.cpu).unknown.push(i),
-                    Some(Waker::Interrupt) if flags & 1 != 0 => self.cpu(e.cpu).from_interrupt.push((e.ts, i)),
-                    _ => {}
+                let at = self.push(t, Kind::Wake { target, by: by.unwrap_or(Waker::Unknown) });
+                let wait = self.waiting.remove(&target);
+                self.wake(e, at, target, by, wait);
+            }
+            TIMERS_START => {
+                let c = self.cpu(e.cpu);
+                c.expired.clear();
+                c.timer = false;
+            }
+            TIMER_SET_THREAD => {
+                let timer = d.ptr(8)?;
+                if let Some(tid) = self.cpu(e.cpu).running {
+                    self.timers.insert(timer, tid);
+                }
+            }
+            TIMER_EXPIRED => {
+                let timer = d.ptr(8)?;
+                let own = self.timers.contains_key(&timer);
+                let c = self.cpu(e.cpu);
+                if own {
+                    c.expired.push(timer);
+                } else {
+                    c.timer = true;
+                }
+            }
+            TIMER2_EXPIRED => self.cpu(e.cpu).timer = true,
+            TCP_RECEIVE | TCP_RECEIVE_6 | UDP_RECEIVE | UDP_RECEIVE_6 => {
+                let pid = d.u32(0)?;
+                let near = self.near();
+                let c = self.cpu(e.cpu);
+                c.received = Some((e.ts, pid));
+                // The network tells it before or after it has woken the thread.
+                for (_, at, target, wait) in std::mem::take(&mut c.fresh).into_iter().filter(|f| f.0 + near >= e.ts) {
+                    if self.pid_of(target) == Some(pid) && self.set_waker(at, Waker::Driver(NET)) {
+                        self.not_sleep(wait);
+                    }
                 }
             }
             DISK_READ_INIT | DISK_WRITE_INIT | DISK_FLUSH_INIT => {
@@ -278,6 +382,7 @@ impl<'a> Builder<'a> {
                     (*dv, *b, *f, id) = (dev, bytes, name, *n);
                 }
                 self.last_done.insert(tid, e.ts);
+                self.cpu(e.cpu).finished.push((e.ts, tid));
                 self.push(self.ns(e.ts), Kind::IoDone { id, dev });
             }
             HARD_FAULT => {
@@ -293,17 +398,20 @@ impl<'a> Builder<'a> {
                 let (from, routine) = (d.u64(0)?, d.ptr(8)?);
                 let took = self.ns(e.ts).saturating_sub(self.ns(from));
                 let next = self.routines.len() as u32;
-                let module = *self.routine_ids.entry(routine).or_insert(next);
+                let key = (routine, e.hook == DPC_TIMER);
+                let module = *self.routine_ids.entry(key).or_insert(next);
                 if module == next {
-                    self.routines.push(routine);
+                    self.routines.push(key);
                 }
                 // Interrupts only queue such routines; it is these that wake threads.
                 if !matches!(e.hook, ISR | ISR_MSI) {
-                    self.settle_interrupts(e.cpu, from);
-                    let by = if e.hook == DPC_TIMER { Waker::Timer } else { Waker::Driver(module) };
-                    for (_, w) in std::mem::take(&mut self.cpu(e.cpu).from_interrupt) {
-                        self.set_waker(w, by);
+                    self.no_routine(e.cpu, from);
+                    for w in std::mem::take(&mut self.cpu(e.cpu).from_interrupt) {
+                        if self.set_waker(w.at, Waker::Driver(module)) && e.hook != DPC_TIMER {
+                            self.not_sleep(w.wait);
+                        }
                     }
+                    self.forget(e.cpu);
                 }
                 self.push(self.ns(e.ts), Kind::Driver { cpu: e.cpu, took, module });
             }
@@ -322,14 +430,16 @@ impl<'a> Builder<'a> {
                 let (a, b) = (d.u32(0)?, d.u32(4)?);
                 let (pid, tid) = if e.version == 0 { (b, a) } else { (a, b) };
                 let name = if e.version >= 3 { wide_text(d.rest(16 + 7 * p)) } else { String::new() };
-                let start = matches!(e.hook, THREAD_START | THREAD_DC_START);
-                self.thread(tid, pid, name, start);
+                if e.hook == THREAD_START {
+                    self.new_thread(tid, self.ns(e.ts));
+                }
+                self.thread(tid, pid, name);
             }
             THREAD_NAME => {
                 let (pid, tid) = (d.u32(0)?, d.u32(4)?);
-                self.thread(tid, pid, wide_text(d.rest(8)), false);
+                self.thread(tid, pid, wide_text(d.rest(8)));
             }
-            PROCESS_START | PROCESS_END | PROCESS_DC_START | PROCESS_DC_END => self.process(d, e.version)?,
+            PROCESS_START | PROCESS_END | PROCESS_DC_START | PROCESS_DC_END => self.process(d, e.version, e.hook == PROCESS_START)?,
             IMAGE_LOAD | IMAGE_LOAD_OLD | IMAGE_DC_START | IMAGE_DC_END | IMAGE_UNLOAD => {
                 let base = d.ptr(0)?;
                 let (size, pid, name) = match e.version {
@@ -352,37 +462,125 @@ impl<'a> Builder<'a> {
         &mut self.cpus[i]
     }
 
-    /// No routine was running when these threads were woken, or it would have been recorded
-    /// before a routine that started later (at `from`) and before the next switch.
-    fn settle_interrupts(&mut self, cpu: u16, from: u64) {
-        let i = cpu as usize;
-        let n = self.cpus.get(i).map_or(0, |c| c.from_interrupt.iter().take_while(|w| w.0 < from).count());
-        if n > 0 {
-            self.no_routine.extend(self.cpus[i].from_interrupt.drain(..n).map(|w| w.1));
-        }
+    /// How close two events must be to belong together: 0.1 ms.
+    fn near(&self) -> u64 {
+        self.freq / 10_000
     }
 
-    fn set_waker(&mut self, i: usize, who: Waker) {
-        if let Kind::Wake { by, .. } = &mut self.out[i].kind {
-            *by = who;
-        }
+    fn pid_of(&self, tid: Tid) -> Option<Pid> {
+        self.threads.get(&tid).map(|t| t.pid).or_else(|| self.known_threads.get(&tid).copied())
     }
 
-    /// `tid` stops waiting: was it the disk?
-    fn settle(&mut self, tid: Tid) {
-        if self.maybe_io.is_empty() {
+    /// Who ended the wait of `target`? Only what the recording shows counts; without a sign it
+    /// stays "from interrupt context".
+    fn wake(&mut self, e: &Event<'_>, at: usize, target: Tid, by: Option<Waker>, wait: Option<Waiting>) {
+        let near = self.near();
+        let from_interrupt = by == Some(Waker::Interrupt);
+        // A program's thread that wakes another is always the cause. Threads of the system also
+        // deliver what came from the network or the disk.
+        let system = matches!(by, Some(Waker::Thread(w)) if self.pid_of(w) == Some(SYSTEM));
+        if from_interrupt {
+            let own = self.cpus.get(e.cpu as usize).is_some_and(|c| c.expired.iter().any(|t| self.timers.get(t) == Some(&target)));
+            if own {
+                // Its time limit. What it was waiting for did not come.
+                self.set_waker(at, Waker::Timer);
+                return;
+            }
+        }
+        // The disk: a request of this thread or program was finished here just now.
+        let (mut own_request, mut request) = (false, false);
+        if let Some(c) = self.cpus.get(e.cpu as usize).filter(|_| from_interrupt || system) {
+            for &(t, tid) in c.finished.iter().rev().take_while(|f| f.0 + near >= e.ts) {
+                own_request |= tid == target && wait.is_none_or(|w| t >= w.since);
+                request |= tid == target || self.pid_of(tid).is_some_and(|p| self.pid_of(target) == Some(p));
+            }
+        }
+        if let Some(w) = wait {
+            // Finished on another processor, or by a detour through a thread.
+            let recent = self.last_done.get(&target).is_some_and(|&t| t >= w.since && t + near * 10 >= e.ts);
+            if own_request || w.maybe_io && recent {
+                self.set_off(w.at, Why::Io);
+            }
+        }
+        if request || own_request {
+            self.set_waker(at, Waker::Driver(DISK));
             return;
         }
-        if let Some((i, since)) = self.maybe_io.remove(&tid) {
-            if self.last_done.get(&tid).is_some_and(|&t| t >= since) {
-                self.set_io(i);
+        let pid = self.pid_of(target);
+        let c = self.cpu(e.cpu);
+        if from_interrupt || system {
+            if c.received.is_some_and(|(t, p)| t + near >= e.ts && Some(p) == pid) {
+                self.set_waker(at, Waker::Driver(NET));
+                self.not_sleep(wait);
+                return;
+            }
+            c.fresh.push((e.ts, at, target, wait));
+        }
+        let c = self.cpu(e.cpu);
+        match by {
+            None => c.unknown.push(at),
+            Some(Waker::Interrupt) => {
+                let timer = c.timer;
+                c.from_interrupt.push(Open { ts: e.ts, at, timer, wait });
+            }
+            _ => self.not_sleep(wait),
+        }
+    }
+
+    /// No routine was running when these threads were woken, or it would have been recorded
+    /// before a routine that started later (at `from`) and before the next switch.
+    fn no_routine(&mut self, cpu: u16, from: u64) {
+        let i = cpu as usize;
+        let n = self.cpus.get(i).map_or(0, |c| c.from_interrupt.iter().take_while(|w| w.ts < from).count());
+        if n > 0 {
+            for w in self.cpus[i].from_interrupt.drain(..n).collect::<Vec<_>>() {
+                // The kernel itself ended the wait because a timer object ran out: a sleep.
+                if w.timer && self.set_waker(w.at, Waker::Timer) {
+                    if let Some(w) = w.wait {
+                        self.set_off(w.at, Why::Sleep);
+                    }
+                }
             }
         }
     }
 
-    fn set_io(&mut self, i: usize) {
-        if let Kind::Switch { off, .. } = &mut self.out[i].kind {
-            *off = Off::Wait(Why::Io);
+    /// A switch or the end of a routine: what comes now has nothing to do with what was before.
+    fn forget(&mut self, cpu: u16) {
+        if let Some(c) = self.cpus.get_mut(cpu as usize) {
+            c.timer = false;
+            c.received = None;
+            c.finished.clear();
+            c.fresh.clear();
+        }
+    }
+
+    /// False if something better is known already.
+    fn set_waker(&mut self, i: usize, who: Waker) -> bool {
+        match self.out.get_mut(i).map(|e| &mut e.kind) {
+            Some(Kind::Wake { by, .. }) if !matches!(by, Waker::Driver(NET | DISK)) => {
+                *by = who;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn set_off(&mut self, i: usize, why: Why) {
+        if let Some(Kind::Switch { off, .. }) = self.out.get_mut(i).map(|e| &mut e.kind) {
+            // Memory that comes back from the disk also ends with a disk request.
+            if *off != Off::Wait(Why::PageIn) {
+                *off = Off::Wait(why);
+            }
+        }
+    }
+
+    /// Somebody else ended it, so it was no sleep. The kernel gives the same reason for a sleep
+    /// and, for example, for reading from a pipe.
+    fn not_sleep(&mut self, wait: Option<Waiting>) {
+        if let Some(Kind::Switch { off, .. }) = wait.and_then(|w| self.out.get_mut(w.at)).map(|e| &mut e.kind) {
+            if *off == Off::Wait(Why::Sleep) {
+                *off = Off::Wait(Why::Object);
+            }
         }
     }
 
@@ -431,9 +629,9 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn thread(&mut self, tid: Tid, pid: Pid, name: String, start: bool) {
+    fn thread(&mut self, tid: Tid, pid: Pid, name: String) {
         match self.threads.entry(tid) {
-            Entry::Occupied(mut o) if o.get().pid == pid && !start => {
+            Entry::Occupied(mut o) if o.get().pid == pid => {
                 if !name.is_empty() {
                     o.get_mut().name = name;
                 }
@@ -443,7 +641,63 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn process(&mut self, d: Data<'_>, version: u8) -> Option<()> {
+    fn spare(&mut self) -> u32 {
+        self.spare = self.spare.wrapping_add(2).max(SPARE);
+        self.spare
+    }
+
+    /// A thread was created: whoever had its number until now was somebody else.
+    fn new_thread(&mut self, tid: Tid, t: Ns) {
+        let other = self.spare();
+        if let Some(old) = self.threads.remove(&tid) {
+            self.threads.insert(other, old);
+        }
+        self.earlier.entry(tid).or_default().push((t, self.out.len(), other));
+        self.waiting.remove(&tid);
+        self.last_done.remove(&tid);
+    }
+
+    /// The same for processes.
+    fn new_process(&mut self, pid: Pid) {
+        let Some(old) = self.processes.remove(&pid) else { return };
+        let other = self.spare();
+        self.processes.insert(other, old);
+        self.threads.values_mut().filter(|t| t.pid == pid).for_each(|t| t.pid = other);
+        self.processes.values_mut().filter(|p| p.parent == pid).for_each(|p| p.parent = other);
+    }
+
+    /// Gives the events of earlier owners their own number.
+    fn rename(&mut self) {
+        // Most threads are not in there; this answers that without a real look.
+        let mut some = vec![false; 1 << 14];
+        self.earlier.keys().for_each(|t| some[(t / 4) as usize % (1 << 14)] = true);
+        let earlier = &self.earlier;
+        for (i, e) in self.out.iter_mut().enumerate() {
+            let fix = |tid: &mut Tid| {
+                if some[(*tid / 4) as usize % (1 << 14)] {
+                    if let Some(l) = earlier.get(tid).and_then(|l| l.iter().find(|l| i < l.1)) {
+                        *tid = l.2;
+                    }
+                }
+            };
+            match &mut e.kind {
+                Kind::Switch { prev, next, .. } => {
+                    fix(prev);
+                    fix(next);
+                }
+                Kind::Wake { target, by } => {
+                    fix(target);
+                    if let Waker::Thread(w) = by {
+                        fix(w);
+                    }
+                }
+                Kind::IoStart { tid, .. } | Kind::HardFault { tid, .. } => fix(tid),
+                Kind::IoDone { .. } | Kind::Driver { .. } => {}
+            }
+        }
+    }
+
+    fn process(&mut self, d: Data<'_>, version: u8, new: bool) -> Option<()> {
         let p = d.p;
         let (pid, parent, sid) = match version {
             0 => (d.ptr(0)? as u32, d.ptr(p)? as u32, 2 * p),
@@ -451,6 +705,9 @@ impl<'a> Builder<'a> {
             3 => (d.u32(p)?, d.u32(p + 4)?, 2 * p + 16),
             _ => (d.u32(p)?, d.u32(p + 4)?, 2 * p + 20),
         };
+        if new {
+            self.new_process(pid);
+        }
         // Owner: two pointers and the owner's id of variable length, or four zero bytes.
         let id = sid + 2 * p;
         let at = match (d.u8(id), d.u8(id + 1), d.u32(sid)?) {
@@ -474,15 +731,15 @@ impl<'a> Builder<'a> {
             name = full.to_string();
         }
         let old = self.processes.remove(&pid).filter(|o| same_program(&o.name, &name) || same_program(&name, &o.name));
-        let mut new = Process { name, path, parent };
+        let mut p = Process { name, path, parent };
         if let Some(old) = old {
             // The path from the loaded image is better than the one from the command line.
-            new.path = old.path.or(new.path);
-            if old.name.len() > new.name.len() {
-                new.name = old.name;
+            p.path = old.path.or(p.path);
+            if old.name.len() > p.name.len() {
+                p.name = old.name;
             }
         }
-        self.processes.insert(pid, new);
+        self.processes.insert(pid, p);
         Some(())
     }
 
@@ -503,6 +760,8 @@ impl<'a> Builder<'a> {
     }
 }
 
+/// The process of the kernel's own threads.
+const SYSTEM: Pid = 4;
 /// First address of the kernel half on 64-bit Windows.
 const KERNEL_64: u64 = 0xffff_8000_0000_0000;
 
@@ -578,9 +837,8 @@ impl Drivers {
     }
 }
 
-/// A known module that is not Windows' own core.
-fn is_driver(module: &str) -> bool {
-    !["", "ntoskrnl.exe", "ntkrnlmp.exe", "ntkrnlpa.exe", "ntkrpamp.exe", "hal.dll"].iter().any(|k| k.eq_ignore_ascii_case(module))
+fn is_core(module: &str) -> bool {
+    ["ntoskrnl.exe", "ntkrnlmp.exe", "ntkrnlpa.exe", "ntkrpamp.exe", "hal.dll"].iter().any(|k| k.eq_ignore_ascii_case(module))
 }
 
 pub fn build(file: &mut File<'_>, known: &Known) -> Recording {
@@ -593,6 +851,7 @@ pub fn build(file: &mut File<'_>, known: &Known) -> Recording {
     let freq = if info.freq == 0 { 10_000_000 } else { info.freq };
 
     let mut b = Builder {
+        known_threads: known.threads.iter().copied().collect(),
         zero,
         freq,
         out: Vec::with_capacity(file.count(counts)),
@@ -604,54 +863,61 @@ pub fn build(file: &mut File<'_>, known: &Known) -> Recording {
         interned: HashMap::new(),
         requests: 0,
         open_io: HashMap::new(),
-        maybe_io: HashMap::new(),
-        last_done: HashMap::new(),
+        waiting: Map::default(),
+        last_done: Map::default(),
+        timers: HashMap::new(),
         files: HashMap::new(),
         nameless: HashMap::new(),
         images: BTreeMap::new(),
         routines: vec![],
         routine_ids: HashMap::new(),
-        no_routine: vec![],
+        earlier: HashMap::new(),
+        spare: SPARE,
+        broken: 0,
         malformed: 0,
     };
     file.each(|e, still| b.event(&e, still));
 
     // Still waiting at the end: for the disk, if a request of theirs is still open.
     let busy: std::collections::HashSet<Tid> = b.open_io.values().map(|v| v.1).collect();
-    for (tid, (i, _)) in std::mem::take(&mut b.maybe_io) {
-        if busy.contains(&tid) {
-            b.set_io(i);
+    for (tid, w) in std::mem::take(&mut b.waiting) {
+        if w.maybe_io && busy.contains(&tid) {
+            b.set_off(w.at, Why::Io);
         }
     }
 
     let seen = file.buffers.iter().map(|b| b.cpu as u32 + 1).max().unwrap_or(0);
     let lossy = file.buffers.iter().filter(|b| b.lossy).count() as u64;
-    let lost = (info.events_lost as u64 + info.buffers_lost as u64).max(lossy) + file.damaged + b.malformed;
-
-    // The kernel ends the waits of sleeping threads itself, without a routine that is recorded.
-    // That "no routine" means "timer" is only certain if routines are recorded and none is lost.
-    if lost == 0 && !b.routines.is_empty() {
-        for i in std::mem::take(&mut b.no_routine) {
-            b.set_waker(i, Waker::Timer);
-        }
-    }
+    let lost = (info.events_lost as u64 + info.buffers_lost as u64).max(lossy) + file.damaged + b.malformed + b.broken;
 
     let drivers = Drivers::new(std::mem::take(&mut b.images), &known.drivers);
-    let modules: Vec<Str> = std::mem::take(&mut b.routines)
-        .into_iter()
-        .map(|r| intern(&mut b.strings, &mut b.interned, drivers.find(r).to_string()))
+    let routines = std::mem::take(&mut b.routines);
+    let (mut net, mut disk) = (None, None);
+    let modules: Vec<Str> = routines
+        .iter()
+        .map(|r| intern(&mut b.strings, &mut b.interned, drivers.find(r.0).to_string()))
         .collect();
     for e in &mut b.out {
         match &mut e.kind {
             Kind::Driver { module, .. } => *module = modules[*module as usize],
             Kind::Wake { by, .. } => {
-                if let Waker::Driver(m) = *by {
-                    let m = modules[m as usize];
-                    *by = if is_driver(&b.strings[m as usize]) { Waker::Driver(m) } else { Waker::Interrupt };
-                }
+                let Waker::Driver(m) = *by else { continue };
+                *by = match m {
+                    NET => Waker::Driver(*net.get_or_insert_with(|| intern(&mut b.strings, &mut b.interned, "tcpip.sys".into()))),
+                    DISK => Waker::Driver(*disk.get_or_insert_with(|| intern(&mut b.strings, &mut b.interned, "disk.sys".into()))),
+                    _ => match b.strings[modules[m as usize] as usize].as_str() {
+                        "" => Waker::Interrupt,
+                        // Windows' own core: its timers are timers, the rest could be anything.
+                        k if is_core(k) => if routines[m as usize].1 { Waker::Timer } else { Waker::Interrupt },
+                        _ => Waker::Driver(modules[m as usize]),
+                    },
+                };
             }
             _ => {}
         }
+    }
+    if !b.earlier.is_empty() {
+        b.rename();
     }
     if b.unsorted {
         sort(&mut b.out);
@@ -683,6 +949,7 @@ pub fn build(file: &mut File<'_>, known: &Known) -> Recording {
         qpc_freq: freq,
         qpc_zero: zero,
         skipped_bytes: file.skipped,
+        earlier: b.earlier.into_iter().map(|(tid, l)| (tid, l.into_iter().map(|l| (l.0, l.2)).collect())).collect(),
         info,
     }
 }

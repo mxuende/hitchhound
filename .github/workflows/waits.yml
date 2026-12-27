@@ -49,9 +49,9 @@ jobs:
         timeout-minutes: 3
         run: |
           ./waits.exe quiet.txt "$ROUNDS" --record=quiet.etl --more
-          ls -l quiet.etl; ipconfig /all | grep "Description" | cut -c1-100
+          ls -l quiet.etl; ipconfig /all | grep -i "description" | cut -c1-100 || true
           ./etlinfo.exe quiet.etl --rounds=quiet.txt
-          ./etlinfo.exe quiet.etl | grep "group 0x0f\|group 0x06\|group 0x08\|lost" | cut -c1-120
+          ./etlinfo.exe quiet.etl --all | grep "group 0x0f\|group 0x06\|group 0x08" | cut -c1-120 || true
 
       - name: What was recorded around the wake-ups
         if: always()
@@ -65,11 +65,19 @@ jobs:
           ./waits.exe busy.txt "$ROUNDS" --record=busy.etl --more --load
           ls -l busy.etl
           ./etlinfo.exe busy.etl --rounds=busy.txt
-          ./etlinfo.exe busy.etl --near=busy.txt | grep -v "^  t" | cut -c1-300
+          ./etlinfo.exe busy.etl --near=busy.txt | grep -v "^  t" | cut -c1-300 || true
 
       - name: Do the recordings hold together?
         if: always()
         timeout-minutes: 2
         run: |
-          ./etlinfo.exe quiet.etl --check
-          ./etlinfo.exe busy.etl --check
+          a=0; ./etlinfo.exe quiet.etl --check || a=1; ./etlinfo.exe busy.etl --check || a=1; exit $a
+
+      - name: Our own recorder, after the memory ring has gone round
+        if: always()
+        timeout-minutes: 5
+        run: |
+          cargo build --release --locked --manifest-path ../crates/win/Cargo.toml
+          cp ../target/release/lagcam.exe .
+          timeout 60 ./lagcam.exe record --seconds 15 --load --out ring.etl | cut -c1-400
+          ./etlinfo.exe ring.etl --check

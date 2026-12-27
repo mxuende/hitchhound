@@ -26,6 +26,8 @@ pub struct Summary {
     /// Events by TRACE_HEADER_TYPE.
     pub headers: BTreeMap<u8, u64>,
     pub counts: Vec<Count>,
+    /// Running number, processor and first clock value of each buffer, by time.
+    pub numbers: Vec<(u64, u16, u64)>,
 }
 
 fn name(h: u16) -> Option<&'static str> {
@@ -78,6 +80,7 @@ fn guid(g: &[u8; 16]) -> String {
 pub fn summary(bytes: &[u8]) -> Result<Summary, Error> {
     let mut file = File::open(bytes).ok_or(Error::NotEtl)?;
     let mut s = Summary { buffers: file.buffers.len() as u32, packed_buffers: file.packed, ..Default::default() };
+    s.numbers = file.buffers.iter().map(|b| (b.number, b.cpu, b.first)).collect();
     file.first_header(|e| s.info = Info::parse(e.data).unwrap_or_default());
     let mut counts: BTreeMap<(Option<[u8; 16]>, u16, bool), (u64, u64)> = BTreeMap::new();
     file.each(|e, _| {

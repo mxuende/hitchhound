@@ -269,6 +269,11 @@ fn check(path: &str) -> Result<bool, Box<dyn std::error::Error>> {
     let r = open(path, &bytes)?;
     let t = &r.trace;
     println!("check {path}: Windows build {}, {} processors, {} events, lost {}, bytes left out {}", r.info.windows_build, t.cpus, t.events.len(), t.lost, r.skipped_bytes);
+    // Stretches of buffers whose running numbers follow each other: "from-to at second".
+    let mut numbers = lagcam_etl::summary(&bytes)?.numbers;
+    numbers.sort_unstable();
+    let runs: Vec<String> = numbers.chunk_by(|a, b| b.0 - a.0 <= 1).map(|c| format!("{}-{} at {:.2}s", c[0].0, c[c.len() - 1].0, r.ns(c.iter().map(|b| b.2).min().unwrap_or(0)) as f64 / 1e9)).collect();
+    println!("{} buffers, numbers {}", numbers.len(), runs[..runs.len().min(12)].join(", "));
     let mut good = t.lost == 0;
     for c in sanity::check(t) {
         let ok = c.good == c.of;

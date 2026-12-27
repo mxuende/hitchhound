@@ -172,6 +172,30 @@ impl Buf {
         }
         self.perf(ts, 0x0f00 + opcode, 2, d);
     }
+    /// The running thread sets the timer that ends its own wait.
+    pub fn limit(&mut self, ts: u64, timer: u64) {
+        let d = self.p().u64(ts + 9).ptr(timer).raw(&[0, 0, 1, 0, 0, 0, 0, 0]);
+        self.perf(ts, 0x0f54, 3, d);
+    }
+    /// A round of expired timers begins (the kernel's own timers).
+    pub fn timers(&mut self, ts: u64) {
+        let d = self.p().u64(ts);
+        self.perf(ts, 0x0f50, 3, d);
+    }
+    pub fn expired(&mut self, ts: u64, timer: u64) {
+        let d = self.p().u64(ts).ptr(timer).ptr(0).raw(&[0; 8]);
+        self.perf(ts, 0x0f51, 3, d);
+    }
+    /// The newer kind of timer, always an object.
+    pub fn expired2(&mut self, ts: u64, timer: u64) {
+        let d = self.p().u64(ts).u64(ts).u64(0).ptr(timer).ptr(0).ptr(0).raw(&[8, 0, 0, 0, 0, 0, 0, 0]);
+        self.perf(ts, 0x0f69, 3, d);
+    }
+    /// Network data arrived for a process.
+    pub fn received(&mut self, ts: u64, udp: bool, pid: u32) {
+        let d = self.p().u32(pid).u32(100).raw(&[127, 0, 0, 1, 127, 0, 0, 1, 0, 80, 200, 0]).u32(0).ptr(0);
+        self.perf(ts, if udp { 0x080b } else { 0x060b }, 2, d);
+    }
     /// `opcode` 0 name, 32 create, 35 delete, 36 rundown.
     pub fn file(&mut self, ts: u64, opcode: u16, key: u64, name: &str) {
         let d = self.p().ptr(key).text(name);

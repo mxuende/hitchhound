@@ -78,19 +78,43 @@ fn who_woke_whom() {
     assert_eq!(wakes, [(50, t(7)), (51, Waker::Interrupt), (52, t(8)), (53, t(20)), (54, Waker::Interrupt), (55, Waker::Unknown)]);
 }
 
-/// What woke a thread from interrupt context: a routine is recorded when it ends.
-#[test]
-fn what_in_interrupt_context_woke_a_thread() {
-    let woken = |e: &Etl, known: &Known| -> Vec<(Tid, String)> {
-        let t = read_with(&e.bytes(), known).unwrap().trace;
-        let name = |by| match by {
-            Waker::Driver(m) => t.strings[m as usize].clone(),
-            by => format!("{by:?}"),
-        };
-        t.events.iter().filter_map(|e| if let Kind::Wake { target, by } = e.kind { Some((target, name(by))) } else { None }).collect()
-    };
+/// Every wait of a thread and what ended it, in words.
+fn waits(e: &Etl, known: &Known) -> Vec<(Tid, String)> {
+    let t = read_with(&e.bytes(), known).unwrap().trace;
+    let mut off = std::collections::HashMap::new();
+    let mut out = vec![];
+    for e in &t.events {
+        match e.kind {
+            Kind::Switch { prev, off: Off::Wait(w), .. } => drop(off.insert(prev, w)),
+            Kind::Wake { target, by } => {
+                let by = match by {
+                    Waker::Driver(m) => t.strings[m as usize].clone(),
+                    by => format!("{by:?}"),
+                };
+                out.push((target, off.remove(&target).map_or(by.clone(), |w| format!("{w:?} {by}"))));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+fn check(got: Vec<(Tid, String)>, right: &[(Tid, &str)]) {
+    let got: Vec<_> = got.iter().map(|g| (g.0, g.1.as_str())).collect();
+    assert_eq!(got, right);
+}
+fn machine() -> Known {
     let driver = |base, name: &str| Driver { base, size: 0x1000, name: name.into() };
-    let known = Known { drivers: vec![driver(NTFS, "storport.sys"), driver(NTFS + 0x1000, "ntoskrnl.exe")], ..Default::default() };
+    Known {
+        drivers: vec![driver(NTFS, "storport.sys"), driver(NTFS + 0x1000, "ntoskrnl.exe"), driver(NTFS + 0x2000, "vmbus.sys")],
+        // Threads 50 to 69 belong to program 5, 70 to 79 to program 7, 80 and up to the system.
+        threads: (50..70).map(|t| (t, 5)).chain((70..80).map(|t| (t, 7))).chain((80..90).map(|t| (t, 4))).collect(),
+        ..Default::default()
+    }
+}
+
+/// A routine is recorded when it ends, so after the threads it has woken.
+#[test]
+fn woken_by_a_routine() {
     let mut e = etl(true);
     e.buf(0, |b| {
         b.switch(1990, 7, 8, 5, 6);
@@ -101,9 +125,11 @@ fn what_in_interrupt_context_woke_a_thread() {
         b.ready(2015, 52, 1);
         b.routine(2020, 68, 2005, NTFS + 1); // covers 51 and 52, not 50
         b.ready(2030, 53, 1);
-        b.routine(2040, 69, 2025, NTFS + 1); // the timer of a driver
+        b.routine(2040, 69, 2025, NTFS + 1); // by the timer of a driver
         b.ready(2050, 54, 1);
-        b.routine(2060, 68, 2045, NTFS + 0x1001); // the kernel's own: no idea
+        b.routine(2060, 68, 2045, NTFS + 0x1001); // the kernel's own: could be anything
+        b.ready(2062, 59, 1);
+        b.routine(2063, 69, 2061, NTFS + 0x1001); // the kernel's own, by a timer
         b.ready(2070, 55, 1);
         b.routine(2080, 68, 2065, 0x5000); // nobody knows this address
         b.ready(2090, 56, 1);
@@ -115,19 +141,92 @@ fn what_in_interrupt_context_woke_a_thread() {
         b.ready(2016, 58, 1);
         b.switch(2017, 0, 58, 2, 0);
     });
-    let right = [(50, "Timer"), (60, "Thread(8)"), (51, "storport.sys"), (52, "storport.sys"), (58, "Timer"), (53, "Timer"), (54, "Interrupt"), (55, "Interrupt"), (56, "Timer"), (57, "Interrupt")];
-    assert_eq!(woken(&e, &known), right.map(|r| (r.0, r.1.to_string())));
-    // Something was lost: it may have been the routine.
-    e.events_lost = 1;
-    let got = woken(&e, &known);
-    assert_eq!((got[0].1.as_str(), got[2].1.as_str(), got[8].1.as_str()), ("Interrupt", "storport.sys", "Interrupt"));
-    // Routines are not recorded at all.
+    let (disk, dunno) = ("storport.sys", "Interrupt");
+    // Where nothing shows the cause, nothing is claimed.
+    check(waits(&e, &machine()), &[(50, dunno), (60, "Thread(8)"), (51, disk), (52, disk), (58, dunno), (53, disk), (54, dunno), (59, "Timer"), (55, dunno), (56, dunno), (57, dunno)]);
+}
+
+/// The clock is named only when the timer that ran out was recorded.
+#[test]
+fn woken_by_the_clock() {
     let mut e = etl(true);
     e.buf(0, |b| {
-        b.ready(2000, 50, 1);
-        b.switch(2001, 8, 50, 1, 30);
+        b.switch(1990, 0, 50, 2, 0);
+        b.limit(1991, 0xaaa0);
+        b.switch(1992, 50, 51, 5, 6); // waits with a time limit
+        b.limit(1993, 0xbbb0);
+        b.switch(1994, 51, 52, 5, 4); // sleeps
+        b.switch(1995, 52, 53, 5, 6); // waits for a timer object
+        b.switch(1996, 53, 0, 5, 6); // waits for whatever
+        b.timers(2000);
+        b.expired(2001, 0xaaa0);
+        b.expired(2002, 0xbbb0);
+        b.expired2(2003, 0xccc0);
+        b.ready(2004, 51, 1);
+        b.ready(2005, 50, 1);
+        b.ready(2006, 52, 1);
+        b.switch(2010, 0, 50, 2, 0);
+        b.ready(2020, 53, 1); // the timers above have nothing to do with this one
+        b.switch(2021, 50, 0, 5, 6);
     });
-    assert_eq!(woken(&e, &known), [(50, "Interrupt".to_string())]);
+    check(waits(&e, &machine()), &[(51, "Sleep Timer"), (50, "Object Timer"), (52, "Sleep Timer"), (53, "Object Interrupt")]);
+}
+
+/// Somebody else's timer ran out just before the network's answer came.
+#[test]
+fn network_and_disk_beside_a_timer() {
+    let mut e = etl(true);
+    e.buf(0, |b| {
+        b.switch(1990, 0, 50, 2, 0);
+        b.limit(1991, 0xaaa0);
+        b.switch(1992, 50, 51, 5, 6);
+        b.io_init(1993, 0, 0xd0, 51);
+        b.switch(1994, 51, 0, 5, 15); // for its own disk request, at a completion port
+        b.timers(2000);
+        b.expired(2001, 0x9990);
+        b.ready(2005, 50, 1);
+        b.received(2007, false, 5);
+        b.routine(2010, 68, 2003, NTFS + 0x2001); // carries network and disk
+        b.io_done(2021, 0, 0, 4096, 0, 0xd0, 28, 51);
+        b.ready(2022, 51, 1);
+        b.routine(2024, 68, 2020, NTFS + 0x2001);
+    });
+    check(waits(&e, &machine()), &[(50, "Object tcpip.sys"), (51, "Io disk.sys")]);
+}
+
+#[test]
+fn network_data_through_a_system_thread() {
+    let mut e = etl(true);
+    e.buf(0, |b| {
+        b.switch(1990, 0, 50, 2, 0);
+        b.switch(1991, 50, 60, 5, 6);
+        b.switch(1992, 60, 80, 5, 6); // 80 belongs to the system
+        b.received(2000, true, 5);
+        b.ready(2002, 50, 0);
+        b.received(2010, true, 7);
+        b.ready(2012, 60, 0); // that was for another program
+        b.switch(2013, 80, 70, 5, 15);
+        b.switch(2014, 70, 71, 5, 6);
+        b.received(2020, false, 7);
+        b.ready(2021, 70, 0); // sent and received on this computer: thread 71 did it
+    });
+    check(waits(&e, &machine()), &[(50, "Object tcpip.sys"), (60, "Object Thread(80)"), (70, "Object Thread(71)")]);
+}
+
+/// The kernel gives reading from a pipe the reason of a sleep.
+#[test]
+fn a_sleep_that_somebody_ended_was_none() {
+    let mut e = etl(true);
+    e.buf(0, |b| {
+        b.switch(1990, 0, 50, 2, 0);
+        b.switch(1991, 50, 60, 5, 4);
+        b.switch(1992, 60, 70, 5, 4);
+        b.ready(2000, 50, 0);
+        b.switch(2001, 70, 0, 5, 6);
+        b.ready(2005, 60, 1);
+        b.routine(2010, 68, 2003, NTFS + 1);
+    });
+    check(waits(&e, &machine()), &[(50, "Object Thread(70)"), (60, "Object storport.sys")]);
 }
 
 #[test]
@@ -259,9 +358,6 @@ fn programs_and_threads() {
             b.thread(2006, 2, 41, 402, ""); // known only from its end
             let d = b.p().u32(41).u32(401).text("audio");
             b.system(2007, 0x0548, 2, 1, true, d);
-            b.process(2008, 2, 41, 40, "a_very_long_pr", ""); // ends, and its number is used again
-            b.process(2009, 1, 41, 1, "fresh.exe", "fresh.exe");
-            b.thread(2010, 1, 41, 402, "");
         });
         let known = Known {
             processes: vec![
@@ -278,13 +374,83 @@ fn programs_and_threads() {
             (p.name.as_str(), p.path.as_deref(), p.parent)
         };
         assert_eq!(p(40), ("editor.exe", Some(r"C:\Program Files\Ed\editor.exe"), 4));
-        assert_eq!(p(41), ("fresh.exe", Some(r"C:\fresh.exe"), 1));
+        assert_eq!(p(41), ("a_very_long_program_name.exe", Some(r"C:\x\a_very_long_program_name.exe"), 40));
         assert_eq!(p(42), ("Other.exe", Some(r"\Device\HarddiskVolume3\x\Other.exe"), 40));
         assert_eq!(p(99), ("known.exe", None, 1));
         let th = |tid: Tid| (t.threads[&tid].pid, t.threads[&tid].name.as_str());
         assert_eq!([th(400), th(401), th(402), th(990)], [(40, "render"), (41, "audio"), (41, ""), (99, "")]);
         assert_eq!(t.lost, 0);
     }
+}
+
+/// Windows gives the number of an ended thread or program to the next one.
+#[test]
+fn reused_numbers() {
+    let mut e = etl(true);
+    e.buf(0, |b| {
+        b.process(2000, 3, 40, 4, "old.exe", r"C:\old.exe");
+        b.process(2000, 3, 44, 40, "child.exe", r"C:\child.exe");
+        b.switch(2010, 0, 400, 2, 0);
+        b.ready(2011, 404, 0);
+        b.io_init(2012, 0, 1, 400);
+        b.io_done(2013, 0, 0, 4096, 0, 1, 1, 400);
+        b.thread(2020, 2, 40, 400, "");
+        b.process(2021, 2, 40, 4, "old.exe", "");
+        b.switch(2022, 400, 0, 4, 22); // the last switch of a thread comes after its end
+        b.process(2030, 1, 40, 4, "new.exe", r"C:\new.exe");
+        b.thread(2031, 1, 40, 400, "");
+        b.switch(2032, 0, 400, 2, 0);
+        b.thread(2040, 2, 40, 400, "");
+        b.switch(2041, 400, 0, 4, 22);
+        b.thread(2050, 1, 44, 400, "third"); // a third owner, in another program
+        b.switch(2051, 0, 400, 2, 0);
+    });
+    // Asked for after the recording, so it knows only somebody even later. The file wins.
+    let late = Known {
+        processes: vec![(40, Process { name: "late.exe".into(), path: Some("late".into()), parent: 1 })],
+        threads: vec![(400, 99), (404, 44)],
+        drivers: vec![],
+    };
+    let r = read_with(&e.bytes(), &late).unwrap();
+    let t = &r.trace;
+    let program = |tid: Tid| t.threads.get(&tid).and_then(|th| t.processes.get(&th.pid)).map_or("?", |p| p.name.as_str());
+    let mut who = vec![];
+    for e in &t.events {
+        let tid = match e.kind {
+            Kind::Switch { prev, next, .. } => prev.max(next),
+            Kind::Wake { by: Waker::Thread(w), .. } => w,
+            Kind::IoStart { tid, .. } => tid,
+            _ => continue,
+        };
+        who.push(((e.t / 100 + 1000), program(tid)));
+    }
+    let (old, new) = ("old.exe", "new.exe");
+    assert_eq!(who, [(2010, old), (2011, old), (2012, old), (2022, old), (2032, new), (2041, new), (2051, "child.exe")]);
+    assert_eq!((program(400), program(404)), ("child.exe", "child.exe"));
+    // The caller has Windows' number and the time of the freeze.
+    let at = |ticks| program(r.thread_at(400, r.ns(ticks)));
+    assert_eq!([at(2010), at(2025), at(2035), at(2045), at(2051), at(9999)], [old, old, new, new, "child.exe", "child.exe"]);
+    // The child was started by the old program, not by the new one with its number.
+    assert_eq!(t.processes[&t.processes[&44].parent].name, old);
+    assert_eq!(t.processes[&40].name, new);
+}
+
+/// The end of the old owner was not recorded: then nobody knows whose the old events are.
+#[test]
+fn a_new_thread_never_inherits_old_events() {
+    let mut e = etl(true);
+    e.buf(0, |b| {
+        b.switch(2010, 0, 400, 2, 0);
+        b.switch(2020, 400, 0, 5, 6);
+        b.process(2030, 1, 40, 4, "new.exe", "");
+        b.thread(2031, 1, 40, 400, "");
+        b.switch(2032, 0, 400, 2, 0);
+    });
+    let known = Known { threads: vec![(400, 40)], ..Default::default() };
+    let r = read_with(&e.bytes(), &known).unwrap();
+    let Kind::Switch { next, .. } = r.trace.events[0].kind else { panic!() };
+    assert!(next != 400 && !r.trace.threads.contains_key(&next));
+    assert_eq!(r.thread_at(400, 0), next);
 }
 
 #[test]
@@ -415,6 +581,18 @@ fn lost_events() {
     assert_eq!(open(&e).trace.lost, 1);
 }
 
+/// A buffer is missing: the thread that leaves the processor is not the one that was on it.
+#[test]
+fn a_gap_between_switches_counts_as_lost() {
+    let mut e = etl(true);
+    e.buf(0, |b| b.switch(2000, 1, 2, 5, 6));
+    e.buf(0, |b| b.switch(3000, 2, 3, 5, 6));
+    e.buf(0, |b| b.switch(4000, 3, 4, 5, 6));
+    assert_eq!(open(&e).trace.lost, 0);
+    e.bufs.remove(1);
+    assert_eq!(open(&e).trace.lost, 1);
+}
+
 fn big(packed: bool) -> Vec<u8> {
     let mut e = etl(true);
     for n in 0..12u64 {
@@ -424,7 +602,8 @@ fn big(packed: bool) -> Vec<u8> {
             b.thread(t + 1, 3, 40, 400, "render");
             b.image(t + 2, 0x1403, 0, NTFS, 0x1000, r"\ntfs.sys");
             for i in 0..20 {
-                b.switch(t + i * 10, i as u32, i as u32 + 1, 5, 0);
+                // The buffer before, on the same processor, ended with thread 20.
+                b.switch(t + i * 10, if i == 0 && n >= 4 { 20 } else { i as u32 }, i as u32 + 1, 5, 0);
                 b.ready(t + i * 10 + 1, i as u32, 0);
                 b.io_init(t + i * 10 + 2, 0, i, i as u32);
                 b.io_done(t + i * 10 + 3, 0, 0, 4096, 0xf0 + i, i, 1, i as u32);
