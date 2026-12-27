@@ -66,49 +66,87 @@ pub fn answered(l: &Look, a: &Asked, asker: u32) -> Option<u64> {
 /// empty message, answers and goes on waiting. Without this the wait would seem to end with us, and we would be the one
 /// it waited for (seen on real Windows). The processor counts as idle for that moment, which takes some 50 millionths.
 /// `us`: see `our_threads`.
-/// Returns how many questions were taken out.
-pub fn without_us(t: &mut Trace, us: &HashSet<Tid>) -> usize {
+pub fn without_us(t: &mut Trace, us: &HashSet<Tid>) -> Questions {
     const SHORT: Ns = 2_000_000;
-    let mut poked: HashMap<Tid, usize> = HashMap::new(); // woken by us, not running yet: where
-    let mut up: HashMap<Tid, (usize, usize, usize)> = HashMap::new(); // running: woken where, running since where, answered where
+    /// A thread that we woke and that has not gone back to wait: which events are ours, and where it was on a processor.
+    #[derive(Default)]
+    struct Visit {
+        since: Ns,
+        ours: Vec<usize>,
+        runs: Vec<(usize, usize)>,
+        on: Option<usize>,
+    }
+    let mut visits: HashMap<Tid, Visit> = HashMap::new();
     let mut gone = HashSet::new();
-    let mut n = 0;
+    let mut q = Questions::default();
     for i in 0..t.events.len() {
+        let now = t.events[i].t;
         match t.events[i].kind {
-            Kind::Wake { target, by: Waker::Thread(by) } if us.contains(&by) && !us.contains(&target) => drop(poked.insert(target, i)),
+            Kind::Wake { target, by: Waker::Thread(by) } if us.contains(&by) && !us.contains(&target) => {
+                // An old one that never ran does not belong to this question.
+                visits.retain(|tid, v| *tid != target || v.on.is_some() || now - v.since < SHORT);
+                visits.entry(target).or_insert_with(|| Visit { since: now, ..Default::default() }).ours.push(i);
+            }
             Kind::Wake { target, by } => {
-                poked.remove(&target); // somebody else woke it as well, and that counts
+                // Somebody else woke it as well, and that counts.
+                q.shared += visits.remove(&target).is_some() as usize;
                 if let Waker::Thread(by) = by {
-                    match up.get_mut(&by) {
-                        Some(u) if us.contains(&target) => u.2 = i,
-                        Some(_) => drop(up.remove(&by)), // it did more than answer us
+                    match visits.get_mut(&by) {
+                        Some(v) if us.contains(&target) => v.ours.push(i),
+                        Some(_) => (visits.remove(&by), q.busy += 1).1, // it did more than answer us
                         None => {}
                     }
                 }
             }
-            Kind::Switch { cpu, prev, next, off, next_prio } => {
-                if let Some((woken, since, answered)) = up.remove(&prev) {
-                    // If it got no processor for long, that is no trace of ours but the freeze itself.
-                    let short = t.events[i].t - t.events[woken].t < SHORT;
-                    if let (true, Off::Wait(_), Kind::Switch { cpu: c, prev: before, off: why, next_prio: p, .. }) = (short, off, t.events[since].kind) {
-                        t.events[since].kind = Kind::Switch { cpu: c, prev: before, next: 0, off: why, next_prio: p };
-                        t.events[i].kind = Kind::Switch { cpu, prev: 0, next, off: Off::Runnable, next_prio };
-                        n += 1;
-                        gone.extend([woken, answered]);
-                        gone.extend([(before, since), (next, i)].into_iter().filter(|x| x.0 == 0).map(|x| x.1));
+            Kind::Switch { prev, next, off, .. } => {
+                if let Some(on) = visits.get_mut(&prev).and_then(|v| v.on.take()) {
+                    visits.get_mut(&prev).into_iter().for_each(|v| v.runs.push((on, i)));
+                    if let Some(v) = matches!(off, Off::Wait(_)).then(|| visits.remove(&prev)).flatten() {
+                        // If it got no processor for long, that is no trace of ours but the freeze itself.
+                        if now - v.since < SHORT {
+                            v.runs.iter().for_each(|(on, off)| idle_instead(t, *on, *off, &mut gone));
+                            gone.extend(v.ours);
+                            q.removed += 1;
+                        } else {
+                            q.long += 1;
+                        }
                     }
                 }
-                if let Some(woken) = poked.remove(&next) {
-                    up.insert(next, (woken, i, woken));
+                if let Some(v) = visits.get_mut(&next) {
+                    v.on = Some(i);
                 }
             }
-            Kind::IoStart { tid, .. } | Kind::HardFault { tid, .. } => drop(up.remove(&tid)),
+            Kind::IoStart { tid, .. } | Kind::HardFault { tid, .. } => q.busy += visits.remove(&tid).is_some() as usize,
             _ => {}
         }
     }
     let mut i = 0;
     t.events.retain(|_| (!gone.contains(&i), i += 1).0);
-    n
+    q
+}
+
+/// The thread that ran between these two switches did not: the processor was idle.
+fn idle_instead(t: &mut Trace, on: usize, off: usize, gone: &mut HashSet<usize>) {
+    if let Kind::Switch { prev, next, .. } = &mut t.events[on].kind {
+        *next = 0;
+        gone.extend((*prev == 0).then_some(on));
+    }
+    if let Kind::Switch { prev, next, off: why, .. } = &mut t.events[off].kind {
+        (*prev, *why) = (0, Off::Runnable);
+        gone.extend((*next == 0).then_some(off));
+    }
+}
+
+/// What became of our questions in a recording. Those that stay may hide what a program waited for.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Questions {
+    pub removed: usize,
+    /// Somebody else woke the window at the same time.
+    pub shared: usize,
+    /// It did more than answer us.
+    pub busy: usize,
+    /// It took more than 2 ms until it waited again.
+    pub long: usize,
 }
 
 /// All threads of ours: those of the program that records (`us`) and of the helpers it started for earlier looks. Known by
@@ -357,6 +395,27 @@ mod tests {
         assert_eq!(clean(starved.to_vec()), starved);
         let thrown = [begin, poke[0], poke[1], e(260, to(5, 3, Off::Runnable))];
         assert_eq!(clean(thrown.to_vec()), thrown);
+        // Our thread is more important: when the window answers, we push it off the processor for a moment.
+        let pushed = [poke[0], poke[1], poke[2], e(230, to(5, 7, Off::Runnable)), e(240, to(7, 5, wait)), e(260, to(5, 0, wait))];
+        let left = [begin, e(230, to(0, 7, Off::Runnable)), e(240, to(7, 0, wait)), end[0], end[1]];
+        assert_eq!(clean([&[begin], &pushed[..], &end].concat()), left);
+        // The same, but then it got no processor for 0.7 s: that is the freeze itself.
+        let mut hog = pushed;
+        (hog[4].t, hog[5].t) = (700_000_000, 700_000_020);
+        let hog = [&[begin], &hog[..]].concat();
+        assert_eq!(clean(hog.clone()), hog);
+        // Woken twice by us before it ran: no wake-up may stay behind, or it would seem to want to run since then.
+        let twice = [&[begin, e(190, wake(5, 77))], &poke[..], &end].concat();
+        assert_eq!(clean(twice), [begin, end[0], end[1]]);
+        // A wake-up that led to nothing, and a question much later: only the later one goes.
+        let mut late = all.clone();
+        late.iter_mut().skip(1).for_each(|e| e.t += 50_000_000);
+        late.insert(1, e(190, wake(5, 7)));
+        assert_eq!(clean(late.clone()), [begin, late[1], late[6], late[7]]);
+        // The numbers in the log say why questions stay.
+        let count = |events: Vec<Event>| without_us(&mut trace(events), &HashSet::from([7, 77]));
+        assert_eq!(count(all), Questions { removed: 1, ..Default::default() });
+        assert_eq!(count(hog), Questions { long: 1, ..Default::default() });
     }
 
     /// The file was renamed to holiday.exe, and one of our questions was not taken out of the recording.

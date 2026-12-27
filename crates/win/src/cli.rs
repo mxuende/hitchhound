@@ -127,7 +127,7 @@ fn analyze(args: &[String]) -> Result<Vec<String>, String> {
     // `answered` needed our questions, nobody else may see them.
     let us = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(0);
     let ours = explain::our_threads(&r.r.trace, us);
-    let questions = explain::without_us(&mut r.r.trace, &ours);
+    let q = explain::without_us(&mut r.r.trace, &ours);
     let mut all = Vec::new();
     for (n, desktop, name, a) in asked {
         let x = explain::answer(&r, &a, us);
@@ -140,7 +140,7 @@ fn analyze(args: &[String]) -> Result<Vec<String>, String> {
             continue;
         }
         let (n, a, x) = (t.n, &t.a, &t.x);
-        out.push(format!("J\t{n}\t{},\"complete\":{},\"file_bytes\":{size},\"helper_peak_mb\":{:.0},\"helper_ms\":{},\"steps_ms\":{steps:?},\"helper_cpu_ms\":{},\"threads_handles_kb\":{:?},\"questions_removed\":{questions},\"recording\":{{{}}}", verdict_json(&x.verdict), x.complete, peak_mb(), t.ms, my_cpu_ms(), parent, explain::summary(&r)));
+        out.push(format!("J\t{n}\t{},\"complete\":{},\"file_bytes\":{size},\"helper_peak_mb\":{:.0},\"helper_ms\":{},\"steps_ms\":{steps:?},\"helper_cpu_ms\":{},\"threads_handles_kb\":{:?},\"questions_removed\":{},\"questions_kept\":{:?},\"recording\":{{{}}}", verdict_json(&x.verdict), x.complete, peak_mb(), t.ms, my_cpu_ms(), parent, q.removed, [q.shared, q.busy, q.long], explain::summary(&r)));
         // An empty name means the whole computer. A program that has ended is still in the recording.
         let named = || r.r.trace.processes.get(&a.pid).map_or("?".to_string(), |p| p.name.clone());
         let victim = match (t.desktop, t.name.as_str()) {
@@ -256,6 +256,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
     match msg {
         WM_TIMER => drop(DestroyWindow(hwnd)),
         WM_DESTROY => PostQuitMessage(0),
+        // The log has them already; only the tray icon shows them. Otherwise they would pile up.
+        hub::WM_FRESH => {
+            hub::FRESH.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            hub::GREW.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
         _ => return DefWindowProcW(hwnd, msg, w, l),
     }
     0

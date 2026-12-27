@@ -43,7 +43,9 @@ pub static GREW: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
 
 const BEAT_MS: u64 = 100;
 /// No input for this long: stop the heartbeat. Longer than the 5 s after which Windows calls a window hung.
-const QUIET_MS: u64 = 6_000;
+/// Who waits for a slow program does not touch the mouse either. With 6 s, 5 freezes of 0.9 to 1.3 s went unnoticed that
+/// began 8 to 10 s after we had gone to rest (seen on real Windows).
+const QUIET_MS: u64 = 30_000;
 
 /// What a program waited for is proven by what ends the wait. So we look when it is back, and before that only if it
 /// hangs this long: perhaps it never comes back.
@@ -54,7 +56,7 @@ const HUNG_MS: u64 = 30_000;
 enum State {
     /// Somebody uses the computer: ten heartbeats a second.
     Busy,
-    /// No input for a few seconds, perhaps reading or watching a film: no heartbeat, but Windows still
+    /// No input for `QUIET_MS`, perhaps reading: no heartbeat and no questions, but Windows still
     /// hands over its freeze reports once a second. We sleep until there is one.
     Quiet,
     /// No input for `AWAY_MS`, or paused: nothing at all until the next input.

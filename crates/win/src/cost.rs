@@ -51,14 +51,14 @@ pub fn cost(args: &[String]) -> Result<Vec<String>, String> {
     let mut child = None;
     let pid = if real.is_null() {
         let mut c = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-        c.args(["watch", "--seconds", &(seconds + 20).to_string()]);
+        c.args(["watch", "--seconds", &(seconds + 50).to_string()]);
         if args.iter().any(|a| a == "--always") {
             c.arg("--always");
         }
         let c = c.stdin(Stdio::null()).stdout(Stdio::null()).spawn().map_err(|e| e.to_string())?;
         let id = c.id();
         child = Some(c);
-        std::thread::sleep(Duration::from_secs(12)); // start-up and the way to the first quiet moment do not count
+        std::thread::sleep(Duration::from_secs(36)); // start-up and the way to the first quiet moment (30 s without input) do not count
         id
     } else {
         let mut pid = 0;
