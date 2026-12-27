@@ -669,6 +669,8 @@ fn names_that_are_not_english() {
     assert_eq!(read(&none, &|b, t, pid, n| b.process(t, 1, pid, 4, n, &format!("C:\\数据 1\\old.exe.d\\{n}"))), names);
     assert_eq!(read(&none, &|b, t, pid, n| b.process(t, 1, pid, 4, n, &format!("\"C:\\a b\\{n}\" -x 1.exe"))), names);
     assert_eq!(read(&none, &|b, t, pid, n| b.process(t, 1, pid, 4, n, &format!("{n} -x"))), names);
+    assert_eq!(read(&none, &|b, t, pid, n| b.process(t, 1, pid, 4, n, n)), names);
+    assert_eq!(read(&none, &|b, t, pid, n| b.process(t, 1, pid, 4, n, &format!("{} -x", n.trim_end_matches(".exe")))), names);
     // From the loaded file, whichever comes first, also when the process has ended since.
     let path = |n: &str| format!("\\Device\\HarddiskVolume3\\{n}");
     let after = |b: &mut Buf, t, pid, n: &str| {

@@ -1,0 +1,175 @@
+# Reading Windows recordings (.etl)
+
+`crates/etl` turns a Windows recording into the `Trace` that the engine works on. It is plain Rust without
+dependencies and runs on Linux and Windows. This page says how the files are built, and for every part whether it was
+checked against real recordings or only against files we made ourselves.
+
+    etlinfo file.etl                    what is in it (cargo build --release -p lagcam-etl --example etlinfo)
+    etlinfo file.etl --check            is it consistent?
+    etlinfo file.etl --waits=12,34      how the waits of these threads ended
+    etlinfo file.etl --rounds=list.txt  the same for the known waits that examples/waits.rs makes
+
+The words in the last column:
+
+- **real**: seen in real recordings, and the result agrees with an independent source (see "How it was checked").
+- **seen**: read from real recordings without contradictions, but there was nothing to compare with.
+- **own**: only tested with files that `crates/etl/tests/builder` makes. The builder follows this page, so if the page
+  is wrong, both are wrong.
+
+## The file
+
+A file is a row of buffers. Each starts with 72 bytes (WMI_BUFFER_HEADER); numbers are little-endian.
+
+| at | what | |
+|---|---|---|
+| 0 | size of the buffer in the file | real |
+| 4, 8 | two more fill levels, used when the one at 48 is empty; the one at 8 may be larger than the buffer | own |
+| 24 | running number | seen |
+| 40 | processor: 16 bits if flag 0x20 is set, otherwise 8 bits | real / 8 bits: seen |
+| 48 | bytes in use, these 72 included; in a compressed buffer: after unpacking | real |
+| 52 | flags: 2 and 4 = something was lost, 0x20 = 16-bit processor number, 0x40 = compressed | real / lost: own |
+| 54 | kind of buffer, 4 = the one with the file header | real |
+
+- Behind the last event the buffer is filled with 0xFF or 0.
+- Compressed buffers: everything after the 72 bytes is packed with plain LZ77 (Microsoft's MS-XCA, section 2.4).
+  Supported. **seen** (PresentMon's test recordings are packed like this; all their switches fit together)
+- Buffers of different processors overlap in time, and a memory ring is written out in no useful order. The reader
+  sorts them by their first event and merges. **real**
+- The same buffer twice (same number, processor and first event): the fuller one is used. **own**
+- Space that was taken but not filled when a ring was saved: the hole is stepped over, and an event that is older than
+  its buffer is dropped as a leftover. Both count as lost. In 1.2 million real events time never ran backwards inside
+  a buffer. **own**
+- Damaged headers: the reader looks for the next buffer. What is left out is counted. **own**
+
+## Events
+
+Every event starts on a multiple of 8. The third byte tells the kind of header, the fourth is 0xC0.
+
+| kind | header | size | thread | time | |
+|---|---|---|---|---|---|
+| 1, 2 | system | 32 | at 8 | at 16 | real |
+| 3, 4 | compact | 24 | at 8 | at 16 | real |
+| 16, 17 | perfinfo | 16 | none | at 8 | real |
+| 10, 20 | full, with the provider's GUID at 24 | 48 | at 8 | at 16 | real |
+| 11, 21 | instance | 56 | at 8 | at 16 | own |
+| 18, 19 | EVENT_HEADER, GUID at 24, number at 40 | 80 | at 8 | at 16 | seen |
+
+- The first number is for 32-bit pointers, the second for 64-bit. 32-bit is only checked for process events; switches,
+  wake-ups and disk requests from a 32-bit Windows are **own**.
+- System, compact and perfinfo headers have the size at 4 and the event at 6: type in the low byte, group in the high
+  byte. The others have the size at 0.
+- 0x90 instead of 0xC0 is a debug message. It is stepped over.
+
+The first event of a file is the file header: pointer size at 44, lost events at 48, processor speed at 52. After two
+pointers and a time zone (from 248, or 240 with 32-bit pointers): clock frequency at +8, kind of clock at +24, lost
+buffers at +28. **real** for the performance counter (kind 1). Kinds 2 (system time) and 3 (processor cycles) are
+**own**. Without this event the clock is taken as 10 MHz. Time 0 of the trace is the earliest time in the file.
+
+## Which event becomes what
+
+| event | becomes | |
+|---|---|---|
+| 0x0524 context switch | `Switch` | real |
+| 0x0532 ready thread | `Wake`, see below | real / by whom: see below |
+| 0x010A, 0B, 0E disk read, write, flush | `IoDone`, and fills in the start | real |
+| 0x010C, 0D, 0F the same, started | `IoStart`, paired by the address of the request | real |
+| 0x0220 hard page fault | `HardFault` | real |
+| 0x0301-04 process start, end, lists | name, path, parent | real |
+| 0x0501-04 thread start, end, lists; 0x0548 name | thread and its process | real / name: seen |
+| 0x0400, 20, 23, 24 file names; 0x0440 opened | names for disk requests and page faults | real / 0x0440: seen |
+| 0x0F42, 44, 45 deferred routines; 0x0F43, 0x0F32 interrupts | `Driver` | real recordings from GitHub's Windows machines; every driver found by name |
+| 0x0F50, 51, 54, 69 timers: a round of expiry begins, a timer ran out, a thread sets the timer of its own wait, a newer timer ran out | who ended a wait | real, see the table below |
+| 0x060B, 0x061B TCP and 0x080B, 0x081B UDP data received, with the process | who ended a wait | real, see the table below |
+| 0x030A, 0x1402-04 program files and drivers | path of a program, address range of a driver | real |
+
+Note 0x030A: the kernel files "image loaded" under processes, not under images.
+
+Things to know when using the trace:
+
+- A disk request that never finished has `dev` = `DEV_UNKNOWN` and 0 bytes, because Windows tells both only at the end.
+- If the start of a request was not recorded, it is worked out from the response time.
+- Names of files are Windows' device paths (`\Device\HarddiskVolume3\...`), not `C:\...`.
+- A driver that cannot be found has the name "". A thread that is not known is 0. Few threads have a name.
+- Windows gives the number of an ended thread or program to a new one. In the trace the newest owner keeps it, earlier
+  ones get numbers from 0x8000_0001 on. The border is the start event in the file; what the caller knows from
+  elsewhere (`Known`) never overrules the file. `Recording::thread_at(number, time)` gives the number in the trace.
+- `lost` = what Windows says it lost + damaged places + events that were too short + switches whose old thread is not
+  the one that was running (then something before them is missing).
+
+### Why a thread stopped
+
+| Windows says | becomes |
+|---|---|
+| state 1, 2, 3, 7 (ready, running, standby), or reason 30-33, 38 (quantum end, preempted, ...) | `Runnable` |
+| state 4, reason 22 | `Exited` |
+| reason 4, 11 (delay) | `Sleep` |
+| reason 2, 9, 39 (page in) | `PageIn` |
+| reason 0, 7 (executive) | `Io` if one of the thread's own disk requests ended during the wait or is still open, otherwise `Object` |
+| reason 6, 13-17, 20, 21, 25-29, 34-37, 40-42 (request, queue, message, lock, ...) | `Object` |
+| the rest | `Unknown` |
+
+The numbers are Microsoft's KTHREAD_STATE and KWAIT_REASON. This is only the first guess; how the wait ended can
+correct it:
+
+- The kernel gives reading from a pipe the same reason (4) as a sleep. A `Sleep` that a thread or a driver ended
+  becomes `Object`.
+- A wait for a timer object is a `Sleep` too. Rust's `thread::sleep` works that way.
+- A wait that ended with the thread's own disk request is `Io`, whatever its reason was.
+
+### Who ended the wait
+
+The ready event says whether it came from interrupt context (flag 1). If not, the waker is the thread that was running
+on that processor. From interrupt context, only a sign in the recording counts. The reader looks at what the same
+processor recorded since its last switch or the end of its last routine:
+
+| sign | becomes |
+|---|---|
+| the timer that this thread had set for its own wait ran out | `Timer`: a time limit was reached, and what the thread waited for had not come |
+| a timer object ran out, and no driver routine was running | `Timer`, and the wait is a `Sleep` |
+| within 0.1 ms, data arrived for the program of the thread | `Driver("tcpip.sys")`: the network |
+| within 0.1 ms, a disk request of that program ended | `Driver("disk.sys")`: the disk |
+| a deferred routine of a driver was running (it is recorded when it ends, so the reader looks back) | `Driver(its file)` |
+| a timer routine of Windows' core was running | `Timer` |
+| anything else | `Interrupt`: not known |
+
+The network and disk signs also count when a thread of the System process woke the program: some Windows versions
+deliver network data that way.
+
+Nothing is concluded from the absence of a sign. An earlier version did ("no routine, so it was the clock") and was
+wrong for 15 of 20 answers from the network.
+
+Worth knowing: a blocking `recv` waits in slices with a time limit. The recording shows such a thread woken by its own
+timer, running for some 10 microseconds and waiting again, until the data comes. So a `Timer` that is followed at once
+by another wait is not the end of the waiting, and not a decision to sleep.
+
+@TABLE@
+
+## How it was checked
+
+`LAGCAM_ETL_SAMPLES=folder cargo test --release -p lagcam-etl -- --nocapture`. Without the variable the sample tests
+say SKIPPED and check nothing. The files are too large for this repository; put these into the folder, unpacked:
+
+| from | what |
+|---|---|
+| github.com/microsoft/perfview, test inputs of TraceEvent, each in its own folder with its baseline as `baseline.txt` | disk, page faults, processes, threads |
+| github.com/GameTechDev/PresentMon, `Tests/Gold`, test_case_0 and 3 | compressed; context switches |
+| github.com/Siemens-Healthineers/ETWAnalyzer, test data, the "SRV" recording of 2020-07-17 | everything except interrupts |
+| github.com/google/sawbuck, test data `process_data_32_*` | 32-bit |
+| github.com/airbus-cert/etl-parser, samples | start-up and shutdown of Windows |
+
+| compared with | result |
+|---|---|
+| the counts of Microsoft's TraceEvent library in 9 recordings | 154 of 154 equal |
+| single events as that library prints them: time, thread, size, duration, file | 251 of 251 found in our trace |
+| disk time of one server recording from Microsoft's TraceProcessor library, as ETWAnalyzer's tests have it | read, write and flush equal to the microsecond; same process and threads for one file |
+| the process list that sawbuck's tests expect (32-bit) | equal |
+| Windows' own `tracerpt`, on two fresh recordings of a real Windows (GitHub's machine) | context switches 15 533 and 13 214, wake-ups 10 051 and 8 903: equal |
+| rules that hold for any recording (`tests/sanity`), 371 725 switches of three recordings | the old thread is always the one that was running, no thread runs on two processors |
+
+One difference is open: in one of Microsoft's recordings we count more sampling events (PerfInfo/Sample) than its list
+says. The reader does not use these events.
+
+Damage: a test cuts, flips and overwrites bytes in 1000 files (more with `LAGCAM_ETL_ROUNDS`) and demands that nothing
+crashes and that no more comes out than can be in the file.
+
+@SPEED@

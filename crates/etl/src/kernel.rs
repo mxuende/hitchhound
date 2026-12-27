@@ -177,13 +177,15 @@ fn better(a: String, b: String) -> String {
 }
 
 /// What the program at the start of a command line may be, with its path if that is given.
-/// Without quotes, a space or ".exe" can also be part of a folder's name.
-fn command_paths(cmd: &str) -> Vec<&str> {
+/// Without quotes, a space can also be part of a name. ".exe" need not be written.
+fn command_paths(cmd: &str) -> impl Iterator<Item = &str> {
     let cmd = cmd.trim_start();
-    match cmd.strip_prefix('"') {
-        Some(q) => q.split('"').take(1).collect(),
-        None => cmd.as_bytes().windows(4).enumerate().filter(|w| w.1.eq_ignore_ascii_case(b".exe")).filter_map(|w| cmd.get(..w.0 + 4)).take(8).collect(),
-    }
+    let (cmd, quoted) = match cmd.strip_prefix('"') {
+        Some(q) => (q.split('"').next().unwrap_or(q), true),
+        None => (cmd, false),
+    };
+    let spaces = cmd.char_indices().filter(|c| c.1.is_whitespace()).map(|c| c.0).take(32);
+    spaces.filter(move |_| !quoted).chain([cmd.len()]).filter_map(|end| cmd.get(..end))
 }
 
 /// Thread and process numbers need no protection against chosen keys, only speed.
@@ -781,9 +783,11 @@ impl<'a> Builder<'a> {
         let mut path = None;
         for end in ends.filter(|_| version >= 2) {
             let command = wide_text(text.get(end + 1..).unwrap_or(&[]));
-            if let Some(c) = command_paths(&command).into_iter().find(|c| same_program(base_name(c), &name)) {
-                name = better(name, base_name(c).to_string());
-                path = c.contains('\\').then(|| c.to_string());
+            let fits = |c: &str| same_program(base_name(c), &name);
+            let found = command_paths(&command).find_map(|c| if fits(c) { Some(c.to_string()) } else { Some(format!("{c}.exe")).filter(|c| fits(c)) });
+            if let Some(c) = found {
+                name = better(name, base_name(&c).to_string());
+                path = Some(c).filter(|c| c.contains('\\'));
                 break;
             }
         }

@@ -75,3 +75,14 @@ Run: https://github.com/mxuende/hitchhound/actions/runs/52030309284, engine 2d8f
 
 10 of 10 right: named lock, locked file, hung window, chain of 2, chain of 3, own work, own waiting, slow network. Flooded disk: 9 of 10, one "not sure".
 All 20 wrong answers are of two kinds: a file held open by another program (10 of 10: "it did it to itself") and a flooded helper (10 of 10: the helper was named instead of the one flooding it).
+
+## 2026-12-27: first simulated days: no wrong name, but it stays silent when a program starts slowly
+Run: https://github.com/mxuende/hitchhound/actions/runs/52033234682. Four people, 42 minutes together, real programs, real Windows. An independent watcher counted 39 freezes a person would feel.
+
+* Planted freezes: 6. Right 5, not sure 1, wrong 0, innocents 0.
+* Freezes nobody planted: 33. **32 stayed without an answer, nearly all because the program in front was still starting**: we ignore that on purpose today. For a person it is the most frequent wait of the day, so this rule has to change.
+* False alarms in the log: 6; none was shown as a note.
+* Verdicts took up to 3.5 s. **A5 not passed.** 47 to 142 MB were written over a day because snapshots go through the disk.
+
+20 minutes of quiet use of real programs (https://github.com/mxuende/hitchhound/actions/runs/52033183422): 1 false alarm in the log, not shown.
+On Windows 11 for ARM and in the second rough round many freezes were not noticed ("not the window in front"); it is not clear yet whether the test or the program is at fault.
