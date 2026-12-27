@@ -143,7 +143,7 @@ Run: https://github.com/mxuende/hitchhound/actions/runs/52093141060, version 5b1
 * The 5 not noticed happened when nobody had touched mouse or keyboard for over 14 seconds. We go quiet then on purpose. From now on such freezes are counted in a column of their own, and a new case checks that a freeze is noticed when somebody comes back in the middle of it.
 
 ## 2026-12-27: the first people drawn by lot: one wrong answer, and a mistake nobody had planned for
-Run: https://github.com/mxuende/hitchhound/actions/runs/52096236594, version d7a43fa. A trial of the test itself with 8 random people, 8 to 10 minutes each. Three more people could not be played: the test got stuck while starting our program. In two of these three another recorder was running. **Not explained yet.**
+Run: https://github.com/mxuende/hitchhound/actions/runs/52096236594, version d7a43fa. A trial of the test itself with 8 random people, 8 to 10 minutes each. Three more people could not be played because of a mistake in the test: it had already started our program and then got stuck itself, while it made shortcuts to addresses that do not answer (all three with dead drives stopped there, none of the others). Repaired in 433d7a8. Whether our program copes with dead drives is therefore still open.
 
 * 5 days, 117 freezes a person would feel. Of the 28 planted ones 11 were answered rightly, 16 "not sure", **1 wrong**.
 * The wrong one: a network folder that did not answer; we said "memory ran short", for certain. Six freezes that nobody had planted got the same answer although there was no sign of a shortage.
