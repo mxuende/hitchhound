@@ -156,6 +156,7 @@ fn killed(s: &mut Stage, r: &mut Report) {
                 stayed += 1;
             }
             sleep(1500);
+            v.ready();
             v.p.tell("sleep 500");
             let end = Instant::now() + Duration::from_secs(8);
             while Instant::now() < end {
@@ -195,6 +196,7 @@ fn killed(s: &mut Stage, r: &mut Report) {
     r.step("only the helper is killed");
     let Some(mut w) = go(s, r, "helper-killed", &[]) else { return };
     sleep(1500);
+    v.ready();
     v.p.tell("sleep 500");
     let end = Instant::now() + Duration::from_secs(8);
     let mut hit = 0;
@@ -300,6 +302,7 @@ fn twins(s: &mut Stage, r: &mut Report) {
             let m = format!("takeover{i}");
             let k = Player::start(&s.actor("keeper.exe"), &["act", "holder", &m, "3500", "sleep", "3000"]).unwrap();
             k.line("held", 5000);
+            v.ready();
             v.p.tell(&format!("lock {m}"));
             sleep(1000);
             run("schtasks", &["/run", "/tn", "rough-other"]);
@@ -486,6 +489,7 @@ fn disk(s: &mut Stage, r: &mut Report) {
             let left = free("C:\\") >> 20;
             let a = rounds(s, &w, &mut v, &two, 2, 700, &format!("{left} MB free"));
             let _ = std::fs::remove_file(ballast_file);
+            room();
             let b = rounds(s, &w, &mut v, &["held"], 1, 700, "space again");
             let files: Vec<_> = leftovers().into_iter().filter(|f| f.0.contains('\\')).collect();
             r.check(&format!("disk-full-{keep_mb}-mb"), made.is_ok() && left <= keep_mb + 30 && a.wrong + b.wrong == 0 && b.answered() == 1 && w.alive(), format!("made={made:?} free_mb={left} full: {} | space again: {} | files={files:?}", a.text(), b.text()));
@@ -498,7 +502,7 @@ fn disk(s: &mut Stage, r: &mut Report) {
     if let Some(mut w) = go(s, r, "disk-fills-up", &[]) {
         // the program wants its ring and 64 MB free before it looks; leave a little more, then take it away
         let _ = fill(ballast_file, 120 << 20);
-        let (mut sum, mut hits, mut torn) = (Sum::default(), 0, vec![]);
+        let (mut sum, mut hits, mut torn, mut all) = (Sum::default(), 0, vec![], vec![]);
         for i in 0..8 {
             // a full ring takes longer to save, so there is a middle to hit
             during(s, "load.exe", &["act", "storm", "4000"], |_| sleep(3500));
@@ -520,22 +524,38 @@ fn disk(s: &mut Stage, r: &mut Report) {
                 }
                 None
             });
-            let x = rounds(s, &w, &mut v, &[two[i % 2]], 1, 700, "filled while saving");
-            sum.join(x);
+            all.push((s.freeze(&mut v, two[i % 2], 700, "held0.exe", 4000), two[i % 2]));
+            sleep(3000);
             if let Ok(Some(y)) = t.join() {
                 hits += 1;
                 torn.push(y);
             }
         }
         let _ = std::fs::remove_file(ballast_file);
+        room();
+        // nothing can be written, so its answers come late; but every freeze must get one
+        for (t, c) in &all {
+            w.said(t, 5000, &mut sum, &format!("filled while saving {c}"));
+        }
         let refused = w.lines().iter().filter(|l| l.contains("(112)")).count();
         println!("  free again: {} MB, our folders: {:?}", free("C:\\") >> 20, leftovers());
         let b = rounds(s, &w, &mut v, &["held"], 4, 700, "space again");
         w.digest(24);
         println!("  our folders now: {:?}", leftovers());
-        r.check("disk-fills-up", hits >= 4 && refused >= 3 && sum.wrong + b.wrong == 0 && b.right >= 3 && w.alive(), format!("windows_said_full={refused} hits={hits} free_and_file_kb={torn:?} {} | space again: {}", sum.text(), b.text()));
+        r.check("disk-fills-up", hits >= 4 && refused >= 3 && sum.wrong + b.wrong == 0 && sum.answered() == 8 && b.right >= 3 && w.alive(), format!("windows_said_full={refused} hits={hits} free_and_file_kb={torn:?} {} | space again: {}", sum.text(), b.text()));
         clean_end(s, r, "disk-fills-up-clean-end", w);
     }
+}
+
+/// Windows gives the space of a deleted file back a little later.
+fn room() {
+    for _ in 0..100 {
+        if free("C:\\") > 2 << 30 {
+            return;
+        }
+        sleep(100);
+    }
+    println!("  still only {} MB free", free("C:\\") >> 20);
 }
 
 /// Runs a player in the background while `f` works.
@@ -553,13 +573,23 @@ fn loss(s: &mut Stage, r: &mut Report) {
     for c in CAUSES {
         r.step(&format!("holes cut into a real recording: {c}"));
         let file = format!("{}\\real-{c}.etl", s.dir);
-        let Ok(mut p) = Player::start(&s.lagcam, &["record", "--seconds", "5", "--out", &file]) else { continue };
-        p.line("ready", 10_000);
-        let t = s.freeze(&mut v, c, 700, "guilty.exe", 8000);
-        p.ended(20_000);
-        match crate::real::holes(&file, t.tid, t.from, t.to, &t.who, 1300) {
+        // Without a sure answer to begin with, holes cannot make it wrong and the check proves nothing: try again.
+        let mut last = Err(String::new());
+        for _ in 0..4 {
+            let Ok(mut p) = Player::start(&s.lagcam, &["record", "--seconds", "5", "--out", &file]) else { continue };
+            p.line("ready", 10_000);
+            let t = s.freeze(&mut v, c, 700, "guilty.exe", 8000);
+            p.ended(20_000);
+            last = crate::real::holes(&file, t.tid, t.from, t.to, &t.who, 1300).map_err(|e| format!("{e}; the recorder said: {}", p.rest()));
+            match &last {
+                Ok((_, x)) if x.wrong + x.wrong_before + x.right > 0 => break,
+                Ok((text, _)) => println!("  not sure to begin with: {}", text.chars().take(600).collect::<String>()),
+                Err(_) => break,
+            }
+        }
+        match last {
             Ok((text, x)) => r.check(&format!("holes-in-a-real-recording-{c}"), x.wrong + x.wrong_before == 0 && x.right > 0, text),
-            Err(e) => r.check(&format!("holes-in-a-real-recording-{c}"), false, format!("{e}; the recorder said: {}", p.rest())),
+            Err(e) => r.check(&format!("holes-in-a-real-recording-{c}"), false, e),
         }
     }
     r.step("the same recordings, damaged");
@@ -671,6 +701,7 @@ fn long(s: &mut Stage, r: &mut Report) {
     for i in 0..4 {
         v.front();
         sleep(400);
+        v.ready();
         v.p.tell("sleep 2500");
         sleep(150);
         v2.front();
@@ -699,7 +730,11 @@ fn long(s: &mut Stage, r: &mut Report) {
         sleep(3000);
         for l in w.lines().iter().filter(|l| l.contains("\"t\":\"stall\"") && number(l, "", "from_qpc") < to && number(l, "", "to_qpc") > from && number(l, "\"victim\":", "pid") as u32 == pid) {
             seen += 1;
-            sum.add(&judge(l, "itself"), &format!("killed after {ms} ms"));
+            let said = judge(l, "itself");
+            if matches!(said, Said::Wrong(_)) {
+                println!("  WRONG killed after {ms} ms: {}", l.chars().take(1500).collect::<String>());
+            }
+            sum.add(&said, &format!("killed after {ms} ms"));
         }
     }
     v.front();
@@ -725,6 +760,7 @@ fn reuse(s: &mut Stage, r: &mut Report) {
         let mut p = Player::start(&s.actor("guilty.exe"), &args).unwrap();
         p.line("held", 8000);
         let mine: Vec<u32> = threads().iter().filter(|t| t.1 == p.pid).map(|t| t.0).collect();
+        v.ready();
         v.p.tell(&if hog { "work 40".to_string() } else { format!("lock {m}") });
         p.ended(8000);
         let guilty = p.pid;
@@ -832,6 +868,7 @@ fn misc(s: &mut Stage, r: &mut Report) {
     let sum = rounds(s, &w, &mut v, &CAUSES, 1, 700, "300 programs");
     r.check("many-programs", crowd.len() == 300 && sum.wrong == 0 && sum.answered() == 4 && sum.slowest <= 2000, format!("programs={} {}", crowd.len(), sum.text()));
     drop(crowd);
+    sleep(5000); // 300 programs that end at once are a load of their own
 
     r.step("the clock jumps");
     let mut sum = Sum::default();
@@ -847,6 +884,7 @@ fn misc(s: &mut Stage, r: &mut Report) {
         let x = rounds(s, &w, &mut v, &["sleep", "held"], 1, 700, "clock moved");
         sum.join(x);
         // and in the middle of a freeze
+        v.ready();
         v.p.tell("sleep 900");
         sleep(400);
         moved += set_clock(-hours) as u32;

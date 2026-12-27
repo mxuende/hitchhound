@@ -236,7 +236,11 @@ pub fn holes(worlds: u64, seed: u64, only: Option<&str>) -> bool {
                         }
                     }
                     let Ok(rec) = read_with(&f, &known) else { continue };
-                    let v = safe(&rec.trace, &stall_in(&rec, c.victim, s));
+                    let stall = stall_in(&rec, c.victim, s);
+                    let mut v = safe(&rec.trace, &stall);
+                    if stall.from < rec.whole_from {
+                        v.sure = Sure::Unsure; // the reader says that something may be missing there
+                    }
                     if etl[i].add(&truth, &full, &v) {
                         tell(how.to_string(), format!("WRONG {how}: {cause}, seed {id}, stall {}..{} ms: wanted {}, got {} {:?} {:?} (full: {:?}), lost {}", s.0 / MS, s.1 / MS, c.truth, holes::name(&v.culprit), v.how, v.sure, full.sure, rec.trace.lost));
                     }

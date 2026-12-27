@@ -391,6 +391,18 @@ fn describe(w: HWND) -> String {
     format!("{who} [{}] \"{}\" {}x{}", text(&c), text(&t), r.right - r.left, r.bottom - r.top)
 }
 
+/// The process whose window is in front; 0 = nobody.
+pub fn in_front() -> u32 {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
+    pid
+}
+
+pub fn window_in_front() -> String {
+    let f = unsafe { GetForegroundWindow() };
+    if f.is_null() { "nobody".into() } else { describe(f) }
+}
+
 /// Which window is in front, and what else can be seen, topmost first. For a test that does not get to the front.
 pub fn screen() {
     unsafe extern "system" fn each(w: HWND, l: LPARAM) -> i32 {
@@ -402,7 +414,6 @@ pub fn screen() {
     }
     let mut all: Vec<HWND> = vec![];
     unsafe { EnumWindows(Some(each), &mut all as *mut _ as LPARAM) };
-    let f = unsafe { GetForegroundWindow() };
-    println!("  in front: {}", if f.is_null() { "nobody".into() } else { describe(f) });
+    println!("  in front: {}", window_in_front());
     all.into_iter().for_each(|w| println!("    seen: {}", describe(w)));
 }

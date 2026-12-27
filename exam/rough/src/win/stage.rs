@@ -307,6 +307,7 @@ impl Stage {
                 println!("  {culprit} did not get to play");
             }
         }
+        v.ready();
         v.p.tell(&job);
         let mut t = v.truth(ms + 20_000);
         if !t.front {
@@ -357,6 +358,14 @@ impl Victim {
         self.p.tell("front");
         self.truth(5000).front
     }
+    /// Other windows pop up on these machines at any time. Whoever is behind one cannot test anything.
+    pub fn ready(&mut self) {
+        if in_front() != self.p.pid {
+            let who = window_in_front();
+            println!("  {who} had taken the front; back again: {}", self.front());
+            sleep(300);
+        }
+    }
 }
 
 pub struct Watch {
@@ -394,7 +403,11 @@ impl Watch {
         let s = match self.answer(t, limit) {
             Some(l) if l.contains("\"t\":\"skip\"") => Said::Silent(value(&l, "", "why").unwrap_or_default()),
             Some(l) => {
-                sum.slowest = sum.slowest.max(number(&l, "", "verdict_after_ms"));
+                let after = number(&l, "", "verdict_after_ms");
+                sum.slowest = sum.slowest.max(after);
+                if after > 2000 {
+                    println!("  slow {what}: {after} ms, saved after {} ms, helper took {} ms, file {} KB", number(&l, "", "saved_ms"), number(&l, "", "helper_ms"), number(&l, "", "file_bytes") >> 10);
+                }
                 judge(&l, &t.who)
             }
             None => Said::Silent(self.lines().iter().rev().find(|l| l.contains("\"t\":\"error\"")).cloned().unwrap_or("no line at all".into())),
