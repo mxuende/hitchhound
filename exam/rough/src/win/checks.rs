@@ -512,7 +512,7 @@ fn disk(s: &mut Stage, r: &mut Report) {
                     // the folder comes a moment before the file, and after the program has looked for space
                     if !leftovers().is_empty() {
                         let more = format!("C:\\r\\more{i}.bin");
-                        let took = fill(&more, 2 << 20).is_ok();
+                        let took = fill(&more, 512 << 10).is_ok();
                         let free_kb = free("C:\\") >> 10;
                         let size = leftovers().iter().map(|f| f.1 >> 10).max().unwrap_or(0);
                         sleep(120);
@@ -583,7 +583,13 @@ fn loss(s: &mut Stage, r: &mut Report) {
             last = crate::real::holes(&file, t.tid, t.from, t.to, &t.who, 1300).map_err(|e| format!("{e}; the recorder said: {}", p.rest()));
             match &last {
                 Ok((_, x)) if x.wrong + x.wrong_before + x.right > 0 => break,
-                Ok((text, _)) => println!("  not sure to begin with: {}", text.chars().take(600).collect::<String>()),
+                Ok((text, _)) => {
+                    println!("  not sure to begin with: {}", text.chars().take(600).collect::<String>());
+                    if let Ok(v) = crate::real::verdicts(&file, t.tid, t.from, t.to, &[]) {
+                        println!("  {}", format!("{:?} {:?}", v[0].chain, v[0].shares).chars().take(500).collect::<String>());
+                    }
+                    crate::real::story(&file, t.tid, t.from, t.to);
+                }
                 Err(_) => break,
             }
         }
@@ -592,6 +598,44 @@ fn loss(s: &mut Stage, r: &mut Report) {
             Err(e) => r.check(&format!("holes-in-a-real-recording-{c}"), false, e),
         }
     }
+
+    // Somebody ends the frozen program. Whoever does that ends its wait, but has not caused it.
+    r.step("frozen programs that are ended, a recording of each");
+    let (mut wrong, mut n) = (0, 0);
+    let file = format!("{}\\ended.etl", s.dir);
+    for i in 0..12 {
+        let mut x = s.victim("dying.exe");
+        let Ok(mut p) = Player::start(&s.lagcam, &["record", "--seconds", "3", "--out", &file]) else { continue };
+        p.line("ready", 10_000);
+        x.p.tell(if i % 3 == 2 { "wait 30000" } else { "sleep 30000" });
+        sleep(50);
+        let (from, tid) = (qpc(), x.tid);
+        sleep(700 + 100 * i);
+        drop(x);
+        let to = qpc();
+        p.ended(20_000);
+        // the look can come so soon that the end of the thread is no longer in it
+        let ends = [200, 100, 50, 20, 5, 1, 0];
+        match crate::real::verdicts(&file, tid, from, to, &ends) {
+            Ok(all) => {
+                n += 1;
+                let mut told = false;
+                for (k, v) in all.iter().enumerate() {
+                    if v.sure != lagcam_core::model::Sure::Unsure && !matches!(v.culprit, lagcam_core::model::Culprit::Itself) {
+                        wrong += 1;
+                        println!("  WRONG ended {i}, recording goes on for {} ms: {} {:?} {:?}", k.checked_sub(1).map_or(3000, |k| ends[k]), crate::holes::name(&v.culprit), v.how, v.sure);
+                        if !told && wrong < 12 {
+                            crate::real::story(&file, tid, from, to);
+                        }
+                        told = true;
+                    }
+                }
+            }
+            Err(e) => println!("  {e}"),
+        }
+    }
+    r.check("whoever-ends-it-is-not-blamed", n >= 10 && wrong == 0, format!("ended={n} WRONG={wrong}"));
+
     r.step("the same recordings, damaged");
     let good = crate::fuzz::run(60, 1, 3, &s.dir);
     r.check("real-recordings-damaged", good, String::new());

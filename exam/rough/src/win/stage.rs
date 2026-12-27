@@ -238,10 +238,11 @@ impl Stage {
         let p = Player::start(&self.actor(name), &["act", "victim"]).unwrap();
         let hello = p.line("window", 15_000);
         println!("  {name}: {}", hello.as_deref().unwrap_or("NO WINDOW"));
+        let tid = hello.as_ref().and_then(|h| h.split(' ').nth(1)?.parse().ok()).unwrap_or(0);
         if !hello.is_some_and(|h| h.ends_with("true")) {
             screen();
         }
-        Victim { p, born: Instant::now() }
+        Victim { p, tid, born: Instant::now() }
     }
     pub fn watch(&mut self, more: &[&str]) -> Result<Watch, String> {
         self.program("watch", more)
@@ -335,6 +336,7 @@ pub fn ours(session: &str) -> bool {
 
 pub struct Victim {
     pub p: Player,
+    pub tid: u32,
     pub born: Instant,
 }
 

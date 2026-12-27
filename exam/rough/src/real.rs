@@ -2,7 +2,7 @@
 use crate::holes::{self, Tally};
 use crate::rng::Rng;
 use lagcam_core::{explain, model::*};
-use lagcam_etl::{read_with, Driver, Known};
+use lagcam_etl::{read_with, Driver, Known, Recording};
 
 /// The names the program puts next to a recording.
 pub fn known(text: &str) -> Known {
@@ -21,10 +21,56 @@ pub fn known(text: &str) -> Known {
 }
 
 /// Cuts `rounds` different holes into the recording; returns a line of numbers and what became of the answers.
-pub fn holes(file: &str, victim: Tid, from: u64, to: u64, truth: &str, rounds: u64) -> Result<(String, Tally), String> {
+fn open(file: &str) -> Result<Recording, String> {
     let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
     let names = std::fs::read_to_string(format!("{file}.names")).unwrap_or_default();
-    let r = read_with(&bytes, &known(&names)).map_err(|e| e.to_string())?;
+    read_with(&bytes, &known(&names)).map_err(|e| e.to_string())
+}
+
+/// What the recording says about one thread between two moments, a line per event; the middle is left out.
+pub fn story(file: &str, victim: Tid, from: u64, to: u64) {
+    let Ok(r) = open(file) else { return };
+    let v = r.thread_at(victim, r.ns(to));
+    let name = |t: &Tid| r.trace.threads.get(t).and_then(|x| r.trace.processes.get(&x.pid)).map_or("?".to_string(), |p| format!("{}/{t}", p.name));
+    let (from, to) = (r.ns(from).saturating_sub(20_000_000), r.ns(to) + 60_000_000);
+    let lines: Vec<String> = r.trace.events.iter().filter(|e| e.t >= from && e.t <= to).filter_map(|e| {
+        let what = match &e.kind {
+            Kind::Switch { cpu, prev, next, off, .. } if *next == v => format!("on processor {cpu} after {} ({off:?})", name(prev)),
+            Kind::Switch { cpu, prev, next, off, .. } if *prev == v => format!("off processor {cpu}, {off:?}, next {}", name(next)),
+            Kind::Wake { target, by } if *target == v => match by {
+                Waker::Thread(t) => format!("woken by {}", name(t)),
+                Waker::Driver(d) => format!("woken by driver {}", r.trace.strings.get(*d as usize).map_or("?", |s| s)),
+                b => format!("woken by {b:?}"),
+            },
+            Kind::IoStart { tid, .. } if *tid == v => "asks the disk".into(),
+            Kind::HardFault { tid, took, .. } if *tid == v => format!("page came back after {} us", took / 1000),
+            _ => return None,
+        };
+        Some(format!("    {:10.3} ms {what}", (e.t as f64 - from as f64) / 1e6 - 20.0))
+    }).collect();
+    println!("  the thread's story, {} events, whole from {:.1} ms:", lines.len(), (r.whole_from as f64 - from as f64) / 1e6 - 20.0);
+    for (i, l) in lines.iter().enumerate() {
+        if i < 12 || i + 14 > lines.len() {
+            println!("{l}");
+        }
+    }
+}
+
+/// The verdict about one freeze in a file, once for the whole recording and once for each recording that had ended
+/// so many ms after the freeze.
+pub fn verdicts(file: &str, victim: Tid, from: u64, to: u64, ends: &[u64]) -> Result<Vec<Verdict>, String> {
+    let mut r = open(file)?;
+    let s = Stall { victim: r.thread_at(victim, r.ns(to)), from: r.ns(from), to: r.ns(to) };
+    let mut all = vec![explain(&r.trace, &s)];
+    for ms in ends {
+        r.trace.events.retain(|e| e.t <= s.to + ms * 1_000_000);
+        all.push(explain(&r.trace, &s));
+    }
+    Ok(all)
+}
+
+pub fn holes(file: &str, victim: Tid, from: u64, to: u64, truth: &str, rounds: u64) -> Result<(String, Tally), String> {
+    let r = open(file)?;
     let s = Stall { victim: r.thread_at(victim, r.ns(to)), from: r.ns(from), to: r.ns(to) };
     let good = |n: &str| n.eq_ignore_ascii_case(truth);
     let full = explain(&r.trace, &s);

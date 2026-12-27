@@ -144,6 +144,10 @@ fn freeze(h: HWND, job: &str) {
     match w.first().copied().unwrap_or("") {
         "sleep" => sleep(n(1)),
         "spin" => spin(n(1)),
+        // for something that never comes
+        "wait" => {
+            let _ = { let (_keep, r) = std::sync::mpsc::channel::<()>(); r.recv_timeout(Duration::from_millis(n(1))) };
+        }
         "lock" => {
             let m = mutex(w.get(1).unwrap_or(&"x"));
             unsafe {
