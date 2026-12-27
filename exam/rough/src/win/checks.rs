@@ -996,11 +996,12 @@ fn film(s: &mut Stage, r: &mut Report) {
     r.step("somebody watches a film and touches nothing");
     s.always = false;
     for (film, name) in [(true, "film-somebody-is-there"), (false, "nobody-is-there")] {
-        let Some(w) = go(s, r, name, &[]) else { continue };
+        // the film has begun before our program starts, or that would rest already
         let mut v = s.victim("victim.exe");
-        v.grow_up();
         v.p.tell(if film { "film" } else { "no-film" });
         v.truth(5000);
+        let Some(w) = go(s, r, name, &[]) else { continue };
+        v.grow_up();
         sleep(15_000); // no keys, no mouse
         let quiet = w.lines().iter().any(|l| l.contains("\"Quiet\""));
         let t = s.freeze(&mut v, "sleep", 1200, "", 0);
