@@ -9,7 +9,7 @@ use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::SystemInformation::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-pub const GROUPS: [&str; 13] = ["basic", "kill", "twins", "sessions", "beside", "disk", "loss", "long", "reuse", "names", "misc", "film", "rows"];
+pub const GROUPS: [&str; 15] = ["basic", "kill", "twins", "sessions", "beside", "disk", "loss", "long", "reuse", "names", "misc", "film", "rows", "guard", "home"];
 const CAUSES: [&str; 4] = ["sleep", "spin", "held", "hog"];
 
 fn run(program: &str, args: &[&str]) -> (i32, String) {
@@ -53,6 +53,8 @@ pub fn group(name: &str, lagcam: &str) -> bool {
         "misc" => misc(&mut s, &mut r),
         "film" => film(&mut s, &mut r),
         "rows" => rows(&mut s, &mut r),
+        "guard" => guard(&mut s, &mut r),
+        "home" => home(&mut s, &mut r),
         _ => r.check("group", false, format!("there is no group {name}")),
     }
     s.sweep();
@@ -380,6 +382,7 @@ fn beside(s: &mut Stage, r: &mut Report) {
             run(stop[0], &stop[1..]);
             return;
         };
+        let started = s.ready_ms;
         v.grow_up();
         v.front();
         let mut a = rounds(s, &w, &mut v, &CAUSES, 1, 700, "theirs first");
@@ -393,8 +396,8 @@ fn beside(s: &mut Stage, r: &mut Report) {
         run(stop[0], &stop[1..]);
         a.join(b);
         a.join(c);
-        let good = there && gone && survives && code == Some(0) && a.wrong == 0 && a.answered() == 7 && s.left().is_empty();
-        r.check(&format!("beside-{name}"), good, format!("theirs_started={c1} running={there} stopped={gone} still_running_after_our_end={survives} left=[{}] {} {}", s.left(), a.text(), if c1 == 0 { String::new() } else { t1 }));
+        let good = there && gone && survives && started <= 5000 && code == Some(0) && a.wrong == 0 && a.answered() == 7 && s.left().is_empty();
+        r.check(&format!("beside-{name}"), good, format!("we_started_in_ms={started} theirs_started={c1} running={there} stopped={gone} still_running_after_our_end={survives} left=[{}] {} {}", s.left(), a.text(), if c1 == 0 { String::new() } else { t1 }));
     };
     test(s, r, "wpr", &["wpr", "-start", "CPU"], &["wpr", "-cancel"], "WPR_initiated");
     test(s, r, "kernel-logger", &["logman", "start", "NT Kernel Logger", "-p", "Windows Kernel Trace", "(process,thread,cswitch,disk)", "-o", "C:\\r\\nt.etl", "-ets"], &["logman", "stop", "NT Kernel Logger", "-ets"], "NT Kernel Logger");
@@ -492,7 +495,8 @@ fn disk(s: &mut Stage, r: &mut Report) {
             let a = rounds(s, &w, &mut v, &two, 2, 700, &format!("{left} MB free"));
             let _ = std::fs::remove_file(ballast_file);
             room();
-            let b = rounds(s, &w, &mut v, &["held"], 1, 700, "space again");
+            // the disk of such a machine can be busy for a minute after that; there must be an answer, however late
+            let b = patient(s, &w, &mut v, 1, "space again");
             let files: Vec<_> = leftovers().into_iter().filter(|f| f.0.contains('\\')).collect();
             r.check(&format!("disk-full-{keep_mb}-mb"), made.is_ok() && left <= keep_mb + 30 && a.wrong + b.wrong == 0 && b.answered() == 1 && w.alive(), format!("made={made:?} free_mb={left} full: {} | space again: {} | files={files:?}", a.text(), b.text()));
         }
@@ -501,12 +505,12 @@ fn disk(s: &mut Stage, r: &mut Report) {
     s.sweep();
 
     r.step("the disk fills up in the middle of saving");
-    if let Some(mut w) = go(s, r, "disk-fills-up", &[]) {
+    if let Some(mut w) = go(s, r, "disk-fills-up", &["--ring-kb", "131072"]) {
         // the program wants its ring and 64 MB free before it looks; leave a little more, then take it away
-        let _ = fill(ballast_file, 120 << 20);
+        let _ = fill(ballast_file, 230 << 20);
         let (mut sum, mut hits, mut torn, mut all) = (Sum::default(), 0, vec![], vec![]);
         for i in 0..8 {
-            // a full ring takes longer to save, so there is a middle to hit
+            // a large and full ring takes long to save, so there is a middle to hit
             during(s, "load.exe", &["act", "storm", "4000"], |_| sleep(3500));
             let t = std::thread::spawn(move || {
                 let end = Instant::now() + Duration::from_secs(9);
@@ -541,12 +545,26 @@ fn disk(s: &mut Stage, r: &mut Report) {
         }
         let refused = w.lines().iter().filter(|l| l.contains("(112)")).count();
         println!("  free again: {} MB, our folders: {:?}", free("C:\\") >> 20, leftovers());
-        let b = rounds(s, &w, &mut v, &["held"], 4, 700, "space again");
+        let b = patient(s, &w, &mut v, 4, "space again");
         w.digest(24);
         println!("  our folders now: {:?}", leftovers());
         r.check("disk-fills-up", hits >= 4 && refused >= 3 && sum.wrong + b.wrong == 0 && sum.answered() == 8 && b.right >= 3 && w.alive(), format!("windows_said_full={refused} hits={hits} free_and_file_kb={torn:?} {} | space again: {}", sum.text(), b.text()));
         clean_end(s, r, "disk-fills-up-clean-end", w);
     }
+}
+
+/// Freezes whose answer may take as long as it likes, but has to come.
+fn patient(s: &mut Stage, w: &Watch, v: &mut Victim, n: usize, what: &str) -> Sum {
+    let mut sum = Sum::default();
+    let all: Vec<Truth> = (0..n)
+        .map(|i| {
+            let t = s.freeze(v, "held", 700, &format!("held{i}.exe"), 4000);
+            sleep(700);
+            t
+        })
+        .collect();
+    all.iter().for_each(|t| drop(w.said(t, 90_000, &mut sum, what)));
+    sum
 }
 
 /// Windows gives the space of a deleted file back a little later.
@@ -1053,4 +1071,201 @@ fn film(s: &mut Stage, r: &mut Report) {
         clean_end(s, r, &format!("{name}-clean-end"), w);
     }
     s.always = true;
+}
+
+/// What is left when the program, its guard, or both are killed in the middle of a long freeze.
+fn guard(s: &mut Stage, r: &mut Report) {
+    let mut v = s.victim("victim.exe");
+    v.grow_up();
+    for (name, main, guard) in [("program-killed-in-a-freeze", true, false), ("guard-killed-in-a-freeze", false, true), ("both-killed-in-a-freeze", true, true)] {
+        r.step(name);
+        let (mut hits, mut swept, mut after) = (0, 0, Sum::default());
+        let mut seen = String::new();
+        for _ in 0..4 {
+            let Some(mut w) = go(s, r, name, &[]) else { return };
+            sleep(1500);
+            v.ready();
+            v.p.tell("sleep 4500");
+            sleep(2500);
+            let (g, m) = (w.guards(), w.p.pid);
+            hits += !g.is_empty() as u32;
+            // both at once: the guard first, or it would do its work before we get to it
+            if guard {
+                g.iter().for_each(|p| drop(kill(*p)));
+            }
+            if main {
+                kill(m);
+            }
+            let t = v.truth(9000);
+            sleep(1500);
+            let left = s.left();
+            if main {
+                swept += left.is_empty() as u32;
+                seen = left;
+            } else {
+                // it goes on as if nothing had happened, and looks after itself again
+                w.said(&t, 8000, &mut after, name);
+                v.ready();
+                v.p.tell("sleep 4500");
+                sleep(3000);
+                swept += (w.alive() && !w.guards().is_empty()) as u32;
+                let t = v.truth(9000);
+                w.said(&t, 8000, &mut after, name);
+            }
+            if main {
+                let Some(w) = go(s, r, name, &[]) else { return };
+                after.join(rounds(s, &w, &mut v, &["held"], 1, 700, "after that"));
+                let code = w.quit();
+                seen += &format!(" then exit={code:?} left=[{}]", s.left());
+            } else {
+                let code = w.quit();
+                seen = format!("exit={code:?} left=[{}]", s.left());
+            }
+        }
+        let good = match (main, guard) {
+            (true, true) => true, // nobody is left who could clean up; the next start does it
+            _ => swept == 4,
+        };
+        let wanted = if main { 4 } else { 8 };
+        r.check(name, hits == 4 && good && after.wrong == 0 && after.answered() == wanted && s.left().is_empty(), format!("guard_was_there={hits} cleaned_up={swept} of 4, last: {seen} | {}", after.text()));
+        s.sweep();
+    }
+
+    // The guard of the dead one must not stop the recording of the one that comes after it.
+    r.step("killed in a freeze and started again at once");
+    let (mut good, mut lost, mut sum) = (0, 0, Sum::default());
+    for i in 0..12u64 {
+        let Some(w) = go(s, r, "killed-and-started-at-once", &[]) else { return };
+        sleep(1500);
+        v.ready();
+        v.p.tell("sleep 3500");
+        sleep(2500);
+        good += !w.guards().is_empty() as u32;
+        kill(w.p.pid);
+        sleep(i * 7 % 60);
+        let Some(w) = go(s, r, "killed-and-started-at-once", &[]) else { return };
+        v.truth(9000);
+        sleep(1200);
+        lost += (sessions().iter().filter(|x| ours(&x.name)).count() < 2 || w.lines().iter().any(|l| l.contains("somebody ended our recording"))) as u32;
+        sum.join(rounds(s, &w, &mut v, &["held"], 1, 700, "started at once"));
+        let _ = w.quit();
+        s.sweep();
+    }
+    r.check("killed-and-started-at-once", good >= 8 && lost == 0 && sum.wrong == 0 && sum.answered() == 12, format!("guard_was_there={good} of 12 new_recording_ended_by_the_old_guard={lost} {}", sum.text()));
+}
+
+/// Something happens to the computer or its user in the middle of a freeze. The installed program is running.
+fn home(s: &mut Stage, r: &mut Report) {
+    let mut v = s.victim("victim.exe");
+    let mut w = match s.program("tray", &[]) {
+        Ok(w) => w,
+        Err(e) => return r.check("home", false, format!("the program did not start: {e}")),
+    };
+    v.grow_up();
+    println!("  screen {:?}, taskbar {}, icon {}, session state {}", screen_size(), taskbar(), icon(w.p.pid), session_state());
+
+    // `f` is what happens, 1.2 s after the beginning of a freeze of 5 s. Afterwards everything has to work again.
+    let mut test = |s: &mut Stage, r: &mut Report, w: &mut Watch, name: &str, f: &mut dyn FnMut(&Watch) -> (bool, String), after: &mut dyn FnMut(&Watch) -> (bool, String)| {
+        r.step(name);
+        v.ready();
+        v.p.tell("sleep 5000");
+        sleep(1200);
+        let (done, what) = f(w);
+        let t = v.truth(30_000);
+        let mut during = Sum::default();
+        w.said(&t, 8000, &mut during, name);
+        let (fine, then) = after(w);
+        let b = rounds(s, w, &mut v, &["held", "sleep", "held"], 1, 700, "afterwards");
+        let two = sessions().iter().filter(|x| ours(&x.name)).count() >= 2;
+        r.check(name, done && fine && two && w.alive() && during.wrong + b.wrong == 0 && b.answered() == 3, format!("it_happened={done} ({what}) afterwards={fine} ({then}) still_recording={two} during: {} | afterwards: {}", during.text(), b.text()));
+    };
+    let mut nothing = |_: &Watch| (true, String::new());
+
+    // the screen
+    let old = screen_size();
+    let sizes = [(1280u32, 1024u32), (1280, 720), (800, 600), (1024, 768)];
+    test(s, r, &mut w, "screen-size-changes", &mut |_| {
+        let done = sizes.iter().filter(|x| (x.0 as i32, x.1 as i32) != (old.0, old.1)).any(|x| resize_screen(x.0, x.1));
+        sleep(500);
+        (done && screen_size() != old, format!("{old:?} -> {:?}", screen_size()))
+    }, &mut nothing);
+    resize_screen(1920, 1080);
+    let old = screen_size();
+    test(s, r, &mut w, "screen-scale-changes", &mut |_| {
+        let done = [1, 2, -1].into_iter().any(|n| {
+            scale_screen(n);
+            sleep(700);
+            screen_size().2 != old.2
+        });
+        (done, format!("{old:?} -> {:?}", screen_size()))
+    }, &mut |_| {
+        scale_screen(0);
+        sleep(700);
+        (true, format!("{:?}", screen_size()))
+    });
+
+    // Explorer, with the taskbar and all icons in it
+    let before = icon(w.p.pid);
+    test(s, r, &mut w, "explorer-restarts", &mut |_| {
+        let all: Vec<u32> = processes().into_iter().filter(|p| p.name.eq_ignore_ascii_case("explorer.exe")).map(|p| p.pid).collect();
+        all.iter().for_each(|p| drop(kill(*p)));
+        (!all.is_empty(), format!("killed {}", all.len()))
+    }, &mut |w| {
+        let start = Instant::now();
+        let mut by = "Windows";
+        while start.elapsed() < Duration::from_secs(40) && !(taskbar() && icon(w.p.pid)) {
+            if by == "Windows" && start.elapsed() > Duration::from_secs(8) && !taskbar() {
+                by = "us";
+                let _ = std::process::Command::new("C:\\Windows\\explorer.exe").spawn();
+            }
+            sleep(200);
+        }
+        (taskbar() && icon(w.p.pid) == before, format!("icon before={before} after={} taskbar={} started by {by} after {:.1} s", icon(w.p.pid), taskbar(), start.elapsed().as_secs_f64()))
+    });
+
+    // a second copy; it only shows the history and goes
+    let exe = s.lagcam.clone();
+    test(s, r, &mut w, "second-copy-in-a-freeze", &mut |_| {
+        let code = Player::start(&exe, &["tray"]).ok().and_then(|mut p| p.ended(8000));
+        (code == Some(0), format!("the second one ended with {code:?}"))
+    }, &mut |_| (true, String::new()));
+
+    // Sleep: nothing runs, then Windows says that it is awake. These machines cannot sleep, so this is only an imitation.
+    println!("  what Windows says about sleep: {}", run("powercfg", &["/a"]).1.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(700).collect::<String>());
+    test(s, r, &mut w, "sleep-imitated", &mut |w| {
+        let h = hub_window(w.p.pid);
+        send(h, WM_POWERBROADCAST, 4, 0, 2000);
+        let done = hold(w.p.pid, true);
+        sleep(8000);
+        let back = hold(w.p.pid, false);
+        send(h, WM_POWERBROADCAST, 0x12, 0, 2000);
+        (done && back, "stood still for 8 s".into())
+    }, &mut |_| (true, String::new()));
+
+    // The user is switched away and comes back. Last, because the way back needs help from Windows' own account.
+    let id = unsafe {
+        let mut n = 0;
+        windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(std::process::id(), &mut n);
+        n
+    };
+    run("schtasks", &["/create", "/f", "/ru", "SYSTEM", "/sc", "once", "/st", "00:00", "/tn", "rough-back", "/tr", &format!("tscon {id} /dest:console")]);
+    test(s, r, &mut w, "user-switched-in-a-freeze", &mut |_| {
+        let before = session_state();
+        let done = leave_screen();
+        sleep(2500);
+        let away = session_state();
+        (done && before == 0 && away == 4, format!("session {id}: state {before} -> {away}"))
+    }, &mut |_| {
+        let (_, said) = run("schtasks", &["/run", "/tn", "rough-back"]);
+        for _ in 0..50 {
+            if session_state() == 0 {
+                break;
+            }
+            sleep(200);
+        }
+        sleep(1500);
+        (session_state() == 0, format!("state {}, {said}", session_state()))
+    });
+    run("schtasks", &["/delete", "/f", "/tn", "rough-back"]);
+    clean_end(s, r, "home-clean-end", w);
 }

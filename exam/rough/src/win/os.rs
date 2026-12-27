@@ -417,3 +417,96 @@ pub fn screen() {
     println!("  in front: {}", window_in_front());
     all.into_iter().for_each(|w| println!("    seen: {}", describe(w)));
 }
+
+#[link(name = "ntdll")]
+extern "system" {
+    fn NtQueryInformationProcess(h: HANDLE, class: i32, out: *mut c_void, size: u32, needed: *mut u32) -> i32;
+    fn NtSuspendProcess(h: HANDLE) -> i32;
+    fn NtResumeProcess(h: HANDLE) -> i32;
+}
+
+/// How a process was started; empty when Windows does not tell.
+pub fn command_line(pid: u32) -> String {
+    let mut b = [0u64; 1024]; // a UNICODE_STRING, the text behind it
+    unsafe {
+        let h = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid));
+        if h.0.is_null() || NtQueryInformationProcess(h.0, 60, b.as_mut_ptr() as *mut c_void, size_of_val(&b) as u32, null_mut()) < 0 {
+            return String::new();
+        }
+        let n = (b[0] as u16 / 2) as usize;
+        String::from_utf16_lossy(std::slice::from_raw_parts(b.as_ptr().add(2) as *const u16, n.min(4000)))
+    }
+}
+
+/// Everything stands still in this process, or goes on.
+pub fn hold(pid: u32, still: bool) -> bool {
+    unsafe {
+        let h = Handle(OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid));
+        !h.0.is_null() && (if still { NtSuspendProcess(h.0) } else { NtResumeProcess(h.0) }) >= 0
+    }
+}
+
+/// Is the icon beside the clock there? Every program of ours has exactly one, number 1 of its hidden window.
+pub fn icon(pid: u32) -> bool {
+    use windows_sys::Win32::UI::Shell::{Shell_NotifyIconGetRect, NOTIFYICONIDENTIFIER};
+    unsafe {
+        let mut id: NOTIFYICONIDENTIFIER = zeroed();
+        id.cbSize = size_of::<NOTIFYICONIDENTIFIER>() as u32;
+        id.hWnd = hub_window(pid);
+        id.uID = 1;
+        let mut r = zeroed();
+        !id.hWnd.is_null() && Shell_NotifyIconGetRect(&id, &mut r) >= 0
+    }
+}
+
+pub fn taskbar() -> bool {
+    !unsafe { FindWindowW(wide("Shell_TrayWnd").as_ptr(), null()) }.is_null()
+}
+
+/// Width, height and scale (96 = 100%) of the first screen.
+pub fn screen_size() -> (i32, i32, u32) {
+    use windows_sys::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
+    let (mut x, mut y) = (0, 0);
+    unsafe {
+        windows_sys::Win32::UI::HiDpi::GetDpiForMonitor(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY), 0, &mut x, &mut y);
+        (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), x)
+    }
+}
+
+/// Another size of the picture; true when Windows did it.
+pub fn resize_screen(w: u32, h: u32) -> bool {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    unsafe {
+        let mut m: DEVMODEW = zeroed();
+        m.dmSize = size_of::<DEVMODEW>() as u16;
+        m.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+        m.dmPelsWidth = w;
+        m.dmPelsHeight = h;
+        ChangeDisplaySettingsW(&m, 0) == DISP_CHANGE_SUCCESSFUL
+    }
+}
+
+/// So many steps larger than Windows recommends, as with the slider in the settings.
+pub fn scale_screen(steps: i32) -> bool {
+    unsafe { SystemParametersInfoW(0x9f, steps as u32, null_mut(), 1) != 0 }
+}
+
+/// Is our log-on session at a screen (0), or has its user been switched away (4)?
+pub fn session_state() -> i32 {
+    use windows_sys::Win32::System::RemoteDesktop::*;
+    unsafe {
+        let (mut b, mut n) = (null_mut(), 0);
+        if WTSQuerySessionInformationW(null_mut(), WTS_CURRENT_SESSION, WTSConnectState, &mut b, &mut n) == 0 {
+            return -1;
+        }
+        let v = *(b as *const i32);
+        WTSFreeMemory(b as *mut c_void);
+        v
+    }
+}
+
+/// What "switch user" does to the session of the one who leaves.
+pub fn leave_screen() -> bool {
+    use windows_sys::Win32::System::RemoteDesktop::*;
+    unsafe { WTSDisconnectSession(null_mut(), WTS_CURRENT_SESSION, 0) != 0 }
+}

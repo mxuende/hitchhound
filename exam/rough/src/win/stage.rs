@@ -215,6 +215,8 @@ pub struct Stage {
     pub always: bool,
     /// Lets it look as often as it wants. The installed program limits itself.
     pub no_limit: bool,
+    /// How long the program took the last time from its start until it watched.
+    pub ready_ms: u64,
 }
 
 impl Stage {
@@ -225,11 +227,11 @@ impl Stage {
         std::fs::create_dir_all(&dir).unwrap();
         let to = format!("{dir}\\lagcam.exe");
         std::fs::copy(lagcam, &to).unwrap_or_else(|e| panic!("{lagcam}: {e}"));
-        Stage { dir, lagcam: to, me: std::env::current_exe().unwrap().to_string_lossy().into_owned(), count: 0, always: true, no_limit: true }
+        Stage { dir, lagcam: to, me: std::env::current_exe().unwrap().to_string_lossy().into_owned(), count: 0, always: true, no_limit: true, ready_ms: 0 }
     }
     /// The same stage once more, for a helper that needs one of its own.
     pub fn borrow(s: &Stage) -> Stage {
-        Stage { dir: s.dir.clone(), lagcam: s.lagcam.clone(), me: s.me.clone(), count: s.count + 1000, always: s.always, no_limit: s.no_limit }
+        Stage { dir: s.dir.clone(), lagcam: s.lagcam.clone(), me: s.me.clone(), count: s.count + 1000, always: s.always, no_limit: s.no_limit, ready_ms: 0 }
     }
     /// Ourselves under another file name.
     pub fn actor(&self, name: &str) -> String {
@@ -265,10 +267,12 @@ impl Stage {
             args.push("--always");
         }
         args.extend(more);
+        let begun = Instant::now();
         let mut p = Player::start(&self.lagcam, &args)?;
         // the installed program says nothing; its log starts when it is ready
         let ready = if how == "watch" { p.line("ready", 20_000).is_some() } else { (0..200).any(|_| std::fs::read_to_string(&log).is_ok_and(|t| t.contains("\"state\"")) || { sleep(100); false }) };
         if ready {
+            self.ready_ms = begun.elapsed().as_millis() as u64;
             return Ok(Watch { p, log });
         }
         let code = p.ended(100);
@@ -357,7 +361,7 @@ impl Stage {
 
 pub fn ours(session: &str) -> bool {
     let s = session.to_lowercase();
-    (s.starts_with("lagcam") || s.starts_with("hitchhound")) && (s.ends_with("recorder") || s.ends_with("delays"))
+    (s.starts_with("lagcam") || s.starts_with("hitchhound")) && ["recorder", "delays", "files"].iter().any(|e| s.ends_with(e))
 }
 
 pub struct Victim {
@@ -481,8 +485,15 @@ impl Watch {
         unsafe { PostMessageW(w, WM_CLOSE, 0, 0) };
         self.p.ended(15_000)
     }
-    /// Our helper processes that are running now.
+    fn children(&self, guard: bool) -> HashSet<u32> {
+        processes().into_iter().filter(|p| p.parent == self.p.pid && p.name.eq_ignore_ascii_case("lagcam.exe") && command_line(p.pid).contains(" guard ") == guard).map(|p| p.pid).collect()
+    }
+    /// Its processes that read a recording right now.
     pub fn helpers(&self) -> HashSet<u32> {
-        processes().into_iter().filter(|p| p.parent == self.p.pid && p.name.eq_ignore_ascii_case("lagcam.exe")).map(|p| p.pid).collect()
+        self.children(false)
+    }
+    /// Its process that cleans up when the program is gone. It is there from the first long freeze on.
+    pub fn guards(&self) -> HashSet<u32> {
+        self.children(true)
     }
 }
