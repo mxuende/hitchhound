@@ -72,6 +72,7 @@ impl Orders {
 
 /// Size of the files that are read and written past the cache.
 pub const BIG_FILE: u64 = 192 << 20;
+const FLOOD_LEAD_MS: f64 = 500.0;
 /// Quick questions before a slow one: from when, until when, how often.
 pub const CHAT_MS: f64 = 6_000.0;
 pub const CHAT_END_MS: f64 = 800.0;
@@ -119,6 +120,11 @@ pub fn run() -> String {
 
 fn together(threads: Vec<std::thread::JoinHandle<()>>) {
     threads.into_iter().for_each(|t| drop(t.join()));
+}
+
+/// Something the log should show.
+pub fn note(words: &str) {
+    println!("{}", Json::obj([("note", words.into())]));
 }
 
 /// Everything slow or failure-prone happens here, before "ready".
@@ -246,32 +252,43 @@ fn culprit(o: Orders) -> Result<Play, String> {
             })
         }
         Cause::DiskFlood => {
+            // Many large orders at once, or the disk still finds time for the victim. Files and memory
+            // are ready before: making them would take longer than an undisturbed victim needs.
+            const PIECE: u64 = 4 << 20;
             let path = o.file(o.plan.object(3));
             make_big_file(&path)?;
-            from_start(move |start| {
-                o.at_each_stall(start, 0, |end| {
-                    // Many large orders at once, or the disk still finds time for the victim.
-                    const PIECE: u64 = 4 << 20;
-                    let flood = |i: u64| {
-                        let path = path.clone();
-                        std::thread::spawn(move || {
-                            let (Ok(f), Some(mut b)) = (open(&path, Open::Direct), Block::new(PIECE as usize)) else { return };
-                            let mut r = Rng::new(i + 1);
-                            while qpc() < end {
-                                b.bytes()[0] = i as u8;
-                                let at = u64::from(r.range(0, (BIG_FILE / PIECE) as u32 - 1)) * PIECE;
-                                if i % 2 == 0 {
-                                    write_at(&f, at, b.bytes());
-                                } else {
-                                    read_at(&f, at, b.bytes());
-                                }
-                            }
-                        })
-                    };
-                    if !o.silent {
-                        together((0..64).map(flood).collect());
-                    }
+            let hands = (0..64)
+                .map(|i| {
+                    let (f, mut b) = (open(&path, Open::Direct)?, Block::new(PIECE as usize).ok_or("no memory")?);
+                    b.bytes().fill(i);
+                    Ok((f, b, Rng::new(u64::from(i) + 1)))
                 })
+                .collect::<Result<Vec<_>, String>>()?;
+            let (hands, silent, plan) = (Arc::new(std::sync::Mutex::new(hands)), o.silent, o.plan.clone());
+            from_start(move |start| {
+                for s in &plan.stalls {
+                    // The flood is there before the victim needs the disk, as with a real copy job.
+                    sleep_until(start + ticks(f64::from(s.at_ms) - FLOOD_LEAD_MS));
+                    let end = start + ticks(f64::from(s.at_ms + 2 * LEAD_MS + s.hold_ms));
+                    if silent {
+                        continue;
+                    }
+                    let mut hands = hands.lock().unwrap_or_else(|e| e.into_inner());
+                    let done: u64 = std::thread::scope(|all| {
+                        let flood = |(i, (f, b, r)): (usize, &mut (Handle, Block, Rng))| {
+                            let mut n = 0;
+                            while qpc() < end {
+                                let at = u64::from(r.range(0, (BIG_FILE / PIECE) as u32 - 1)) * PIECE;
+                                n += u64::from(if i % 2 == 0 { write_at(f, at, b.bytes()) } else { read_at(f, at, b.bytes()) });
+                            }
+                            n
+                        };
+                        let threads: Vec<_> = hands.iter_mut().enumerate().map(|h| all.spawn(move || flood(h))).collect();
+                        threads.into_iter().map(|t| t.join().unwrap_or(0)).sum()
+                    });
+                    let took = FLOOD_LEAD_MS + f64::from(2 * LEAD_MS + s.hold_ms);
+                    note(&format!("flood {:.0} MB/s", (done * PIECE >> 20) as f64 / took * 1000.0));
+                }
             })
         }
         Cause::Mutex | Cause::Chain3 => {

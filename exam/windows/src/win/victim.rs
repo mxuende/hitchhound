@@ -1,7 +1,7 @@
 //! The program that freezes: a real window whose one thread answers messages and shows a new
 //! picture about sixty times a second. It writes down every silence of its own, to the tick.
 
-use super::cast::{make_big_file, make_file, Orders, Play, BIG_FILE, CHAT_END_MS, CHAT_EVERY_MS, CHAT_MS};
+use super::cast::{make_big_file, make_file, note, Orders, Play, BIG_FILE, CHAT_END_MS, CHAT_EVERY_MS, CHAT_MS};
 use super::sys::*;
 use crate::json::Json;
 use crate::plan::*;
@@ -275,7 +275,8 @@ fn action(o: &Orders) -> Result<Action, String> {
             let t = qpc();
             (0..100).for_each(|_| drop(read()));
             let each = (ms(qpc() - t) / 100.0).max(0.01);
-            let n = (40.0 / each).clamp(4.0, 400.0) as u32;
+            let n = (40.0 / each).clamp(4.0, 4_000.0) as u32;
+            note(&format!("{n} reads of {each:.3} ms"));
             Box::new(move |_, _| {
                 let t = qpc();
                 let mut done = 0;

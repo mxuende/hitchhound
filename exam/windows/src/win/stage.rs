@@ -19,6 +19,8 @@ pub struct Cast {
     programs: Vec<(Role, Program)>,
     dir: PathBuf,
     pub picture: Json,
+    /// What the programs wrote before they were ready.
+    early: Vec<Json>,
     _job: Job,
 }
 
@@ -27,7 +29,7 @@ impl Cast {
         std::fs::create_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
         let me = std::env::current_exe().map_err(|e| e.to_string())?;
         let job = Job::new()?;
-        let mut cast = Cast { programs: Vec::new(), dir: work.to_path_buf(), picture: Json::Null, _job: job };
+        let mut cast = Cast { programs: Vec::new(), dir: work.to_path_buf(), picture: Json::Null, early: Vec::new(), _job: job };
         let mut roles = plan.cast();
         if plan.cause == Cause::ChildSwarm {
             std::fs::copy(&me, work.join(format!("{}.exe", plan.exe(Role::Child)))).map_err(|e| e.to_string())?;
@@ -39,9 +41,11 @@ impl Cast {
             let orders = Orders { plan: plan.clone(), role, silent, dir: work.display().to_string(), memory_cap_mb };
             p.tell(&orders.to_json().to_string());
             let said = p.wait_for("ready", 90.0).map_err(|e| format!("{}: {e}", role.key()))?;
-            if role == Role::Victim {
-                cast.picture = said.iter().find_map(|l| Json::parse(l).ok()).unwrap_or(Json::Null);
+            let mut said: Vec<Json> = said.iter().filter_map(|l| Json::parse(l).ok()).collect();
+            if let Some(i) = said.iter().position(|j| !j.get("picture").is_null()) {
+                cast.picture = said.remove(i);
             }
+            cast.early.append(&mut said);
             cast.programs.push((role, p));
         }
         Ok(cast)
@@ -227,7 +231,10 @@ pub fn play(r: &Round) -> Result<Json, String> {
         left = l;
     }
     let lost = cast.lost();
-    let silences: Vec<Json> = cast.said(Role::Victim).iter().filter_map(|l| Json::parse(l).ok()).filter(|j| !j.get("from_qpc").is_null()).collect();
+    let programs = cast.list(plan);
+    let said: Vec<Json> = [Role::Victim, Role::Culprit].iter().flat_map(|r| cast.said(*r)).filter_map(|l| Json::parse(&l).ok()).collect();
+    let notes = cast.early.iter().chain(&said).map(|j| j.get("note").str().to_string()).filter(|n| !n.is_empty()).collect();
+    let silences: Vec<Json> = said.into_iter().filter(|j| !j.get("from_qpc").is_null()).collect();
     let texts = |v: Vec<String>| Json::Arr(v.into_iter().map(Json::from).collect());
     let round = Json::obj([
         ("seed", (plan.seed as i64).into()),
@@ -241,13 +248,14 @@ pub fn play(r: &Round) -> Result<Json, String> {
         ("start_qpc", t0.into()),
         ("clock", clock),
         ("victim", cast.picture.clone()),
-        ("cast", cast.list(plan)),
+        ("cast", programs),
         ("silences", Json::Arr(silences)),
         ("mouse_qpc", Json::Arr(moved.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|t| Json::from(*t)).collect())),
         ("trouble", trouble),
         ("ended", ended),
         ("sessions_left", texts(left)),
         ("cast_lost", texts(lost)),
+        ("notes", texts(notes)),
     ]);
     std::fs::write(r.out.join("round.json"), round.to_string()).map_err(|e| e.to_string())?;
     Ok(round)

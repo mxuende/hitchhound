@@ -36,10 +36,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: contest
-  cancel-in-progress: false
-
 defaults:
   run:
     shell: bash

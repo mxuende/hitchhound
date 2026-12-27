@@ -88,7 +88,7 @@ pub fn run(o: &Options) -> Result<(), String> {
                         broken_in_a_row = 0;
                         let silences: Vec<String> = j.get("silences").arr().iter().map(line).collect();
                         let mut notes = String::new();
-                        ["trouble", "ended", "sessions_left", "cast_lost"]
+                        ["trouble", "ended", "sessions_left", "cast_lost", "notes"]
                             .iter()
                             .filter(|k| !matches!(j.get(k), Json::Null | Json::Int(0)) && j.get(k) != &Json::Arr(vec![]))
                             .for_each(|k| notes += &format!("; {k}: {}", j.get(k)));
