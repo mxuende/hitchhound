@@ -198,7 +198,16 @@ pub fn install() -> Result<(), String> {
     stop_running();
     if from != to {
         std::fs::create_dir_all(to.parent().unwrap_or(Path::new("."))).map_err(|e| e.to_string())?;
-        std::fs::copy(&from, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+        // The window of the old one is gone, but the program may need another moment to end its recording.
+        let mut copied = std::fs::copy(&from, &to);
+        for _ in 0..80 {
+            if copied.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            copied = std::fs::copy(&from, &to);
+        }
+        copied.map_err(|e| format!("{}: {e}", to.display()))?;
     }
     write_task(true)?;
     let exe = to.to_string_lossy();

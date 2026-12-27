@@ -5,7 +5,7 @@ use crate::hub::{self, Cfg, Hub};
 use crate::logic::{file_name, known_text, option, quote, recording_of, ring, verdict_json, Asked, Ring};
 use crate::setup::Folder;
 use crate::sys::*;
-use crate::{cost, logic, setup, tables, tray};
+use crate::{closer, cost, logic, setup, tables, tray};
 use lagcam_core::model::Kind;
 use lagcam_face::{Hiccup, PRODUCT};
 use std::io::Write;
@@ -46,7 +46,7 @@ pub fn run(args: &[String]) -> Result<Vec<String>, String> {
         }));
     }
     let Some((command, rest)) = args.split_first() else { return shown(tray::started_by_hand()) };
-    if !matches!(command.as_str(), "tray" | "install" | "uninstall" | "analyze") {
+    if !matches!(command.as_str(), "tray" | "install" | "uninstall" | "analyze" | "guard") {
         attach_console();
     }
     match command.as_str() {
@@ -58,6 +58,7 @@ pub fn run(args: &[String]) -> Result<Vec<String>, String> {
         }
         "uninstall" => shown(setup::uninstall()),
         "analyze" => analyze(rest),
+        "guard" => closer::guard(rest),
         "explain" => explain::command(rest),
         "record" => alone().and_then(|_m| record(rest)),
         "watch" => alone().and_then(|_m| watch(rest)),
@@ -77,9 +78,14 @@ fn shown(r: Result<(), String>) -> Result<Vec<String>, String> {
     Ok(vec![])
 }
 
+/// The mutex that says that one of us is recording. The tray program holds the real one.
+fn only_one(real: bool) -> String {
+    format!("Local\\{PRODUCT}{}", if real { "" } else { ".Test" })
+}
+
 /// Test commands share one pair of session names, so only one of them may run.
 fn alone() -> Result<Handle, String> {
-    let m = Handle(unsafe { CreateMutexW(std::ptr::null(), 1, wide(&format!("Local\\{PRODUCT}.Test")).as_ptr()) });
+    let m = Handle(unsafe { CreateMutexW(std::ptr::null(), 1, wide(&only_one(false)).as_ptr()) });
     if last_error() == ERROR_ALREADY_EXISTS {
         return Err("another test command is still running".into());
     }
@@ -102,6 +108,8 @@ fn analyze(args: &[String]) -> Result<Vec<String>, String> {
     let size = bytes.len();
     step();
     let mut r = explain::open(&bytes, &known, lost, args.get(3).and_then(|s| s.parse().ok()))?;
+    let closer = closer::fill(&mut r.r, &bytes, file);
+    let closer = if closer.is_empty() { closer } else { format!(",\"closer\":{}", quote(&closer)) };
     drop(bytes);
     let memory = std::path::Path::new(file).with_file_name("memory.txt");
     let memory = std::fs::read_to_string(memory).unwrap_or_default();
@@ -147,7 +155,7 @@ fn analyze(args: &[String]) -> Result<Vec<String>, String> {
             continue;
         }
         let (n, a, x) = (t.n, &t.a, &t.x);
-        out.push(format!("J\t{n}\t{},\"complete\":{},\"file_bytes\":{size},\"helper_peak_mb\":{:.0},\"helper_ms\":{},\"steps_ms\":{steps:?},\"helper_cpu_ms\":{},\"threads_handles_kb\":{:?},\"questions_removed\":{},\"questions_kept\":{:?},\"memory\":{{{memory}}},\"recording\":{{{}}}", verdict_json(&x.verdict), x.complete, peak_mb(), t.ms, my_cpu_ms(), parent, q.removed, [q.shared, q.busy, q.long], explain::summary(&r)));
+        out.push(format!("J\t{n}\t{},\"complete\":{},\"file_bytes\":{size},\"helper_peak_mb\":{:.0},\"helper_ms\":{},\"steps_ms\":{steps:?},\"helper_cpu_ms\":{},\"threads_handles_kb\":{:?},\"questions_removed\":{},\"questions_kept\":{:?},\"memory\":{{{memory}}}{closer},\"recording\":{{{}}}", verdict_json(&x.verdict), x.complete, peak_mb(), t.ms, my_cpu_ms(), parent, q.removed, [q.shared, q.busy, q.long], explain::summary(&r)));
         // An empty name means the whole computer. A program that has ended is still in the recording.
         let named = || r.r.trace.processes.get(&a.pid).map_or("?".to_string(), |p| p.name.clone());
         let victim = match (t.desktop, t.name.as_str()) {
@@ -295,6 +303,7 @@ fn settings(args: &[String], real: bool) -> Result<Cfg, String> {
     };
     Ok(Cfg {
         sessions: names(real),
+        one: only_one(real),
         log,
         always: has("--always"),
         no_limit: has("--no-limit"),

@@ -11,6 +11,8 @@ mod sys;
 #[cfg(windows)]
 mod cli;
 #[cfg(windows)]
+mod closer;
+#[cfg(windows)]
 mod cost;
 #[cfg(windows)]
 mod etw;

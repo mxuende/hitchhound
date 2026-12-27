@@ -2,6 +2,7 @@
 //!
 //! Threads: the window thread (tray, one-shot input alarm), the watch thread (heartbeat while somebody is there,
 //! decisions), and Windows' delay-report reader. All three sleep without a timer when nobody uses the computer.
+use crate::closer::Closer;
 use crate::etw::{self, Session, Stats, BELL, QUEUE};
 use crate::logic::*;
 use crate::setup::Folder;
@@ -18,6 +19,7 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Duration;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::*;
@@ -53,6 +55,9 @@ const QUIET_MS: u64 = 30_000;
 /// hangs this long: perhaps it never comes back.
 const HUNG_MS: u64 = 30_000;
 
+/// A window that has not answered for so long gets a closer look while it still hangs.
+const CLOSER_MS: u64 = 300;
+
 /// How closely we watch. Only `Busy` has a timer of ours.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum State {
@@ -67,6 +72,8 @@ enum State {
 
 pub struct Cfg {
     pub sessions: [String; 3],
+    /// The mutex we hold: as long as it exists, the sessions are ours.
+    pub one: String,
     pub log: Option<Mutex<File>>,
     /// Behave as if somebody used the computer all the time (tests without a screen).
     pub always: bool,
@@ -104,6 +111,8 @@ struct Shared {
     pace: AtomicU64,
     /// The last trouble we told.
     trouble: Mutex<String>,
+    /// The question that waits for an answer: since when, and which process and thread. 0 = none.
+    asking: Mutex<(u64, u32, u32)>,
 }
 
 #[derive(Clone)]
@@ -189,6 +198,7 @@ impl Hub {
             pace: AtomicU64::new(0),
             resumed: AtomicU64::new(0),
             trouble: Mutex::new(String::new()),
+            asking: Mutex::default(),
         };
         BELL.store(s.bell.0, Relaxed);
         Hub { s: Arc::new(s), cfg: Arc::new(cfg) }
@@ -294,6 +304,10 @@ struct Front {
 struct Watch {
     hub: Hub,
     hwnd: isize,
+    /// Stands before the sessions: it ends first.
+    closer: Option<Arc<Closer>>,
+    /// The question (its beginning) that the closer looks at now. 0 = none.
+    looking: u64,
     sessions: Option<Sessions>,
     state: State,
     last: u64,
@@ -326,7 +340,8 @@ impl Watch {
     fn new(hub: Hub, hwnd: isize, sessions: Option<Sessions>) -> Watch {
         let mut limits = Limits::default();
         limits.off = hub.cfg.no_limit;
-        Watch { hub, hwnd, sessions, state: State::Away, last: 0, beats: 0, fronts: vec![], asked: 0, done: vec![], waiting: vec![], limits, second: None, notes: vec![], free: VecDeque::new(), note_us: 0, hung: None, lost: 0, checked: None }
+        let closer = sessions.as_ref().and_then(|_| closer(&hub.cfg));
+        Watch { hub, hwnd, closer, looking: 0, sessions, state: State::Away, last: 0, beats: 0, fronts: vec![], asked: 0, done: vec![], waiting: vec![], limits, second: None, notes: vec![], free: VecDeque::new(), note_us: 0, hung: None, lost: 0, checked: None }
     }
 
     fn run(mut self) {
@@ -344,6 +359,7 @@ impl Watch {
                     self.state = if self.sessions.is_some() { State::Busy } else { State::Away };
                 }
                 2 => {
+                    self.look_closer();
                     self.check();
                     if self.state == State::Busy {
                         self.proceed(); // new reports are decided at the next heartbeats, all together
@@ -389,9 +405,17 @@ impl Watch {
 
     fn follow_pause(&mut self) {
         match (self.hub.paused(), self.sessions.is_some()) {
-            (true, true) => self.sessions = None,
+            (true, true) => {
+                (self.closer, self.looking) = (None, 0);
+                self.sessions = None;
+            }
             (false, false) => match Sessions::start(&self.hub.cfg) {
-                Ok(s) => (self.sessions, self.lost) = (Some(s), 0),
+                Ok(s) => {
+                    (self.sessions, self.lost) = (Some(s), 0);
+                    if self.closer.is_none() {
+                        self.closer = closer(&self.hub.cfg);
+                    }
+                }
                 Err(e) => self.hub.cfg.log(&format!("{{\"t\":\"error\",\"text\":{}}}", quote(&e))),
             },
             _ => {}
@@ -422,11 +446,26 @@ impl Watch {
         self.hub.cfg.log(&format!("{{\"t\":\"error\",\"text\":{}}}", quote(&text)));
     }
 
+    /// While a window owes us an answer, more is recorded about it. Returns at once.
+    fn look_closer(&mut self) {
+        let Some(c) = &self.closer else { return };
+        let (since, pid, tid) = *self.hub.s.asking.lock().unwrap_or_else(|e| e.into_inner());
+        if self.looking != 0 && self.looking != since {
+            self.looking = 0;
+            c.over();
+        }
+        if since != 0 && self.looking == 0 && qpc_ms(qpc().saturating_sub(since), freq()) >= CLOSER_MS {
+            self.looking = since;
+            c.look(pid, tid);
+        }
+    }
+
     fn beat(&mut self) {
         let now = awake_clock_ms();
         let late = now.saturating_sub(self.last + BEAT_MS);
         self.last = now;
         self.look_at_front();
+        self.look_closer();
         self.free.push_back((qpc(), free_memory().0));
         self.free.drain(..self.free.len().saturating_sub(600));
         // Windows' report has the true beginning, and the front window has a side of its own when everything stood
@@ -649,8 +688,12 @@ impl Watch {
         self.wait(queue(&mut found, new));
         let lost = [std::mem::replace(&mut self.lost, stats.lost), stats.lost];
         let (hub, hwnd, copy) = (self.hub.clone(), self.hwnd, found.clone());
+        let closer = self.closer.as_ref().map(Arc::downgrade); // it ends with the watch, not with a look
         self.hub.s.busy.store(true, Relaxed);
         let spawned = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
+            if let Some(c) = closer.and_then(|c| c.upgrade()) {
+                c.hand_over(&file, Duration::from_millis(300));
+            }
             helper(&hub, hwnd, &file, lost, until, saved, note_us, &found, what);
             drop(folder); // and the recording in it
             hub.s.pace.store(qpc_ms(qpc().saturating_sub(saved.0), freq()), Relaxed);
@@ -683,6 +726,11 @@ impl Watch {
             }
         }
     }
+}
+
+fn closer(cfg: &Cfg) -> Option<Arc<Closer>> {
+    // Without our questions nobody knows that a window hangs before it is over.
+    (cfg.ask && cfg.fake.is_none()).then(|| Arc::new(Closer::new(cfg.sessions.clone(), &cfg.one)))
 }
 
 fn found_json(f: &Found) -> String {
@@ -807,6 +855,8 @@ fn ask(hub: Hub) {
             continue;
         }
         let from = qpc();
+        let asking = |since| *hub.s.asking.lock().unwrap_or_else(|e| e.into_inner()) = (since, pid, tid);
+        asking(from);
         let answered = loop {
             let mut answer = 0;
             if unsafe { SendMessageTimeoutW(w, WM_NULL, 0, 0, SMTO_NORMAL, 5_000, &mut answer) } != 0 {
@@ -818,6 +868,7 @@ fn ask(hub: Hub) {
             }
         };
         let to = qpc();
+        asking(0);
         if answered && qpc_ms(to - from, freq()) >= MIN_MS {
             hub.push(Found { pid, tid, from, to, by: By::Ask, front: true, name: String::new(), raw: String::new(), asker: me, starting: false, again: false });
             unsafe { SetEvent(hub.s.bell.0) }; // there may be no heartbeat any more
