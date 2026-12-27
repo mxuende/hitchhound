@@ -409,7 +409,7 @@ impl<'a> Blame<'a> {
         if why == Why::Sleep {
             // only the clock ends a sleep; anything else belongs to a later wait that we did not see begin
             self.guessing |= (SPECIAL..TIMER).contains(&by) && !matches!(kind_of(ix.text(by - SPECIAL)), Module::Clock)
-                || by == INTERRUPT && matches!(self.outside(by, tw), (Outside::Net, true));
+                || by == INTERRUPT && self.routines_at(tw).0;
             self.sleep(th, g0, tw, a, b, at, q);
             self.guessing = was;
             return;
@@ -438,6 +438,8 @@ impl<'a> Blame<'a> {
                 self.charge(n, NOBODY, len(a, b))
             }
             Outside::Net => {
+                // An answer may come from this computer. If the processors were full, its sender may have waited for one.
+                self.guessing |= self.full(g0, tw);
                 let n = self.step(at, Actor::Network, How::SlowAnswer);
                 self.charge(n, NOBODY, len(a, b))
             }
@@ -958,7 +960,8 @@ impl<'a> Blame<'a> {
                 t = x.t;
                 continue;
             }
-            if x.target == q.asker || c == p || ix.sort(x.target) != Sort::User {
+            // the window system is told of every new thread and window; it orders nothing
+            if x.target == q.asker || c == p || ix.sort(x.target) != Sort::User || self.passes_on(x.target) {
                 continue;
             }
             let ns = len(t, x.t);
@@ -1049,8 +1052,12 @@ impl<'a> Blame<'a> {
             nobodys += excess;
         }
         // signs of other customers, but too few to be sure; and what was waiting in the queue could be anybody's
-        let theirs: f64 = found.iter().map(|f| if f.trust > 0.3 { f.ns } else { f.ns * f.trust }).sum();
-        let queue = if lead.is_some() && queued { (span - nobodys - found.iter().map(|f| f.ns).sum::<f64>()).clamp(0.0, tail) } else { 0.0 };
+        // Whoever takes up a processor or the disk does so on its own account, unless one of those it spoke to had come
+        // to it with something: to have told somebody something does not make it a servant.
+        let with = self.relations.get(&p).map(|r| &r.with);
+        let served = |f: &Client| !q.strict || with.and_then(|w| w.get(&f.prog)).is_some_and(|x| x.came >= 1.0);
+        let theirs: f64 = found.iter().filter(|f| served(f)).map(|f| if f.trust > 0.3 { f.ns } else { f.ns * f.trust }).sum();
+        let queue = if queued && lead.is_some_and(|l| served(&found[l])) { (span - nobodys - found.iter().map(|f| f.ns).sum::<f64>()).clamp(0.0, tail) } else { 0.0 };
         out.extend(found.iter().enumerate().map(|(i, f)| (f.th, f.ns * f.trust * f.weight / span, if Some(i) == piles { excess / span } else { 0.0 })));
         out.retain(|o| o.1 > 0.0);
         let open = ((theirs + queue + nobodys).min(span) / span - out.iter().map(|o| o.1).sum::<f64>()).max(0.0);
@@ -1238,12 +1245,13 @@ impl<'a> Blame<'a> {
     }
 
     /// Everybody's demand on the disk while `io` was under way, in ns of disk time on the slowest usual disk;
-    /// and the sum of it on the fastest.
-    fn demand(&mut self, io: &Io, since: Ns, tw: Ns) -> (Vec<User>, f64) {
+    /// the sum of it on the fastest; and how many bytes others than the asker wanted.
+    fn demand(&mut self, io: &Io, since: Ns, tw: Ns) -> (Vec<User>, f64, u64) {
         let ix = self.ix;
         let (s, fast) = self.speed(io.dev);
         let mut users = vec![];
         let mut least = 0.0;
+        let mut others = 0;
         if let Some(d) = ix.devs.get(&io.dev) {
             let k = d.reach.partition_point(|r| *r <= since);
             for i in d.ios[k..].iter().take(20_000) {
@@ -1257,12 +1265,15 @@ impl<'a> Blame<'a> {
                 self.budget = self.budget.saturating_sub(1);
                 let cost = s.seek + x.bytes as f64 * s.per_byte;
                 least += fast.seek + x.bytes as f64 * fast.per_byte;
+                if ix.prog(x.th) != ix.prog(io.th) {
+                    others += u64::from(x.bytes);
+                }
                 let (who, hand, clear) = self.asker_of(&x);
                 add(&mut users, who, hand, cost, x.paging);
                 doubt(&mut users, who, if clear { 0.0 } else { cost }, x.paging);
             }
         }
-        (users, least)
+        (users, least, others)
     }
 
     /// Whatever the speed of the disk: was there a queue all the time, and did the disk work it off steadily?
@@ -1308,7 +1319,7 @@ impl<'a> Blame<'a> {
         let io = ix.ios[io as usize];
         let since = io.a.min(g0).max(g0.saturating_sub(2_000 * MS));
         let took = len(since, tw);
-        let (users, least) = self.demand(&io, since, tw);
+        let (users, least, others) = self.demand(&io, since, tw);
         let own = Actor::Prog(ix.prog(th));
         let total: f64 = users.iter().map(|u| u.ns).sum();
         let span = len(a, b);
@@ -1338,6 +1349,9 @@ impl<'a> Blame<'a> {
             }
         }
         if explained < 1.0 {
+            // Slow by itself, or slower than we thought under what others had given it to do? The second cannot be
+            // ruled out if that was a lot: a disk with a full cache is many times slower than before.
+            self.guessing |= others > 4 << 20;
             let n = self.step(at, Actor::Disk(io.dev), How::SlowAnswer);
             self.charge(n, NOBODY, span * (1.0 - explained));
         }
@@ -1352,7 +1366,7 @@ impl<'a> Blame<'a> {
         // the page came late because somebody else (who is not short of memory) keeps the disk busy
         if let Some(io) = self.finished(&ix.threads[th as usize].ios, g0, tw, 2 * MS) {
             let x = ix.ios[io as usize];
-            let (users, _) = self.demand(&x, x.a.min(g0), tw);
+            let (users, ..) = self.demand(&x, x.a.min(g0), tw);
             let me = self.actor(th);
             let others: f64 = users.iter().filter(|u| !u.flag && u.who != me).map(|u| u.ns).sum();
             let pages: f64 = users.iter().filter(|u| u.flag).map(|u| u.ns).sum();
@@ -1428,6 +1442,25 @@ impl<'a> Blame<'a> {
         edge
     }
 
+    /// Did programs keep all processors busy for most of `a..b`?
+    fn full(&self, a: Ns, b: Ns) -> bool {
+        let ix = self.ix;
+        let busy: f64 = (0..ix.cpus.len()).flat_map(|c| ix.on_cpu(c, a, b)).filter(|r| ix.sort(r.th) != Sort::Idle).map(|r| len(r.a.max(a), r.b.min(b))).sum();
+        busy > 0.8 * len(a, b) * ix.cpus.len() as f64
+    }
+
+    /// Was a routine of the network, or of the clock, running at this moment on any processor?
+    fn routines_at(&self, t: Ns) -> (bool, bool) {
+        let r = &self.ix.routines;
+        let k = r.partition_point(|r| r.1 < t.saturating_sub(MS / 50));
+        let now = r[k..].iter().take(200).take_while(|x| x.1 <= t.saturating_add(20 * MS)).filter(|x| x.0 <= t.saturating_add(MS / 50));
+        now.fold((false, false), |f, x| match kind_of(self.ix.text(x.2)) {
+            Module::Net => (true, f.1),
+            Module::Clock => (f.0, true),
+            _ => f,
+        })
+    }
+
     /// An interrupt ended a wait that was not a plain sleep: a time limit, or news from outside?
     /// Also says whether that is shown by the recording or only our best guess.
     fn outside(&self, by: Th, tw: Ns) -> (Outside, bool) {
@@ -1450,16 +1483,11 @@ impl<'a> Blame<'a> {
                 Module::Other => (Outside::Device(m), false),
             };
         }
-        // not said, but perhaps we know which routine was running at that moment
-        let r = &self.ix.routines;
-        let k = r.partition_point(|r| r.1 < tw.saturating_sub(MS / 50));
-        let mut clock = false;
-        for x in r[k..].iter().take(200).take_while(|x| x.1 <= tw.saturating_add(20 * MS)).filter(|x| x.0 <= tw.saturating_add(MS / 50)) {
-            match kind_of(self.ix.text(x.2)) {
-                Module::Net => return (Outside::Net, true),
-                Module::Clock => clock = true,
-                _ => {}
-            }
+        // Not said, but perhaps we know which routine was running at that moment. The readers name the hardware whenever they
+        // can, so this is a guess: on a busy network some routine often runs just then.
+        let (net, clock) = self.routines_at(tw);
+        if net {
+            return (Outside::Net, false);
         }
         if clock {
             (Outside::Timer, true)

@@ -18,26 +18,28 @@ Every moment is charged to exactly one name. Processes of the same program count
 
 | Answer | What must be in the recording |
 |---|---|
-| took the processor | the thread was ready, and this program ran meanwhile |
+| took the processor | the thread was ready, and this program ran meanwhile. Only if a program had come to it with an order may somebody else be behind it; that it told somebody something (as every new thread tells csrss) does not make it a servant |
 | held a lock | this program ended the wait, and what it did until then was its own: it ran, slept, or waited for its own disk requests |
 | slow answer | the same, and it had been asked. If it *worked* on our own question, that is `Unsure`: a slow helper and a huge order look alike. If it *slept*, it is named |
 | kept a helper busy | the helper answered this program at least four times and at least three times as often as any other customer, or three times while we waited for one answer. A customer whose questions usually take a moment is not charged for more than a few times that |
 | flooded the disk | our own request was open, and requests of this program filled the queue. If the disk's speed is unknown, the disk must have worked the queue off steadily |
-| slow disk | our request took more than five times as long as all open requests together can explain |
+| slow disk | our request took more than five times as long as all open requests together can explain, and others had no more than 4 MB on the way to that disk: a disk with a full cache is many times slower than before |
 | memory | pages were read back from swap space, or at least two other programs lost time to pages coming back. One page without a file name proves nothing |
-| network | a network driver ended the wait, and no program on this computer that had itself just been reached through the network was running at that moment |
+| network | the recording says that a network driver ended the wait, no program on this computer that had itself just been reached through the network was running at that moment, and the processors were not full meanwhile (a sender on this computer may have waited for one) |
 | driver | a driver routine sat on the processor. A wait that merely ended through a device driver is `Unsure`, unless a part of the system or another thread of the frozen program ran just before and had been kept from the processor for most of the wait; then whoever kept it is charged |
-| itself | it computed, read its own files, asked a helper many quick questions, or slept with a plain sleep |
+| itself | it computed, read its own files, slept with a plain sleep, or got many answers of the same helper during the stall and no single one took most of the time: many answers are many questions, whichever thread of the helper gave them |
 
 ## What is never taken as proof
 * **A wait that ran into a time limit.** On Windows a sleep made with a timer object and a vain wait for a dead server look the same.
 * **Many short sleeps in a row.** The program looks again and again for something that leaves no trace, such as a file somebody has open.
 * **Being poked.** If a program wakes the frozen thread again and again and the thread goes straight back to waiting, the pokes did not end the wait.
-* **Being ended.** If a thread is woken and only exits, somebody closed the program. That says nothing about why it hung.
+* **Being ended.** If a thread is woken and does next to nothing until it exits within 200 ms, somebody closed the program. That says nothing about why it hung. The same goes for a recording that ends before the thread has done anything.
 * **The system as the culprit at the disk.** Kernel workers write what programs left behind. If exactly one program set the worker to work, that program is named, otherwise nobody.
-* **csrss.exe, dwm.exe and the like.** They pass on what the clock, the mouse or the screen says. The engine looks at what they were waiting for.
+* **csrss.exe, dwm.exe and the like.** They pass on what the clock, the mouse or the screen says. The engine looks at what they were waiting for. They never count as customers of a helper either.
 * **The next customer of an idle helper.** If a helper waits until another customer asks, that customer did not hold it up.
 * **A thread below a driver routine.** While the routine runs the thread stands still, so the wake-up was the driver's.
+* **Ourselves.** Hitchhound asks windows whether they are alive, and nobody ever waits for it. It is never given as the answer, whether known by its name or by its process number (`explain_for`), and a chain that leads through it ends in "not sure".
+* **Some interrupt or other.** If the recording does not say which hardware ended a wait, a network routine that ran at that moment may have been a coincidence.
 
 ## Missing events
 Some gaps prove themselves: a thread goes on after a wait without having been woken, is woken twice in a row, seems to run in two places, wakes somebody while it is not running, or leaves a processor it never entered. The time around such a gap counts as unknown. The verdict is `Unsure` if
@@ -58,7 +60,7 @@ If any event was lost, `Certain` is not given.
 | `Likely` | at least 42% | at most a quarter of the first | at most 10% |
 | `Unsure` | everything else | | |
 
-With `Unsure` the best guess is still in `culprit`. It must not be shown as an answer.
+With `Unsure` the best guess is still in `culprit`, unless it would be ourselves. It must not be shown as an answer.
 
 These limits were chosen by hand and checked on invented and practice recordings. They are not measured probabilities.
 
@@ -72,6 +74,6 @@ These limits were chosen by hand and checked on invented and practice recordings
 Drivers and interrupts are sorted into network, disk, clock and other by their file names (`kind_of` in `src/blame.rs`). Kernel threads are recognised in `src/index.rs`, the parts that only pass things on in `PASSERS`. An unknown driver counts as "other", which makes the answer more careful, never bolder.
 
 ## Tests
-`tests/causes.rs` draws one small recording per cause, `tests/traps.rs` one per way to be misled. `tests/worlds.rs` simulates a small computer with 33 planted causes and random innocent programs around them. To play more or other worlds:
+`tests/causes.rs` draws one small recording per cause, `tests/traps.rs` one per way to be misled. `tests/worlds.rs` simulates a small computer with 42 planted causes and random innocent programs around them. To play more or other worlds:
 
     WORLDS=40 SEED=7 cargo test --release -p lagcam-core --test worlds planted -- --nocapture

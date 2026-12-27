@@ -277,6 +277,21 @@ fn world(seed: u64, cause: &str) -> Case {
         }
     }
 
+    // Every new thread is announced to csrss, as on Windows, and many a program tells a console how far it is.
+    let (news, console) = (s.chan(50), s.chan(50));
+    s.thread(csrss, normal + 5, start, server(news, 0, None, (0, 0, vec![])));
+    let host = s.process("conhost.exe", false);
+    s.thread(host, normal, start, server(console, 0, None, (0, 0, vec![])));
+    let (announced, talks) = (r.chance(60), r.chance(30));
+    let tells = move |mut steps: Vec<Op>, end: Ns| -> Brain {
+        let hello = Op::Send { to: news, cost: 20 * US, kb: 0, reply: false };
+        if talks {
+            steps.extend([steps[0], steps[0], Op::Send { to: console, cost: 100 * US, kb: 0, reply: false }]);
+        }
+        let (mut first, mut rest) = (announced, repeat(steps, end));
+        Box::new(move |r, now, m| if std::mem::take(&mut first) { hello } else { rest(r, now, m) })
+    };
+
     // the planted cause
     let bad = "culprit.exe";
     let p = s.process(bad, false);
@@ -288,12 +303,12 @@ fn world(seed: u64, cause: &str) -> Case {
         "hog" => {
             for k in 0..r.range(10 * cpus as u64, 20 * cpus as u64) {
                 let pid = more(&mut s, k);
-                s.thread(pid, normal + r.range(0, 4) as i16, t0 + jitter(&mut r), repeat(vec![Op::Cpu(r.range(5, 40) * MS)], t0 + d));
+                s.thread(pid, normal + r.range(0, 4) as i16, t0 + jitter(&mut r), tells(vec![Op::Cpu(r.range(5, 40) * MS)], t0 + d));
             }
         }
         "high burst" => {
             for _ in 0..cpus {
-                s.thread(p, normal + 6, t0 + jitter(&mut r), repeat(vec![Op::Cpu(r.range(20, 60) * MS)], t0 + d));
+                s.thread(p, normal + 6, t0 + jitter(&mut r), tells(vec![Op::Cpu(r.range(20, 60) * MS)], t0 + d));
             }
         }
         "swarm of children" => {
@@ -310,7 +325,7 @@ fn world(seed: u64, cause: &str) -> Case {
         "pinned hog" => {
             let c = r.range(0, cpus as u64 - 1) as usize;
             s.pin(victim, c);
-            let h = s.thread(p, normal + 3, t0, repeat(vec![Op::Cpu(20 * MS)], t0 + d));
+            let h = s.thread(p, normal + 3, t0, tells(vec![Op::Cpu(20 * MS)], t0 + d));
             s.pin(h, c);
         }
         "disk flood" => {
@@ -333,10 +348,12 @@ fn world(seed: u64, cause: &str) -> Case {
             let n = if cause == "chain of locks" { 1 } else { 3 };
             s.thread(p, normal, t0, list(vec![Op::Lock(4), Op::Sleep(d), Op::Unlock(4)]));
             // innocent ones in between: each holds one lock and waits for the next
+            // (they end soon after, but not at once: that would mean that somebody ended them)
+            let after = r.range(250, 1500) * MS;
             for k in 0..n {
                 let q = s.process(["mail.exe", "chat.exe", "notes.exe"][k], false);
                 let (mine, next) = (if k + 1 == n { 1 } else { 5 + k }, if k == 0 { 4 } else { 4 + k });
-                s.thread(q, normal, t0 + (5 + 5 * k as u64) * MS, list(vec![Op::Lock(mine), Op::Cpu(100 * US), Op::Lock(next), Op::Cpu(100 * US), Op::Unlock(next), Op::Unlock(mine), Op::Sleep(5_000 * MS)]));
+                s.thread(q, normal, t0 + (5 + 5 * k as u64) * MS, list(vec![Op::Lock(mine), Op::Cpu(100 * US), Op::Lock(next), Op::Cpu(100 * US), Op::Unlock(next), Op::Unlock(mine), Op::Sleep(after), Op::Cpu(MS)]));
             }
         }
         "flood with answers" => {
@@ -373,7 +390,7 @@ fn world(seed: u64, cause: &str) -> Case {
             s.thread(q, 4, t0, list(vec![Op::Lock(1), Op::Cpu(15 * MS), Op::Unlock(1)]));
             for k in 0..3 * cpus as u64 {
                 let pid = more(&mut s, k);
-                s.thread(pid, 7, t0 + 2 * MS, repeat(vec![Op::Cpu(30 * MS)], t0 + d));
+                s.thread(pid, 7, t0 + 2 * MS, tells(vec![Op::Cpu(30 * MS)], t0 + d));
             }
         }
         "pipe from a slow program" => {
@@ -397,6 +414,8 @@ fn world(seed: u64, cause: &str) -> Case {
         // a sleep that cannot be told from a wait with a time limit
         "own sleep" | "own sleeping worker" => s.hazy_sleep,
         // it works for long after our own question: a slow helper or a huge order?
+        // which hardware ended the wait is not in the recording
+        "network" | "network behind helper" => !s.exact,
         "slow helper" | "hung window" | "sleepy helper" | "every answer slow" => true,
         _ => false,
     };

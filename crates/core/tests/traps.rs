@@ -640,3 +640,49 @@ fn we_are_never_the_answer() {
     d.run(0, we, 0.0, 5.0, READY).run(0, hog, 5.0, 405.0, READY).run(1, hog2, 4.0, 420.0, READY).run(0, we, 405.0, 410.0, WAIT);
     expect(&d.ask(we, 5.0, 405.0), "hog.exe", How::TookProcessor, Certain);
 }
+
+#[test]
+fn a_program_that_ends_later_was_not_ended() {
+    // as on Windows: the lock comes free, the program goes on for a moment, waits a little and ends in peace
+    let mut d = Draw::new(2);
+    let (app, holder) = (d.program("app.exe"), d.program("holder.exe"));
+    d.run(1, holder, 0.0, 1.0, SLEEP).run(0, app, 1.0, 2.0, WAIT);
+    d.woken_by(900.0, holder, Waker::Timer).run(1, holder, 900.0, 900.3, WAIT).wake(900.2, app, holder).run(0, app, 900.3, 901.5, SLEEP);
+    d.woken_by(1400.0, app, Waker::Timer).run(0, app, 1400.1, 1400.5, Off::Wait(Why::Exited));
+    expect(&d.ask(app, 2.0, 901.0), "holder.exe", How::HeldLock, Likely);
+}
+
+#[test]
+fn a_hog_that_told_csrss_of_its_new_thread_is_no_servant() {
+    // seen on Windows: every new thread wakes csrss once, and the rest of the time looked like somebody's order
+    let mut d = Draw::new(2);
+    let (app, hog, csrss, host) = (d.program("app.exe"), d.program("burst.exe"), d.program("csrss.exe"), d.program("conhost.exe"));
+    let hog2 = d.thread(hog);
+    d.run(0, app, 0.0, 1.0, SLEEP).run(0, hog, 1.0, 505.0, READY).run(1, hog2, 1.0, 510.0, READY);
+    d.wake(1.1, csrss, hog).wake(1.2, csrss, hog2).wake(1.3, host, hog).wake(1.4, host, hog2);
+    d.woken_by(100.0, app, Waker::Timer).run(0, app, 505.0, 507.0, WAIT).run(0, csrss, 507.0, 507.1, WAIT).run(0, host, 507.2, 507.3, WAIT);
+    expect(&d.ask(app, 100.0, 505.0), "burst.exe", How::TookProcessor, Certain);
+}
+
+#[test]
+fn a_disk_that_got_a_lot_to_do_is_not_called_slow_by_itself() {
+    // Known as a fast disk. Then copy.exe hands it 64 MB at once and our small request takes 600 ms:
+    // a disk with a full cache is many times slower than before, and that is not "the disk was slow by itself".
+    for (piles, certain) in [(16, false), (0, true)] {
+        let mut d = Draw::new(2);
+        let (app, copy) = (d.program("app.exe"), d.program("copy.exe"));
+        for i in 0..10 {
+            d.disk(app, 10.0 * i as f64, 10.0 * i as f64 + 0.2, 64);
+            d.disk(app, 10.0 * i as f64 + 1.0, 10.0 * i as f64 + 5.0, 4096);
+        }
+        let by = Waker::Driver(d.text("stornvme.sys"));
+        d.run(1, copy, 200.0, 201.0, WAIT);
+        for i in 0..piles {
+            d.disk(copy, 200.5, 750.0 + i as f64, 4096);
+        }
+        d.run(0, app, 201.0, 202.0, IO).disk(app, 201.9, 800.0, 64).woken_by(800.0, app, by).run(0, app, 800.1, 802.0, WAIT);
+        let v = d.ask(app, 201.0, 801.0);
+        assert!(matches!(v.culprit, Culprit::SlowDisk { .. }) && v.sure > Unsure || !certain, "{v:#?}");
+        assert!(certain || !matches!(v.culprit, Culprit::SlowDisk { .. }) || v.sure == Unsure, "{v:#?}");
+    }
+}

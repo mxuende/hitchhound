@@ -182,18 +182,29 @@ fn own_file_reading_in_many_small_steps() {
 fn network() {
     let mut d = Draw::new(2);
     let (app, busy) = (d.program("app.exe"), d.program("busy.exe"));
+    let net = Waker::Driver(d.text("tcpip.sys"));
     d.run(1, busy, 0.0, 600.0, READY);
-    d.run(0, app, 0.0, 1.0, WAIT).driver(0, 499.9, 500.02, "tcpip.sys").interrupt(500.0, app);
+    d.run(0, app, 0.0, 1.0, WAIT).driver(0, 499.9, 500.02, "tcpip.sys").woken_by(500.0, app, net);
     d.run(0, app, 500.05, 501.0, WAIT);
     expect(&d.ask(app, 0.0, 501.0), "network", How::SlowAnswer, Likely);
+    // all processors full: whoever should have answered may live on this computer and have had none
+    let third = d.program("more.exe");
+    d.run(0, third, 1.0, 499.8, READY);
+    assert_eq!(d.ask(app, 0.0, 501.0).sure, Unsure);
+    // some interrupt or other, and the network just happened to be at work
+    let mut d = Draw::new(2);
+    let app = d.program("app.exe");
+    d.run(0, app, 0.0, 1.0, WAIT).driver(0, 499.9, 500.02, "tcpip.sys").interrupt(500.0, app).run(0, app, 500.05, 501.0, WAIT);
+    assert_eq!(d.ask(app, 0.0, 501.0).sure, Unsure);
 }
 
 #[test]
 fn network_behind_a_helper() {
     let mut d = Draw::new(2);
     let (app, dns) = (d.program("app.exe"), d.program("dnscache.exe"));
+    let net = Waker::Driver(d.text("tcpip.sys"));
     d.run(0, app, 0.0, 1.0, WAIT).wake(0.9, dns, app);
-    d.run(1, dns, 1.0, 1.5, WAIT).driver(1, 499.9, 500.02, "tcpip.sys").interrupt(500.0, dns);
+    d.run(1, dns, 1.0, 1.5, WAIT).driver(1, 499.9, 500.02, "tcpip.sys").woken_by(500.0, dns, net);
     d.run(1, dns, 500.05, 500.5, WAIT).wake(500.4, app, dns);
     d.run(0, app, 500.5, 502.0, WAIT);
     let v = d.ask(app, 0.0, 501.0);
