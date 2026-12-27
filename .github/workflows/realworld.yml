@@ -6,10 +6,31 @@ on:
   workflow_dispatch:
     inputs:
       what:
-        description: What to do
+        description: scenes = freezes with a known truth, quiet = busy use without a freeze, survey = what is on the machine
         type: choice
-        default: survey
-        options: [survey]
+        default: scenes
+        options: [scenes, quiet, survey]
+      scenes:
+        description: Only these scenes, separated by spaces (all = every one)
+        type: string
+        default: all
+      machines:
+        description: How many machines share the work
+        type: choice
+        default: "6"
+        options: ["1", "2", "3", "4", "6", "8", "10"]
+      seed:
+        description: Other seeds mean other sizes, numbers and orders
+        type: string
+        default: "1"
+      reps:
+        description: How often each scene is played with and without its suspect
+        type: string
+        default: "5"
+      minutes:
+        description: Quiet use, minutes per machine
+        type: string
+        default: "20"
 
 permissions:
   contents: read
@@ -38,3 +59,76 @@ jobs:
         shell: pwsh
         timeout-minutes: 10
         run: ./exam/realworld/survey.ps1
+
+  plan:
+    if: inputs.what != 'survey'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      groups: ${{ steps.plan.outputs.groups }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          SCENES: ${{ inputs.scenes }}
+          MACHINES: ${{ inputs.machines }}
+          WHAT: ${{ inputs.what }}
+          SEED: ${{ inputs.seed }}
+          REPS: ${{ inputs.reps }}
+          MINUTES: ${{ inputs.minutes }}
+        run: |
+          [[ "$SEED$REPS$MINUTES" =~ ^[0-9]{3,14}$ && "$SCENES" =~ ^[a-z0-9\ -]+$ ]] || { echo "::error::only numbers, and names of scenes"; exit 1; }
+          [ "$SCENES" != all ] || SCENES=$(sed -n '/pub const ALL/,/^];/p' exam/realworld/src/win/scenes.rs | grep -oE '"[a-z-]+"' | tr -d '"' | tr '\n' ' ')
+          if [ "$WHAT" = quiet ]; then SCENES=$(seq -s ' ' 1 "$MACHINES"); fi
+          # Dealt out like cards, so that long and short scenes mix.
+          echo "$SCENES" | tr ' ' '\n' | grep . | awk -v n="$MACHINES" '{ g[(NR - 1) % n] = g[(NR - 1) % n] " " $0 } END { for (i = 0; i < n; i++) if (g[i] != "") print substr(g[i], 2) }' > groups.txt
+          echo "groups=$(jq -R . groups.txt | jq -sc .)" | tee -a "$GITHUB_OUTPUT"
+
+  play:
+    needs: plan
+    runs-on: windows-latest
+    timeout-minutes: 130
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.plan.outputs.groups) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        timeout-minutes: 8
+        run: |
+          cargo build --release --locked --manifest-path crates/win/Cargo.toml 2>&1 | tail -3
+          cargo build --release --locked --manifest-path exam/realworld/Cargo.toml 2>&1 | tail -3
+          mkdir -p play && cp target/release/lagcam.exe exam/realworld/target/release/realworld.exe play/
+          ls -l play
+      - name: As on a computer at home, the virus scanner is on
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false -ScanAvgCPULoadFactor 50
+          foreach ($p in (Get-MpPreference).ExclusionPath) { Remove-MpPreference -ExclusionPath $p }
+          Start-Sleep 8
+          $s = Get-MpComputerStatus
+          "real-time protection $($s.RealTimeProtectionEnabled), on access $($s.OnAccessProtectionEnabled), left out: '$((Get-MpPreference).ExclusionPath)'"
+      - name: Play
+        timeout-minutes: 115
+        env:
+          GROUP: ${{ matrix.group }}
+          SEED: ${{ inputs.seed }}
+          REPS: ${{ inputs.reps }}
+          MINUTES: ${{ inputs.minutes }}
+          WHAT: ${{ inputs.what }}
+        run: |
+          if [ "$WHAT" = quiet ]; then
+            ./play/realworld.exe quiet --program play/lagcam.exe --root 'D:\rw' --seed $((SEED * 100 + GROUP)) --minutes "$MINUTES"
+          else
+            # shellcheck disable=SC2086
+            ./play/realworld.exe play --program play/lagcam.exe --root 'D:\rw' --seed "$SEED" --reps "$REPS" --minutes 100 $GROUP
+          fi
