@@ -26,7 +26,8 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | Detail | State |
 | --- | --- |
 | A window that hangs for 0.2 s or more | ✅ under normal load, from 0.4 s on for certain (0.25 and 0.3 s: 8 of 9 each); ❌ often missed when processor or memory are full |
-| A freeze while nobody has touched mouse or keyboard for about 15 s | ❌ 5 of 18 not noticed, 0 of 66 with a mouse move ([run](https://github.com/mxuende/hitchhound/actions/runs/52093141060)) |
+| A freeze 10 to 30 s after the last touch of mouse or keyboard | ❌ 5 of 18 not noticed ([run](https://github.com/mxuende/hitchhound/actions/runs/52093141060)); the program now rests after 30 s instead of 6, to be repeated |
+| Somebody comes back in the middle of a freeze after nobody was there for 40 s | 🔧 scenes "-back" of the contest, running |
 | Programs that start slowly | 🔧 now judged and logged, no note yet |
 | Freezes in a row, two at once, very long ones | ✅ three Windows systems ([run](https://github.com/mxuende/hitchhound/actions/runs/52065748664)); ❌ twice a first freeze of 3 s stayed without an answer |
 | A late mouse, stutter in full-screen games | ⬜ not noticed today |
