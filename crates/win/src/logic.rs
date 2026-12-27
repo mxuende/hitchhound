@@ -1,6 +1,6 @@
 //! Every decision that needs no Windows: which freezes count, how often we may look, when a note may appear,
 //! and the text formats of the command line. Tested on any system.
-use lagcam_core::model::{Culprit, How, MemoryUse, Process, Sure, Verdict};
+use lagcam_core::model::{Culprit, How, Link, MemoryUse, Process, Sure, Verdict};
 use lagcam_etl::{Driver, Known};
 use lagcam_face::Hiccup;
 use std::collections::{HashMap, VecDeque};
@@ -54,6 +54,8 @@ pub struct Found {
     pub starting: bool,
     /// It hung, we answered early, and now it is back: this answer takes the place of the first one.
     pub again: bool,
+    /// How long the thread was on a processor while our question waited for it. 0 = little, or we do not know.
+    pub own_ms: u64,
 }
 
 impl Found {
@@ -126,7 +128,7 @@ pub fn delay_event(id: u16, d: &[u8], qpc: u64, freq: u64, pid: u32, tid: u32) -
         raw: format!("\"id\":{id},\"flags\":{flags},\"ms\":{ms},\"since_remove_ms\":{removed},\"oldest_input_ms\":{oldest}"),
         asker: 0,
         starting: false,
-        again: false,
+        again: false, own_ms: 0,
     })
 }
 
@@ -179,6 +181,7 @@ pub fn merge(mut all: Vec<Found>) -> Vec<Found> {
         match out.last_mut() {
             Some(l) if l.tid == f.tid && f.from <= l.to => {
                 l.to = l.to.max(f.to);
+                l.own_ms = l.own_ms.max(f.own_ms);
                 if l.raw.is_empty() {
                     l.raw = f.raw;
                 }
@@ -190,6 +193,18 @@ pub fn merge(mut all: Vec<Found>) -> Vec<Found> {
         }
     }
     out
+}
+
+/// What can be said without any recording (the disk is full): a thread that was on a processor nearly all the time was
+/// not kept waiting by anybody. Everything else stays open.
+pub fn without_recording(f: &Found, freq: u64) -> Verdict {
+    let (ms, took) = (f.ms(freq), f.ms(freq) * 1_000_000);
+    if f.desktop() || f.by == By::Hung || ms == 0 || f.own_ms * 10 < ms * 9 {
+        return Verdict { culprit: Culprit::Unknown, how: How::Unknown, sure: Sure::Unsure, chain: vec![], shares: vec![], took };
+    }
+    let own = f.own_ms.min(ms) * 1_000_000;
+    let chain = vec![Link { who: f.name.clone(), on: f.name.clone(), how: How::OwnWork, took: own }];
+    Verdict { culprit: Culprit::Itself, how: How::OwnWork, sure: Sure::Likely, chain, shares: vec![(Culprit::Itself, own)], took }
 }
 
 /// A freeze that was looked at while it still went on is looked at again at its end. The new answer takes the place
@@ -700,7 +715,7 @@ mod tests {
         s.encode_utf16().chain([0]).flat_map(|u| u.to_le_bytes()).collect()
     }
     fn found(tid: u32, from_ms: u64, to_ms: u64) -> Found {
-        Found { pid: 1, tid, from: ms_qpc(from_ms, F), to: ms_qpc(to_ms, F), by: By::Win32k, front: true, name: String::new(), raw: String::new(), asker: 0, starting: false, again: false }
+        Found { pid: 1, tid, from: ms_qpc(from_ms, F), to: ms_qpc(to_ms, F), by: By::Win32k, front: true, name: String::new(), raw: String::new(), asker: 0, starting: false, again: false, own_ms: 0 }
     }
     fn verdict(ms: u64, sure: Sure) -> Verdict {
         Verdict { culprit: Culprit::Program { name: "A \"b\".exe".into(), pid: 7 }, how: How::HeldLock, sure, chain: vec![], shares: vec![], took: ms * 1_000_000 }
@@ -879,6 +894,22 @@ mod tests {
         for damaged in ["", "x y\n7\n8 1\n\n9 a - z", "1 2 3 4\n"] {
             assert!(memory_read(damaged).0.is_empty());
         }
+    }
+
+    #[test]
+    fn without_a_recording_only_own_work_is_named() {
+        let f = Found { by: By::Ask, own_ms: 640, ..found(5, 1_000, 1_700) };
+        let v = without_recording(&f, F);
+        assert_eq!((v.culprit, v.how, v.sure), (Culprit::Itself, How::OwnWork, Sure::Likely));
+        assert!(v.took == 700_000_000 && v.chain[0].took == 640_000_000);
+        for other in [Found { own_ms: 620, ..f.clone() }, Found { own_ms: 0, ..f.clone() }, Found { by: By::Heartbeat, ..f.clone() }, Found { by: By::Hung, ..f.clone() }, Found { to: f.from, ..f.clone() }] {
+            assert_eq!(without_recording(&other, F).culprit, Culprit::Unknown, "{other:?}");
+        }
+        // Windows' own report may say that it began earlier: then our number covers less of it.
+        let longer = Found { own_ms: 0, ..found(5, 900, 1_700) };
+        let both = merge(vec![f, longer]);
+        assert!(both.len() == 1 && both[0].own_ms == 640);
+        assert_eq!(without_recording(&both[0], F).culprit, Culprit::Unknown);
     }
 
     #[test]

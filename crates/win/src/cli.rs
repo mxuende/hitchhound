@@ -344,6 +344,7 @@ fn watch(args: &[String]) -> Result<Vec<String>, String> {
     ready();
     tray::pump();
     drop(running);
+    hub.forget_room();
     setup::farewell();
     Ok(vec![])
 }

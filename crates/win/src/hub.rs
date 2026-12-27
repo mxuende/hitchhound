@@ -5,10 +5,9 @@
 use crate::closer::Closer;
 use crate::etw::{self, Session, Stats, BELL, QUEUE};
 use crate::logic::*;
-use crate::setup::Folder;
+use crate::setup::{Folder, Room};
 use crate::sys::*;
 use crate::tables;
-use lagcam_core::model::{Culprit, How, Sure, Verdict};
 use lagcam_face::{Hiccup, PRODUCT};
 use std::collections::VecDeque;
 use std::fs::File;
@@ -111,6 +110,8 @@ struct Shared {
     pace: AtomicU64,
     /// The last trouble we told.
     trouble: Mutex<String>,
+    /// Room on the disk for one recording.
+    room: Room,
     /// The question that waits for an answer: since when, and which process and thread. 0 = none.
     asking: Mutex<(u64, u32, u32)>,
 }
@@ -198,6 +199,7 @@ impl Hub {
             pace: AtomicU64::new(0),
             resumed: AtomicU64::new(0),
             trouble: Mutex::new(String::new()),
+            room: Room::new(cfg.ring.kb as u64 * 1024),
             asking: Mutex::default(),
         };
         BELL.store(s.bell.0, Relaxed);
@@ -236,6 +238,10 @@ impl Hub {
     pub fn pause(&self, on: bool) {
         self.s.paused.store(on, Relaxed);
         unsafe { SetEvent(self.s.wake.0) };
+    }
+    /// A test gives back the room it kept. The installed program keeps it, the disk may be full at the next start.
+    pub fn forget_room(&self) {
+        self.s.room.drop_it();
     }
     /// Queued without ringing: decided a beat or two later, together with what Windows reports until then.
     fn push(&self, f: Found) {
@@ -308,6 +314,8 @@ struct Watch {
     closer: Option<Arc<Closer>>,
     /// The question (its beginning) that the closer looks at now. 0 = none.
     looking: u64,
+    /// The file that keeps room has given up its place for the look that goes on now.
+    gave: bool,
     sessions: Option<Sessions>,
     state: State,
     last: u64,
@@ -341,7 +349,7 @@ impl Watch {
         let mut limits = Limits::default();
         limits.off = hub.cfg.no_limit;
         let closer = sessions.as_ref().and_then(|_| closer(&hub.cfg));
-        Watch { hub, hwnd, closer, looking: 0, sessions, state: State::Away, last: 0, beats: 0, fronts: vec![], asked: 0, done: vec![], waiting: vec![], limits, second: None, notes: vec![], free: VecDeque::new(), note_us: 0, hung: None, lost: 0, checked: None }
+        Watch { hub, hwnd, closer, looking: 0, gave: false, sessions, state: State::Away, last: 0, beats: 0, fronts: vec![], asked: 0, done: vec![], waiting: vec![], limits, second: None, notes: vec![], free: VecDeque::new(), note_us: 0, hung: None, lost: 0, checked: None }
     }
 
     fn run(mut self) {
@@ -494,6 +502,7 @@ impl Watch {
                 asker: 0,
                 starting: false,
                 again: false,
+                own_ms: 0,
             });
         }
         self.beats += 1;
@@ -521,9 +530,24 @@ impl Watch {
         if self.notes.last().is_some_and(|n| qpc_ms(t - n.qpc, freq()) < 60_000) {
             return;
         }
+        self.keep_room(); // costs nothing while it is there
         self.notes.push(tables::memory(false).0);
         self.notes.drain(..self.notes.len().saturating_sub(2));
         self.note_us = (qpc() - t) * 1_000_000 / freq();
+        if self.hub.cfg.log.is_some() {
+            let before = own_memory_kb();
+            let t = qpc();
+            give_back();
+            let us = (qpc() - t) * 1_000_000 / freq();
+            self.hub.cfg.log(&format!("{{\"t\":\"own memory\",\"kb\":{before:?},\"after\":{:?},\"us\":{us}}}", own_memory_kb()));
+        }
+    }
+
+    /// Room for a recording, in case the disk fills up.
+    fn keep_room(&self) {
+        if self.hub.cfg.fake.is_none() && !self.gave && !self.hub.s.busy.load(Relaxed) {
+            self.hub.s.room.keep();
+        }
     }
 
     fn flush(&self) {
@@ -565,7 +589,7 @@ impl Watch {
             let from = self.hung.filter(|h| h.0 == tid).map_or(to.saturating_sub(ms_qpc(5_000, freq())), |h| h.1);
             self.hung = Some((tid, from));
             if qpc_ms(to - from, freq()) >= HUNG_MS && !self.done.iter().any(|(t, end, _)| *t == tid && *end >= from) {
-                self.hub.push(Found { pid, tid, from, to, by: By::Hung, front: true, name: String::new(), raw: String::new(), asker: 0, starting: false, again: false });
+                self.hub.push(Found { pid, tid, from, to, by: By::Hung, front: true, name: String::new(), raw: String::new(), asker: 0, starting: false, again: false, own_ms: 0 });
             }
             true
         }
@@ -673,7 +697,12 @@ impl Watch {
         };
         let (folder, file, stats) = match saved {
             Ok(x) => x,
-            Err(e) => return unexplained(&self.hub, self.hwnd, &found, &e),
+            Err(e) => {
+                if std::mem::take(&mut self.gave) {
+                    self.hub.s.room.take_back();
+                }
+                return unexplained(&self.hub, self.hwnd, &found, &e);
+            }
         };
         if let Some(f) = &folder {
             let _ = std::fs::write(f.file("memory.txt"), memory); // if it fails there is no list, and nobody is named
@@ -688,6 +717,7 @@ impl Watch {
         self.wait(queue(&mut found, new));
         let lost = [std::mem::replace(&mut self.lost, stats.lost), stats.lost];
         let (hub, hwnd, copy) = (self.hub.clone(), self.hwnd, found.clone());
+        let gave = std::mem::take(&mut self.gave);
         let closer = self.closer.as_ref().map(Arc::downgrade); // it ends with the watch, not with a look
         self.hub.s.busy.store(true, Relaxed);
         let spawned = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
@@ -696,6 +726,9 @@ impl Watch {
             }
             helper(&hub, hwnd, &file, lost, until, saved, note_us, &found, what);
             drop(folder); // and the recording in it
+            if gave {
+                hub.s.room.take_back();
+            }
             hub.s.pace.store(qpc_ms(qpc().saturating_sub(saved.0), freq()), Relaxed);
             hub.s.busy.store(false, Relaxed);
             unsafe { SetEvent(hub.s.bell.0) }; // others may be waiting
@@ -709,13 +742,17 @@ impl Watch {
 
     fn save(&mut self) -> Result<(Option<Folder>, String, Stats), String> {
         let Some(s) = &self.sessions else { return Err("paused".into()) };
+        let room = &self.hub.s.room;
+        self.gave = room.ask()?;
         let folder = Folder::new()?;
         let file = folder.file("look.etl");
-        let need = (self.hub.cfg.ring.kb as u64 + 64 * 1024) * 1024;
-        if free_bytes(&file).is_some_and(|b| b < need) {
-            return Err("the system disk is full: no room for a recording".into());
+        let mut saved = s.rec.save(&file);
+        // Somebody has filled the disk meanwhile.
+        if !self.gave && saved.as_ref().is_err_and(|e| e.rc == ERROR_DISK_FULL) && room.drop_it() {
+            self.gave = true;
+            saved = s.rec.save(&file);
         }
-        match s.rec.save(&file) {
+        match saved {
             Ok(saved) => Ok((Some(folder), file, saved.stats)),
             Err(e) => {
                 if e.rc == ERROR_WMI_INSTANCE_NOT_FOUND {
@@ -820,8 +857,7 @@ fn unexplained(hub: &Hub, hwnd: isize, found: &[Found], why: &str) {
             hub.cfg.log(&format!("{{\"t\":\"skip\",\"why\":\"a late heartbeat without a recording proves nothing\",{}}}", found_json(f)));
             continue;
         }
-        let took = f.ms(freq()) * 1_000_000;
-        let verdict = Verdict { culprit: Culprit::Unknown, how: How::Unknown, sure: Sure::Unsure, chain: vec![], shares: vec![], took };
+        let verdict = without_recording(f, freq());
         let after = qpc_ms(qpc().saturating_sub(f.to), freq());
         hub.cfg.log(&format!("{{\"t\":\"stall\",\"stall\":0,{},{},\"complete\":false,\"why\":{},\"verdict_after_ms\":{after}}}", found_json(f), verdict_json(&verdict), quote(why)));
         let victim = if f.name.is_empty() { "?".into() } else { f.name.clone() }; // empty would mean the whole computer
@@ -847,6 +883,7 @@ fn ask(hub: Hub) {
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
     let me = unsafe { GetCurrentThreadId() };
     let handles = [hub.s.quit.0, hub.s.ask.0];
+    let mut timed: Option<(u32, Handle)> = None; // the thread of the window in front
     while unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) } == 1 {
         let mut pid = 0;
         let w = unsafe { GetForegroundWindow() };
@@ -854,6 +891,11 @@ fn ask(hub: Hub) {
         if tid == 0 {
             continue;
         }
+        if timed.as_ref().is_none_or(|t| t.0 != tid) {
+            timed = open_thread(tid).map(|h| (tid, h));
+        }
+        let own = || timed.as_ref().and_then(|t| thread_cpu_ms(&t.1));
+        let own_before = own();
         let from = qpc();
         let asking = |since| *hub.s.asking.lock().unwrap_or_else(|e| e.into_inner()) = (since, pid, tid);
         asking(from);
@@ -870,7 +912,8 @@ fn ask(hub: Hub) {
         let to = qpc();
         asking(0);
         if answered && qpc_ms(to - from, freq()) >= MIN_MS {
-            hub.push(Found { pid, tid, from, to, by: By::Ask, front: true, name: String::new(), raw: String::new(), asker: me, starting: false, again: false });
+            let own_ms = own().zip(own_before).map_or(0, |(b, a)| b.saturating_sub(a));
+            hub.push(Found { pid, tid, from, to, by: By::Ask, front: true, name: String::new(), raw: String::new(), asker: me, starting: false, again: false, own_ms });
             unsafe { SetEvent(hub.s.bell.0) }; // there may be no heartbeat any more
         }
     }
