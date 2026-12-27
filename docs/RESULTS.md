@@ -175,3 +175,20 @@ Run: https://github.com/mxuende/hitchhound/actions/runs/52096858572, version 012
 
 ## 2026-12-27: six causes again after the engine learned from the last exam
 Run: https://github.com/mxuende/hitchhound/actions/runs/52094492856, engine 2c8bf22, 60 planted freezes: 51 right, 8 "not sure", 1 not noticed, **0 wrong**.
+
+## 2026-12-27: secret exam, round 3: failed, by one case and three innocents
+Engine 2c8bf22, new recordings (Linux), 10 causes never used before, plus recordings in which doubt is the only right answer. 750 freezes from 589 separate incidents.
+
+| | Goal | Result |
+| --- | --- | --- |
+| A1 right when it names a cause | at least 99% | **failed**: 390 of 394 = 98.98% (it could be as low as 97.4%) |
+| A2 innocent programs blamed | 0 | **failed**: 3 of 750 |
+| A3 "not sure" although it could be known | at most 20% | **failed**: 237 = 31.6% |
+| A4 own fault: never blamed on others, and said so | 0 blamed, at least 95% said | 0 of 59 blamed: passed; said 53 of 59 = 89.8%: **failed** |
+
+* When it says "certain" it was right 354 of 355 times, when it says "likely" 36 of 39.
+* All 12 recordings in which only doubt is right: passed.
+* On the same set "blame the busiest program" is right in 35.5%, our first prototype in 57.7%.
+* The mistakes: three times it said "the program itself" although a helper was busy with orders that nearly all came from another program; once "slow disk" for a virtual disk whose real disk was flooded.
+* The first kind is new: the engine learned something wrong from round 2. On the old round 2 it now makes that mistake 14 times (98.5% before, 96.4% now); the four old mistakes are gone.
+* The engine's author saw one of the invented worlds by accident in a list of running programs. It was replaced. Without everything that world contained: 322 of 326, and 3 innocents of 613.

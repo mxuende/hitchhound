@@ -27,10 +27,12 @@
 
 | | Goal | Latest result |
 | --- | --- | --- |
-| Right when it names a cause | at least 99% | 98.5% in the second secret exam (Linux). Real Windows: 88 of 90 in the latest full run |
-| Innocent programs blamed | 0 | 4 of 668 in the second secret exam (Linux). Real Windows: 2 of 152, both times Hitchhound blamed itself |
+| Right when it names a cause | at least 99% | 98.98% in the third secret exam (Linux). Real Windows: 88 of 90 in the last full run, and no wrong name in the runs with planted causes since then |
+| Innocent programs blamed | 0 | 3 of 750 in the third secret exam (Linux). Real Windows: 2 of 152 in the last full run, both times Hitchhound blamed itself; 0 of 2,329 in one hour without a break on six machines |
 | Processor use of its own process | under 0.1% of one core | 0.02% while watching |
 | Memory | under 10 MB, plus at most 32 MB of buffers | 1.5 MB, plus 24 MB of buffers |
+
+**Known mistake, being fixed:** when a program has just been opened, it can say "memory ran short" although the program was only reading its own files. The first test with people drawn by lot showed it ([results](docs/RESULTS.md)). There is no download until every planted cause passes on real Windows.
 
 What it does not notice yet: a late mouse, stutter in full-screen games, a slow boot. When the computer is very busy it still misses freezes.
 Every detail that has to be right, and where it stands: [checklist](docs/CHECKLIST.md).

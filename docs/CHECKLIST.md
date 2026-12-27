@@ -9,16 +9,15 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 ## 1. The verdict is right (first of all: nobody gets a download before this passes)
 | Detail | State |
 | --- | --- |
-| Right when it names a cause, at least 99% | ❌ secret exam 98.5% in round 2 (95.8% in round 1); real Windows 88 of 90 in the second full run (90 of 110 in the first), then 45 of 45 in a short run with the 11 hardest scenes ([run](https://github.com/mxuende/hitchhound/actions/runs/52093141060)) |
-| No innocent program blamed | ❌ secret exam 4 times in round 2 (9 in round 1); 🔧 real Windows 2 of 152, both times our own program; after the repair 0 of 102 on nine causes, full run to be repeated |
-| A program that froze itself is not blamed on others | ❌ secret exam 4 of 82 in round 2 (7 of 78 in round 1); ✅ real Windows 30 of 30 (second full run) |
-| "Not sure" in at most 20% | ❌ secret exam 34.6% in round 2 (17% in round 1); real Windows 31.6%, then 51% on nine hard causes |
-| Right for random people with random habits, not only for causes we thought of ([how](TESTPLAN.md#random-people-line-10)) | ⬜ 100 people |
+| Right when it names a cause, at least 99% | ❌ secret exam 98.98% in round 3 (98.5% in round 2, 95.8% in round 1); real Windows 88 of 90 in the second full run (90 of 110 in the first), then 45 of 45 in a short run with the 11 hardest scenes ([run](https://github.com/mxuende/hitchhound/actions/runs/52093141060)) |
+| No innocent program blamed | ❌ secret exam 3 times in round 3 (4 in round 2, 9 in round 1); 🔧 real Windows 2 of 152, both times our own program; after the repair 0 of 102 on nine causes, full run to be repeated |
+| A program that froze itself is not blamed on others | ✅ never in round 3 of the secret exam (0 of 59; 4 of 82 in round 2), real Windows 30 of 30 (second full run); ❌ in the exam it said so only 53 of 59 times, 95% wanted |
+| "Not sure" in at most 20% | ❌ secret exam 31.6% in round 3 (34.6% in round 2, 17% in round 1); real Windows 31.6%, then 51% on nine hard causes |
+| Right for random people with random habits, not only for causes we thought of ([how](TESTPLAN.md#random-people-line-10)) | ❌ first 8 people ([run](https://github.com/mxuende/hitchhound/actions/runs/52096236594)): 5 could be played, 117 freezes; of 28 planted ones 11 right, 16 not sure, 1 wrong ("memory ran short" when a program was only starting). Being fixed; then 20, then 100 people |
 | Tells apart: clock, network, disk, another program | 🔧 measured on six machines |
 | Gaps in a recording make it less sure, never wrong | 🔧 |
 | Names the plug-in, input method or right-click add-on inside a program | 🔧 being built in; the experiment named 270 of 270 planted DLLs and never a wrong one in 822 freezes ([how](ETL.md)); real add-ons not tried yet |
 | Names who keeps a file locked | 🔧 being built in; the experiment named 149 of 180 and never a wrong one in 480 freezes ([how](ETL.md)); saving by replacing a file is not recognised |
-| Names the program that holds a file which the frozen program tries again and again | 🔧 not built in; the experiment was right 149 times, named nobody 31 times and never a wrong one (docs/ETL.md); saving by replacing is not recognised |
 | Names the network drive, printer or disk | ⬜ |
 | The 3 real complaints where our design would be wrong (driver of a backup drive, storage driver, folder watcher) | ⬜ |
 
@@ -29,7 +28,7 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | A freeze 10 to 30 s after the last touch of mouse or keyboard | ❌ 5 of 18 not noticed ([run](https://github.com/mxuende/hitchhound/actions/runs/52093141060)); the program now rests after 30 s instead of 6, to be repeated |
 | Somebody comes back in the middle of a freeze after nobody was there for 40 s | 🔧 scenes "-back" of the contest, running |
 | Programs that start slowly | 🔧 now judged and logged, no note yet |
-| Freezes in a row, two at once, very long ones | ✅ three Windows systems ([run](https://github.com/mxuende/hitchhound/actions/runs/52065748664)); ❌ twice a first freeze of 3 s stayed without an answer |
+| Freezes in a row, two at once, very long ones | ✅ found on three Windows systems ([run](https://github.com/mxuende/hitchhound/actions/runs/52065748664)); ❌ a first freeze of 3 s stayed without an answer twice; ❌ in a row of ten the later answers come up to 8.2 s late ([run](https://github.com/mxuende/hitchhound/actions/runs/52096817874)) |
 | A late mouse, stutter in full-screen games | ⬜ not noticed today |
 | Slow boot, slow after waking up | ⬜ 👤 |
 | Never reports a freeze that did not happen | ❌ a few in the log, none shown to the user |
@@ -43,7 +42,7 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | No wake-ups when nobody uses the computer | ✅ 0 |
 | Slows the computer by less than 1% | ✅ two runs of 100 pairs together 0.0%, two standard errors 0.36 ([1](https://github.com/mxuende/hitchhound/actions/runs/52061707990), [2](https://github.com/mxuende/hitchhound/actions/runs/52063507348); alone the second is too wide, 0.63); a job that only hands over between threads loses 7% to 15% ([how](WINDOWS.md#4-what-it-costs)); ⬜ with 5 questions a second |
 | Writes nothing to the disk | ✅ while all is well; ❌ a look into a freeze writes a temporary file of up to 24 MB and deletes it; Windows offers no way without a file ([why](WINDOWS.md#1-the-recorder)) |
-| The same cost after an hour and after a day | ⬜ |
+| The same cost after an hour and after a day | ✅ after an hour, on six machines ([run](https://github.com/mxuende/hitchhound/actions/runs/52093160493)); ⬜ after a day |
 | Battery use on laptops | 👤 |
 
 ## 4. Install, use, remove
@@ -67,7 +66,7 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | "The trouble came from inside this program" does not accuse the program itself; it may be an add-on | ✅ test `a_program_is_not_accused_of_what_an_add_on_may_have_done`; ❌ cannot name the add-on yet |
 | Quiet pages do not boast and say what cannot be noticed | ✅ test `silence_is_told_honestly` |
 | Every verdict comes with one thing to do that was proven to help | 🔧 experiments running |
-| Program names in any script, with emoji, very long, with special characters | 🔧 the reader is changed; proof on real Windows to come |
+| Program names in any script, with emoji, very long, with special characters | ✅ 120 of 120 letter for letter on three Windows systems ([run](https://github.com/mxuende/hitchhound/actions/runs/52097160352)) |
 | Dark, light, high contrast, 200% size, keyboard only, screen readers | 🔧 dark, light, letters at 200% and keyboard only: ✅ Windows Server 2025 (same run), lowest contrast 6.9. High contrast, screen readers and a real high-resolution screen are open |
 | No real product is the villain in an example | ✅ examples in the program, pictures on the front page |
 | English first, other languages as translations | ✅ front page and this list; ⬜ one text file per language in the program, so that anybody can add a language |
