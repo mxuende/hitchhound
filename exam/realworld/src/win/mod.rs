@@ -4,7 +4,6 @@ mod stage;
 mod sys;
 mod victim;
 use std::path::PathBuf;
-use windows_sys::Win32::System::Threading::*;
 
 pub fn run(args: &[String]) -> i32 {
     let option = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)).cloned();
@@ -20,8 +19,7 @@ pub fn run(args: &[String]) -> i32 {
         }
         Some(what @ ("play" | "quiet")) => {
             sys::need_console();
-            // Short work, but it must not wait behind the load it starts.
-            unsafe { SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS) };
+            println!("priorities: {}", sys::as_at_home());
             let exe = PathBuf::from(option("--program").unwrap_or("lagcam.exe".into()));
             let root = PathBuf::from(option("--root").unwrap_or(r"D:\rw".into()));
             let seed = number("--seed", 1);

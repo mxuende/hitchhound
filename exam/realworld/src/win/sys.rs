@@ -112,6 +112,31 @@ pub fn start(line: &str, dir: &Path, flags: u32) -> Result<Child, String> {
         .map_err(|e| format!("{line}: {e}"))
 }
 
+#[link(name = "ntdll", kind = "raw-dylib")]
+extern "system" {
+    fn NtSetInformationProcess(p: HANDLE, what: u32, v: *const u32, len: u32) -> i32;
+    fn NtQueryInformationProcess(p: HANDLE, what: u32, v: *mut u32, len: u32, got: *mut u32) -> i32;
+}
+/// GitHub starts everything with below-normal processor, low disk and low memory priority, and children inherit that.
+/// At home a program started by hand has none of it. Says what is in force afterwards.
+pub fn as_at_home() -> String {
+    const DISK: u32 = 33;
+    unsafe {
+        let me = GetCurrentProcess();
+        // Short work, but it must not wait behind the load it starts. Children of a HIGH process start as NORMAL.
+        SetPriorityClass(me, HIGH_PRIORITY_CLASS);
+        NtSetInformationProcess(me, DISK, &2, 4);
+        let m = MEMORY_PRIORITY_INFORMATION { MemoryPriority: MEMORY_PRIORITY_NORMAL };
+        SetProcessInformation(me, ProcessMemoryPriority, (&raw const m).cast(), std::mem::size_of_val(&m) as u32);
+        let (mut disk, mut n) = (9, 0);
+        NtQueryInformationProcess(me, DISK, &mut disk, 4, &mut n);
+        let mut m = MEMORY_PRIORITY_INFORMATION { MemoryPriority: 9 };
+        GetProcessInformation(me, ProcessMemoryPriority, (&raw mut m).cast(), std::mem::size_of_val(&m) as u32);
+        let child = ps("(Get-Process -Id $PID).PriorityClass");
+        format!("disk priority {disk} (at home 2), memory priority {} (at home 5), a child starts as {child}", m.MemoryPriority)
+    }
+}
+
 /// Runs Windows PowerShell and returns what it said.
 pub fn ps(script: &str) -> String {
     let o = Command::new("powershell.exe").args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script]).creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null()).output();
@@ -271,9 +296,11 @@ struct Shared {
     /// Follow whatever window is in front instead of a fixed one.
     front: bool,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Gap {
     pub w: Window,
+    /// Asked at once: the program may be gone later.
+    pub name: String,
     pub from: i64,
     pub to: i64,
 }
@@ -303,7 +330,7 @@ impl Prober {
                 t.open.store(0, Relaxed);
                 let to = qpc();
                 if ms(to - from) >= 60.0 {
-                    t.gaps.lock().unwrap_or_else(|e| e.into_inner()).push(Gap { w, from, to });
+                    t.gaps.lock().unwrap_or_else(|e| e.into_inner()).push(Gap { w, name: name_of(w.pid), from, to });
                 }
             }
         });
@@ -320,6 +347,6 @@ impl Prober {
         }
     }
     pub fn gaps(&self, from: i64, to: i64) -> Vec<Gap> {
-        self.s.gaps.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|g| g.to > from && g.from < to).copied().collect()
+        self.s.gaps.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|g| g.to > from && g.from < to).cloned().collect()
     }
 }

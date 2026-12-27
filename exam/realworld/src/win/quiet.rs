@@ -178,7 +178,7 @@ fn play(exe: &Path, root: &Path, seed: u64, minutes: u32) -> Result<(), String> 
     }
     println!("  not looked at: {why:?}");
     for g in real.iter().take(40) {
-        println!("  silent {:.0} ms: {} during '{}'", g.ms(), name_of(g.w.pid), doing(g.from));
+        println!("  silent {:.0} ms: {} during '{}'", g.ms(), g.name, doing(g.from));
     }
     log.iter().filter(|j| j.get("t").str() == "error").for_each(|j| println!("  ::error::our program: {}", j.get("text")));
     println!("== quiet: {:.1} minutes, {false_alarms} false alarms ({notes} of them would have been shown), {true_ones} real freezes answered, {unsure} of them with not sure", ms(end - start) / 60_000.0);
