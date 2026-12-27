@@ -142,6 +142,9 @@ pub struct Blame<'a> {
     from: Ns,
     to: Ns,
     paging_programs: Option<Vec<Prog>>,
+    swapping: Map<Prog, bool>,
+    /// By process number.
+    started: Map<u32, bool>,
     pub steps: Vec<Step>,
     child: Map<(usize, Actor, How), usize>,
     /// Thread that did the most in a step, to name a process.
@@ -185,6 +188,8 @@ impl<'a> Blame<'a> {
             from,
             to,
             paging_programs: None,
+            swapping: Map::default(),
+            started: Map::default(),
             steps: vec![Step { up: 0, who: Actor::Prog(me), how: How::Unknown, own: 0.0, guess: 0.0, soft: 0.0 }],
             child: Map::default(),
             hands: Map::default(),
@@ -1895,16 +1900,24 @@ impl<'a> Blame<'a> {
     }
 
     /// Did the program of `th` start during the recording, not long before or during the stall?
-    fn just_started(&self, th: Th) -> bool {
+    fn just_started(&mut self, th: Th) -> bool {
         let ix = self.ix;
         let pid = ix.threads[th as usize].pid;
+        if let Some(known) = self.started.get(&pid) {
+            return *known;
+        }
         let first = ix.programs[ix.prog(th) as usize].threads.iter().map(|t| &ix.threads[*t as usize]).filter(|t| t.pid == pid).filter_map(|t| t.runs.first()).map(|r| ix.runs[*r as usize].a).min();
         // it did nothing at all for a good while and then a lot: most likely it was not there
-        first.is_some_and(|f| f > ix.start.saturating_add(500 * MS) && f.saturating_add(5_000 * MS) > self.from)
+        let new = first.is_some_and(|f| f > ix.start.saturating_add(500 * MS) && f.saturating_add(5_000 * MS) > self.from);
+        self.started.insert(pid, new);
+        new
     }
 
     /// Were most of the pages that `p` waited for during the stall read back from swap space?
-    fn mostly_swap(&self, p: Prog) -> bool {
+    fn mostly_swap(&mut self, p: Prog) -> bool {
+        if let Some(known) = self.swapping.get(&p) {
+            return *known;
+        }
         let ix = self.ix;
         let (mut swap, mut other) = (0.0, 0.0);
         for t in &ix.programs[p as usize].threads {
@@ -1913,6 +1926,7 @@ impl<'a> Blame<'a> {
                 if f.2.is_some_and(|f| is_swap(&ix.text(f).to_lowercase())) { swap += ns } else { other += ns }
             }
         }
+        self.swapping.insert(p, swap > other);
         swap > other
     }
 
