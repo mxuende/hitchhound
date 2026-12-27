@@ -8,9 +8,11 @@ use std::process::{Command, Stdio};
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
 use windows_sys::Win32::Foundation::{LocalFree, HWND};
-use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
-use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
-use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SE_FILE_OBJECT};
+use windows_sys::Win32::Security::{IsWellKnownSid, WinBuiltinAdministratorsSid, WinLocalSystemSid, OWNER_SECURITY_INFORMATION, SECURITY_ATTRIBUTES};
+use windows_sys::Win32::Storage::FileSystem::*;
+use windows_sys::Win32::System::Environment::SetCurrentDirectoryW;
+use windows_sys::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows_sys::Win32::UI::Shell::{SHGetFolderPathW, ShellExecuteW, CSIDL_PROGRAM_FILES, CSIDL_WINDOWS};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -24,15 +26,122 @@ pub fn folder(csidl: u32) -> String {
     unsafe { SHGetFolderPathW(null_mut(), csidl as i32, null_mut(), 0, b.as_mut_ptr()) };
     String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(0)])
 }
-fn windows() -> String {
+pub fn windows() -> String {
     folder(CSIDL_WINDOWS)
 }
 
+/// The first thing we do: libraries are loaded from System32 only (for those we need from the start see build.rs).
+pub fn trust_only_windows() {
+    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
+}
+
+/// Leaves the folder we were started in. It may be a stick or a network drive, and what we start would look there for its files.
+pub fn leave_folder() {
+    unsafe { SetCurrentDirectoryW(wide(&format!("{}\\System32", windows())).as_ptr()) };
+}
+
+/// A new folder with rights of its own instead of those of the folder it is in. It belongs to the administrators.
+fn make_folder(path: &str, more: &str) -> Result<(), u32> {
+    unsafe {
+        let mut sd = null_mut();
+        let rules = wide(&format!("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA){more}"));
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(rules.as_ptr(), 1, &mut sd, null_mut()) == 0 {
+            return Err(last_error());
+        }
+        let a = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 };
+        let ok = CreateDirectoryW(wide(path).as_ptr(), &a);
+        let e = last_error();
+        LocalFree(sd);
+        if ok == 0 {
+            Err(e)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Settings, history and the page of this user. We write with administrator rights, so this must be a place where no ordinary
+/// program can put a link that leads us to a file of Windows, and no folder that can be moved to a network drive: in the
+/// user's own folders both can happen. The user may read here, other users may not.
+pub fn data_folder() -> PathBuf {
+    all_data().join(user_sid().unwrap_or("user".into()))
+}
+
+fn all_data() -> PathBuf {
+    PathBuf::from(folder(CSIDL_PROGRAM_FILES)).join(PRODUCT).join("data")
+}
+
+/// The same, made if it is not there yet.
+pub fn my_data_folder() -> PathBuf {
+    let (all, mine) = (all_data(), data_folder());
+    if !mine.exists() {
+        let _ = std::fs::create_dir_all(all);
+        let _ = make_folder(&mine.to_string_lossy(), &user_sid().map_or(String::new(), |s| format!("(A;OICI;FRFX;;;{s})")));
+    }
+    mine
+}
 
 /// A folder only administrators can open: a recording of the whole computer is nobody else's business.
 /// Windows creates the .etl file with the rights of its folder. A new one for every use, gone with the value:
 /// so nothing depends on what became of the last one.
 pub struct Folder(PathBuf);
+
+/// Who has a full disk asks more often than others why his computer is slow, and a look needs a file as large as the ring.
+/// So while there is plenty of room we keep a file of that size; when the disk is full it gives its place to the recording
+/// and is made again afterwards. Nothing is ever written into it, Windows only sets the room aside.
+pub struct Room {
+    file: PathBuf,
+    bytes: u64,
+}
+
+/// This much stays free on the disk whatever we do.
+pub const SPARE: u64 = 10 << 20;
+/// Only who has this much left will not miss what we set aside.
+const PLENTY: u64 = 256 << 20;
+
+impl Room {
+    pub fn new(bytes: u64) -> Room {
+        Room { file: all_data().join("room"), bytes }
+    }
+    fn free(&self) -> u64 {
+        free_bytes(&format!("{}\\Temp\\x", windows())).unwrap_or(0)
+    }
+    /// Makes the file if it is missing and if that leaves `rest` bytes free.
+    fn make(&self, rest: u64) {
+        if std::fs::metadata(&self.file).map_or(0, |m| m.len()) == self.bytes || self.free() < self.bytes + rest {
+            return;
+        }
+        let _ = std::fs::create_dir_all(all_data());
+        if !std::fs::File::create(&self.file).is_ok_and(|f| f.set_len(self.bytes).is_ok()) {
+            self.drop_it();
+        }
+    }
+    pub fn keep(&self) {
+        self.make(PLENTY);
+    }
+    /// After a look that used it: we take back what we gave, however little is left.
+    pub fn take_back(&self) {
+        self.make(0);
+    }
+    pub fn drop_it(&self) -> bool {
+        std::fs::remove_file(&self.file).is_ok()
+    }
+    /// May we write a recording now? `Ok(true)`: only because the file has given up its place. An error writes nothing.
+    pub fn ask(&self) -> Result<bool, String> {
+        let before = self.free();
+        if before >= self.bytes + SPARE {
+            return Ok(false);
+        }
+        if self.drop_it() {
+            // What was free before must stay free, or somebody else was faster.
+            if self.free() + (1 << 20) >= before + self.bytes {
+                return Ok(true);
+            }
+            self.take_back();
+        }
+        Err(format!("the system disk is full: {} MB free, a recording needs {}", before >> 20, (self.bytes + SPARE) >> 20))
+    }
+}
 
 /// Could not be deleted yet, perhaps a virus scanner was reading. Tried again by `sweep`.
 static LEFT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
@@ -57,20 +166,7 @@ pub fn farewell() {
 impl Folder {
     pub fn new() -> Result<Folder, String> {
         let folder = format!("{}\\Temp\\{PRODUCT}-{}-{}", windows(), std::process::id(), qpc());
-        unsafe {
-            let mut sd = null_mut();
-            let rules = wide("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
-            if ConvertStringSecurityDescriptorToSecurityDescriptorW(rules.as_ptr(), 1, &mut sd, null_mut()) == 0 {
-                return Err(format!("folder rights: {}", why(last_error())));
-            }
-            let a = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 };
-            let ok = CreateDirectoryW(wide(&folder).as_ptr(), &a);
-            let e = last_error();
-            LocalFree(sd);
-            if ok == 0 {
-                return Err(format!("{folder}: {}", why(e)));
-            }
-        }
+        make_folder(&folder, "").map_err(|e| format!("{folder}: {}", why(e)))?;
         OPEN.lock().unwrap_or_else(|e| e.into_inner()).push(folder.clone().into());
         Ok(Folder(folder.into()))
     }
@@ -85,6 +181,28 @@ impl Drop for Folder {
         if !remove_folder(&self.0) {
             LEFT.lock().unwrap_or_else(|e| e.into_inner()).push(self.0.clone());
         }
+    }
+}
+
+/// A real folder, no link, that belongs to the administrators. In Windows' folder for temporary files everybody may make
+/// folders, also with our name, and swap them for a link while we are deleting: then we would delete the files of others.
+/// Nobody else can change or move one of ours.
+fn is_ours(p: &Path) -> bool {
+    unsafe {
+        let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+        let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+        let h = Handle(CreateFileW(wide(&p.to_string_lossy()).as_ptr(), FILE_READ_ATTRIBUTES | READ_CONTROL, share, null(), OPEN_EXISTING, flags, null_mut()));
+        let mut info = std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>();
+        if GetFileInformationByHandle(h.0, &mut info) == 0 || info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != FILE_ATTRIBUTE_DIRECTORY {
+            return false;
+        }
+        let (mut owner, mut sd) = (null_mut(), null_mut());
+        if GetSecurityInfo(h.0, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &mut owner, null_mut(), null_mut(), null_mut(), &mut sd) != 0 {
+            return false;
+        }
+        let ours = IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0 || IsWellKnownSid(owner, WinLocalSystemSid) != 0;
+        LocalFree(sd);
+        ours
     }
 }
 
@@ -106,7 +224,7 @@ pub fn sweep() {
     let alive = |pid| open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).and_then(|h| process_path(&h)).is_some_and(|p| file_name(&p).eq_ignore_ascii_case(&me));
     for old in std::fs::read_dir(format!("{}\\Temp", windows())).into_iter().flatten().flatten() {
         let owner = folder_owner(&old.file_name().to_string_lossy(), PRODUCT);
-        if owner.is_some_and(|pid| !alive(pid)) && old.file_type().is_ok_and(|t| t.is_dir()) {
+        if owner.is_some_and(|pid| !alive(pid)) && is_ours(&old.path()) {
             remove_folder(&old.path());
         }
     }
@@ -121,11 +239,6 @@ fn run(program: &str, args: &[&str]) -> Result<(), String> {
     } else {
         Err(format!("{program}: {}", String::from_utf8_lossy(if out.stderr.is_empty() { &out.stdout } else { &out.stderr }).trim()))
     }
-}
-
-pub fn me() -> String {
-    let var = |n| std::env::var(n).unwrap_or_default();
-    format!("{}\\{}", var("USERDOMAIN"), var("USERNAME"))
 }
 
 fn target() -> PathBuf {
@@ -153,7 +266,7 @@ fn task_xml(user: &str, exe: &str, at_logon: bool) -> String {
 pub fn write_task(at_logon: bool) -> Result<(), String> {
     let folder = Folder::new()?;
     let file = folder.file("task.xml");
-    let xml = task_xml(&me(), &target().to_string_lossy(), at_logon);
+    let xml = task_xml(&user_sid().ok_or("Windows does not say who the user is")?, &target().to_string_lossy(), at_logon);
     let bytes: Vec<u8> = [0xFEFFu16].into_iter().chain(xml.encode_utf16()).flat_map(u16::to_le_bytes).collect();
     std::fs::write(&file, bytes).map_err(|e| format!("{file}: {e}"))?;
     let r = run("schtasks.exe", &["/Create", "/F", "/TN", TASK, "/XML", &file]);
@@ -193,6 +306,7 @@ fn uninstall_key() -> String {
 /// Elevated, called once. The program must live where only administrators can write: a task with highest rights
 /// that starts a file anybody can replace would hand administrator rights to every program of the user.
 pub fn install() -> Result<(), String> {
+    leave_folder();
     let to = target();
     let from = std::env::current_exe().map_err(|e| e.to_string())?;
     stop_running();
@@ -224,16 +338,20 @@ pub fn install() -> Result<(), String> {
 
 /// Removes everything, the history included.
 pub fn uninstall() -> Result<(), String> {
+    leave_folder();
     stop_running();
     let r = run("schtasks.exe", &["/Delete", "/F", "/TN", TASK]);
     let _ = run("reg.exe", &["delete", &uninstall_key(), "/f"]);
-    for f in ["settings.txt", "history.txt", crate::tray::PAGE, "advice.html"] {
-        let _ = std::fs::remove_file(crate::tray::data_folder().join(f));
+    for user in std::fs::read_dir(all_data()).into_iter().flatten().flatten() {
+        for f in ["settings.txt", "history.txt", crate::tray::PAGE, "advice.html"] {
+            let _ = std::fs::remove_file(user.path().join(f));
+        }
+        let _ = std::fs::remove_dir(user.path());
     }
-    let _ = std::fs::remove_dir(crate::tray::data_folder());
+    let _ = std::fs::remove_file(all_data().join("room"));
+    let _ = std::fs::remove_dir(all_data());
     // The running file cannot delete itself: Windows does it at the next start.
     unsafe {
-        use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
         for p in [target().as_path(), target().parent().unwrap_or(Path::new(""))] {
             MoveFileExW(wide(&p.to_string_lossy()).as_ptr(), null(), MOVEFILE_DELAY_UNTIL_REBOOT);
         }

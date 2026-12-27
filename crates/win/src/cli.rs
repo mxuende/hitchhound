@@ -35,6 +35,7 @@ slowdown --pairs N                    how much the recording slows other work do
 disk --looks N                        where the time of a look goes, and what others feel of it";
 
 pub fn run(args: &[String]) -> Result<Vec<String>, String> {
+    setup::trust_only_windows();
     // Never leave a recording behind, whatever goes wrong here. (After a kill, the next start cleans up.)
     if let Some(real) = recording_of(args.first().map(String::as_str)) {
         let before = std::panic::take_hook();
@@ -231,6 +232,10 @@ fn record(args: &[String]) -> Result<Vec<String>, String> {
 fn check() -> Result<Vec<String>, String> {
     if !elevated() {
         return Err("Windows only lets administrators record: start this from an administrator prompt.".into());
+    }
+    let strange = strange_libraries(&setup::windows());
+    if !strange.is_empty() {
+        return Err(format!("libraries that do not come from Windows are in our process: {}", strange.join(", ")));
     }
     let [ring, delays, _] = names(false);
     let s = Session::recorder(&ring, my_ring(&[]))?;

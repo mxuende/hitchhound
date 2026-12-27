@@ -14,6 +14,11 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/icon.ico");
     let var = |n: &str| std::env::var(n).unwrap_or_default();
+    if var("CARGO_CFG_TARGET_OS") == "windows" && var("CARGO_CFG_TARGET_ENV") == "msvc" {
+        // The libraries we need are looked for in System32 only, not beside the program first: a version.dll that somebody
+        // has put into the downloads folder would get administrator rights from us. (Windows 10 1607 and later.)
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+    }
     if var("CARGO_CFG_TARGET_OS") != "windows" || var("CARGO_CFG_TARGET_ARCH") != "x86_64" {
         return;
     }

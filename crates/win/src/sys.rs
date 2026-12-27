@@ -4,12 +4,14 @@ use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::*;
 use windows_sys::Win32::System::Console::*;
 use windows_sys::Win32::System::Diagnostics::Debug::CheckRemoteDebuggerPresent;
 use windows_sys::Win32::System::Power::{CallNtPowerInformation, SystemExecutionState, ES_DISPLAY_REQUIRED};
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
-use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
+use windows_sys::Win32::System::ProcessStatus::{K32EmptyWorkingSet, K32EnumProcessModules};
 use windows_sys::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount, GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
@@ -127,6 +129,44 @@ pub fn elevated() -> bool {
     }
 }
 
+/// The number of this user, as text. Unlike his name it does not come from an environment variable, which every program can change.
+pub fn user_sid() -> Option<String> {
+    let t = token(TOKEN_QUERY)?;
+    unsafe {
+        let mut b = [0u64; 32];
+        let mut n = 0;
+        if GetTokenInformation(t.0, TokenUser, b.as_mut_ptr().cast(), size_of_val(&b) as u32, &mut n) == 0 {
+            return None;
+        }
+        let mut text = null_mut();
+        if ConvertSidToStringSidW((*b.as_ptr().cast::<TOKEN_USER>()).User.Sid, &mut text) == 0 {
+            return None;
+        }
+        let len = (0..200).take_while(|i| *text.add(*i) != 0).count();
+        let s = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+        LocalFree(text.cast());
+        Some(s)
+    }
+}
+
+/// Libraries in our process that do not come from the folder of Windows. There must be none.
+pub fn strange_libraries(windows: &str) -> Vec<String> {
+    unsafe {
+        let mut all = [null_mut(); 256];
+        let mut n = 0;
+        if K32EnumProcessModules(GetCurrentProcess(), all.as_mut_ptr(), size_of_val(&all) as u32, &mut n) == 0 {
+            return vec!["unknown".into()];
+        }
+        let path = |m: HMODULE| {
+            let mut b = [0u16; 1024];
+            let n = GetModuleFileNameW(m, b.as_mut_ptr(), 1024) as usize;
+            String::from_utf16_lossy(&b[..n])
+        };
+        let home = windows.to_lowercase() + "\\";
+        all[..(n as usize / size_of::<HMODULE>()).min(256)].iter().skip(1).map(|m| path(*m)).filter(|p| !p.to_lowercase().starts_with(&home)).collect()
+    }
+}
+
 /// Switches on a right that administrators have but that is off by default.
 pub fn privilege(name: &str) -> bool {
     let Some(t) = token(TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY) else { return false };
@@ -164,6 +204,21 @@ pub fn free_bytes(file: &str) -> Option<u64> {
 pub fn open_process(pid: u32, access: u32) -> Option<Handle> {
     let h = unsafe { OpenProcess(access, 0, pid) };
     (!h.is_null()).then_some(Handle(h))
+}
+
+pub fn open_thread(tid: u32) -> Option<Handle> {
+    let h = unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, tid) };
+    (!h.is_null()).then_some(Handle(h))
+}
+
+/// How long this thread has been on a processor in its life. Windows counts in steps of about 15 ms.
+pub fn thread_cpu_ms(h: &Handle) -> Option<u64> {
+    unsafe {
+        let mut t: [FILETIME; 4] = zeroed();
+        let [a, b, kernel, user] = &mut t;
+        let ms = |f: &FILETIME| (((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64) / 10_000;
+        (GetThreadTimes(h.0, a, b, kernel, user) != 0).then(|| ms(kernel) + ms(user))
+    }
 }
 
 pub fn process_path(h: &Handle) -> Option<String> {

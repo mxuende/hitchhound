@@ -2,13 +2,12 @@
 use crate::etw::names;
 use crate::hub::{self, Cfg, Fresh, Hub, FRESH, GREW, WM_FRESH, WM_TRAY};
 use crate::logic::{grow, replace, Notes};
-use crate::setup;
+use crate::setup::{self, data_folder, my_data_folder};
 use crate::sys::*;
 use lagcam_face::{note, note_for, page, when::day_of, words, Act, Choice, Hiccup, Lang, Report, PRODUCT};
 use std::cell::RefCell;
 use std::io::Write;
 use std::mem::zeroed;
-use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
 use windows_sys::Win32::Foundation::*;
@@ -38,9 +37,6 @@ const QUIT: usize = 6;
 /// The language of Windows; the ones after it are the languages in the order of `Lang::all`.
 const LANGUAGE: usize = 100;
 
-pub fn data_folder() -> PathBuf {
-    PathBuf::from(setup::folder(CSIDL_LOCAL_APPDATA)).join(PRODUCT)
-}
 
 /// The first of the user's display languages that we speak.
 fn language_of_windows() -> Lang {
@@ -88,8 +84,7 @@ impl Settings {
         self.chosen.iter().for_each(|l| t += &format!("lang={}\n", l.code()));
         self.muted.iter().for_each(|m| t += &format!("mute={m}\n"));
         self.notes.shown.iter().for_each(|m| t += &format!("shown={m}\n"));
-        let _ = std::fs::create_dir_all(data_folder());
-        let _ = std::fs::write(data_folder().join("settings.txt"), t);
+        let _ = std::fs::write(my_data_folder().join("settings.txt"), t);
     }
 }
 
@@ -100,13 +95,12 @@ fn history() -> Vec<Hiccup> {
 
 fn rewrite(all: &[Hiccup]) {
     let text: String = all.iter().map(|h| h.to_line() + "\n").collect();
-    let _ = std::fs::write(data_folder().join("history.txt"), text);
+    let _ = std::fs::write(my_data_folder().join("history.txt"), text);
 }
 
 fn remember(new: &Fresh) {
     let h = &new.hiccup;
-    let file = data_folder().join("history.txt");
-    let _ = std::fs::create_dir_all(data_folder());
+    let file = my_data_folder().join("history.txt");
     if std::fs::metadata(&file).is_ok_and(|m| m.len() > 512 * 1024) {
         let all = history();
         rewrite(&all[all.len() / 2..]);
@@ -239,8 +233,7 @@ pub fn say(text: &str) {
 fn open_page(at: &str) {
     let Some(lang) = with(|a| a.settings.lang) else { return };
     let page = page::render(&Report { history: &history(), now: local_now(), lang });
-    let _ = std::fs::create_dir_all(data_folder());
-    let file = data_folder().join(PAGE);
+    let file = my_data_folder().join(PAGE);
     let mut open = file.clone();
     if let Err(e) = std::fs::write(&file, page) {
         return say(&e.to_string());
@@ -353,6 +346,7 @@ pub fn run(cfg: Cfg) -> Result<(), String> {
         poke();
         return Ok(());
     }
+    setup::leave_folder();
     setup::sweep();
     let hub = Hub::new(cfg);
     let settings = Settings::load();
