@@ -853,12 +853,13 @@ fn full_ring() {
         let start = 2000 + (255 - n) / 8 * 100_000;
         e.buf((n % 8) as u16, |b| {
             for i in 0..1360 {
-                let (t, tid) = (start + i * 70, (n % 8 * 1000 + i % 100) as u32);
+                let nth = |i: u64| (n % 8 * 1000 + ((255 - n) / 8 * 1360 + i) % 100) as u32;
+                let (t, tid) = (start + i * 70, nth(i));
                 b.ready(t, tid + 1, (i % 4 == 0) as u8);
                 if i % 4 == 0 {
                     b.routine(t + 5, 68, t - 1, NTFS + i);
                 }
-                b.switch(t + 10, tid, tid + 1, 5, 6);
+                b.switch(t + 10, tid, nth(i + 1), 5, 6);
                 b.ready(t + 20, tid, 0);
             }
         });

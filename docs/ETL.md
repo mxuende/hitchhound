@@ -199,4 +199,12 @@ says. The reader does not use these events.
 Damage: a test cuts, flips and overwrites bytes in 1000 files (more with `LAGCAM_ETL_ROUNDS`) and demands that nothing
 crashes and that no more comes out than can be in the file.
 
-@SPEED@
+Speed and memory, measured with nothing else running (release build, each file read three times):
+
+| file | read in | memory of the program |
+|---|---|---|
+| 110 MB, real | 58 to 62 ms and 69 to 83 ms (two files) | 1.0 to 1.1 times the file |
+| 90 MB, real | 88 to 132 ms | 1.2 times |
+| 32 MB, built with the shortest events only, 1.13 million of them | 108 ms | 79 MB, 2.5 times |
+
+For real files the time depends on how many events the reader uses, not on the size.
