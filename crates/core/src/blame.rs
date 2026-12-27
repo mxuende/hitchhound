@@ -15,6 +15,8 @@ const MS: Ns = 1_000_000;
 pub enum Actor {
     Prog(Prog),
     Driver(Str),
+    /// A file of somebody else's inside the frozen program.
+    AddOn(Str),
     Disk(u32),
     Memory,
     Network,
@@ -136,6 +138,36 @@ impl std::ops::BitOrAssign<bool> for Doubt {
     }
 }
 
+/// Whose code a thread was in.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Code {
+    Own,
+    /// Somebody else's file, and whether it was clearly called to do something, or may only stand in between.
+    AddOn(Str, bool),
+    Unclear,
+}
+
+/// The bottom of Windows: whoever sits right under it only passes on what Windows itself wanted there.
+const BASE: [&str; 5] = ["kernelbase.dll", "kernel32.dll", "win32u.dll", "ucrtbase.dll", "msvcrt.dll"];
+/// Parts of Windows that call add-ons: window hooks, right-click entries, input methods, sounds, printers.
+const CALLS_ADD_ONS: [&str; 16] = [
+    "user32.dll", "msctf.dll", "imm32.dll", "shell32.dll", "ole32.dll", "combase.dll", "comctl32.dll", "comdlg32.dll", "windows.storage.dll", "explorerframe.dll",
+    "shlwapi.dll", "propsys.dll", "winspool.drv", "winmm.dll", "oleaut32.dll", "ws2_32.dll",
+];
+/// They ask an input method, and never sleep themselves.
+const INPUT: [&str; 2] = ["msctf.dll", "imm32.dll"];
+
+/// The frozen thread was refused a file from `from` to `to`; proven is only the middle.
+#[derive(Clone, Copy)]
+struct Refusal {
+    from: Ns,
+    sure: (Ns, Ns),
+    to: Ns,
+    holder: Th,
+    /// The usual pause between two tries.
+    usual: Ns,
+}
+
 pub struct Blame<'a> {
     ix: &'a Index<'a>,
     me: Prog,
@@ -157,6 +189,11 @@ pub struct Blame<'a> {
     speeds: Map<u32, (Speed, Speed)>,
     /// How long requests of a kind (disk, writing, size) take while nobody else wants anything from the disk.
     alone: Map<(u32, bool, u32), Option<f64>>,
+    refusals: Vec<Refusal>,
+    /// Own time of the frozen thread by whose code it was in (`None`: its own), as far as anybody looked.
+    inside: Map<Option<Str>, f64>,
+    /// ... and own time for which there is no stack: all, guessed, soft.
+    unseen: Map<(usize, Actor, How), (f64, f64, f64)>,
     soft: bool,
     pokers: Map<(Th, Prog), bool>,
     /// The time in question was slept, not worked.
@@ -199,6 +236,9 @@ impl<'a> Blame<'a> {
             relations: Map::default(),
             speeds: Map::default(),
             alone: Map::default(),
+            refusals: vec![],
+            inside: Map::default(),
+            unseen: Map::default(),
             clients: Map::default(),
             many: Map::default(),
             parents: Map::default(),
@@ -214,7 +254,9 @@ impl<'a> Blame<'a> {
         b.find_parents();
         b.find_births();
         let q = Quest { asker: NOBODY, since: from, until: to, depth: 0, strict: false, owner: NOBODY, owner_depth: 0, many: Many::No };
+        b.find_refusals(victim);
         b.walk(victim, from.max(ix.start), to.min(ix.end), 0, q);
+        b.settle();
         b
     }
 
@@ -327,7 +369,7 @@ impl<'a> Blame<'a> {
         let k = w.partition_point(|w| self.ix.wakes[*w as usize].t <= r.a.saturating_add(MS / 5));
         let was = self.guessing;
         self.guessing |= self.ix.blind_for_drivers() || w.get(k).is_some_and(|w| self.ix.wakes[*w as usize].t.saturating_add(MS / 5) < r.b);
-        self.own(th, a, b, len(a, b) - stolen, How::OwnWork, at, q);
+        if self.ix.prog(th) == self.me && q.owner == NOBODY { self.compute(th, r, a, b, len(a, b) - stolen, at, q) } else { self.own(th, a, b, len(a, b) - stolen, How::OwnWork, at, q) }
         self.guessing = was;
     }
 
@@ -366,7 +408,9 @@ impl<'a> Blame<'a> {
             }
             let was = self.guessing;
             self.guessing |= wake.is_none() || wake.is_some_and(|w| w.odd);
-            let real = if known { self.goes_on(th, k) } else { None };
+            // a closer look shows every single pause of the frozen thread
+            let seen = known && q.depth == 0 && q.owner == NOBODY && by >= SPECIAL && self.seen(th, by, a, tw.min(b), tw);
+            let real = if known && !seen { self.goes_on(th, k) } else { None };
             if let Some(real) = real {
                 // only a poke: the wait went on afterwards
                 self.guessing |= !real.sure;
@@ -581,17 +625,39 @@ impl<'a> Blame<'a> {
             // a disk style wait, but no request to show for it: somebody else's request, or the system slowed it down
             return self.lost_track(at, len(a, b));
         }
-        let (what, certain) = self.outside(by, tw);
+        // the frozen thread itself: a closer look may have seen more
+        let first = q.depth == 0 && q.owner == NOBODY;
+        if first && self.refused(th, a, b, at) {
+            return self.guessing = was;
+        }
+        let stack = if first { self.stack_of_wait(th, tw) } else { None };
+        let slept = stack.is_some_and(|s| ix.text(s.call) == "NtDelayExecution");
+        let (what, certain) = if slept { (Outside::Timer, true) } else { self.outside(by, tw) };
         self.guessing |= !certain;
         match what {
             Outside::Timer => {
                 // The recording does not tell "it slept" from "something did not come within the time limit":
                 // a server that never answers, a lock that never gets free. Only a window's own timer is clear.
                 // Whoever holds a lock meanwhile is to blame for that all the same, whatever it was waiting for.
-                self.guessing |= q.owner == NOBODY && (q.depth == 0 || ix.prog(th) == self.me || self.ordered(th, q));
+                let code = stack.map(|s| self.code(s, true));
+                if let Some(Code::AddOn(file, clear)) = code {
+                    self.charge_add_on(at, file, clear, How::OwnWait, len(a, b));
+                    self.guessing = was;
+                    return;
+                }
+                // Its own code called for a single long sleep. (Many short ones may be tries to get something.)
+                let chosen = slept && code == Some(Code::Own) && len(g0, tw) >= 0.6 * len(self.from, self.to);
+                self.guessing |= q.owner == NOBODY && !chosen && (q.depth == 0 || ix.prog(th) == self.me || self.ordered(th, q));
                 let clear = std::mem::replace(&mut self.soft, true);
                 self.asleep = true;
-                self.own(th, a, b, len(a, b), How::OwnWait, at, q);
+                if first && stack.is_none() {
+                    self.own_unseen(th, a, b, len(a, b), How::OwnWait, at, q);
+                } else {
+                    if first {
+                        *self.inside.entry(None).or_default() += len(a, b);
+                    }
+                    self.own(th, a, b, len(a, b), How::OwnWait, at, q);
+                }
                 self.asleep = false;
                 self.soft = clear;
             }
@@ -892,6 +958,223 @@ impl<'a> Blame<'a> {
     fn stays_on(&self, th: Th, cpu: usize) -> bool {
         let runs = &self.ix.threads[th as usize].runs;
         runs.len() >= 5 && runs.iter().rev().take(200).all(|r| self.ix.runs[*r as usize].cpu as usize == cpu)
+    }
+
+    // ---- whose code, and who has the file: only seen in a closer look at the frozen program ---------------
+
+    /// Is there a stack for the wait of `th` that ended at `tw`? It comes with the switch that lets it run again.
+    fn stack_of_wait(&self, th: Th, tw: Ns) -> Option<&'a Stack> {
+        let (ix, me) = (self.ix, &self.ix.threads[th as usize]);
+        let k = me.runs.partition_point(|r| ix.runs[*r as usize].a < tw);
+        let at = ix.runs[*me.runs.get(k)? as usize].a;
+        let all = &ix.trace.stacks;
+        let k = all.partition_point(|s| s.t < at);
+        all[k..].iter().take_while(|s| s.t == at).find(|s| ix.by_tid.get(&s.tid) == Some(&th))
+    }
+
+    /// Is it known what this wait was? A window that waits for messages goes on with the same wait after each one.
+    fn seen(&self, th: Th, by: Th, a: Ns, b: Ns, tw: Ns) -> bool {
+        self.refusal(a, b).is_some() || self.stack_of_wait(th, tw).map(|s| self.ix.text(s.call)).is_some_and(|c| c == "NtDelayExecution" || by == TIMER && !c.is_empty() && !c.starts_with("NtUser"))
+    }
+
+    fn refusal(&self, a: Ns, b: Ns) -> Option<Refusal> {
+        self.refusals.iter().find(|r| r.from <= a.saturating_add(MS) && b <= r.to.saturating_add(MS)).copied()
+    }
+
+    /// Whose code is this? The innermost file that is no part of Windows counts.
+    fn code(&self, s: &Stack, waiting: bool) -> Code {
+        let name = |m: &crate::model::Module| self.ix.text(m.file).to_lowercase().rsplit(['\\', '/']).next().unwrap_or("").to_string();
+        for (i, m) in s.modules.iter().enumerate() {
+            let outer = s.modules.get(i + 1).map(|m| (m.part_of, name(m)));
+            let under = |list: &[&str]| outer.as_ref().is_some_and(|o| o.0 == PartOf::Windows && list.contains(&o.1.as_str()));
+            match m.part_of {
+                PartOf::Windows => {}
+                PartOf::TheProgram => return Code::Own,
+                _ if !s.complete => return Code::Unclear,
+                PartOf::Others if waiting && under(&BASE) => return Code::Unclear, // it stands in the way of a call of Windows' own
+                PartOf::Others => return Code::AddOn(m.file, !waiting || under(&CALLS_ADD_ONS)),
+                PartOf::Everywhere if !waiting => return Code::AddOn(m.file, false),
+                PartOf::Everywhere if under(&INPUT) => return Code::AddOn(m.file, false),
+                PartOf::Everywhere if under(&BASE) => {} // it only passes a call on: go on with whoever called
+                PartOf::Everywhere => return Code::Unclear,
+            }
+        }
+        Code::Unclear
+    }
+
+    /// Time that the frozen thread spent in somebody else's code.
+    fn charge_add_on(&mut self, at: usize, file: Str, clear: bool, how: How, ns: f64) {
+        let n = self.step(at, Actor::AddOn(file), how);
+        let was = self.soft;
+        self.soft |= !clear;
+        self.charge(n, NOBODY, ns);
+        self.soft = was;
+        *self.inside.entry(Some(file)).or_default() += ns;
+    }
+
+    /// Own time of the frozen thread. If no stack says whose code it was, remember that.
+    fn own_unseen(&mut self, th: Th, a: Ns, b: Ns, ns: f64, how: How, at: usize, q: Quest) {
+        let key = (at, Actor::Prog(self.me), how);
+        let now = |b: &Self| b.child.get(&key).map_or((0.0, 0.0, 0.0), |n| (b.steps[*n].own, b.steps[*n].guess, b.steps[*n].soft));
+        let before = now(self);
+        self.own(th, a, b, ns, how, at, q);
+        let after = now(self);
+        let u = self.unseen.entry(key).or_default();
+        *u = (u.0 + after.0 - before.0, u.1 + after.1 - before.1, u.2 + after.2 - before.2);
+    }
+
+    /// The closer look begins late. If all it saw was in one add-on, what came before was probably the same.
+    fn settle(&mut self) {
+        let all: f64 = self.inside.values().sum();
+        let Some((Some(file), most)) = self.inside.iter().map(|x| (*x.0, *x.1)).max_by(|x, y| x.1.total_cmp(&y.1).then(y.0.cmp(&x.0))) else { return };
+        if most < 0.9 * all {
+            return;
+        }
+        for (key, (own, guess, soft)) in std::mem::take(&mut self.unseen) {
+            let (at, _, how) = key;
+            if let Some(n) = self.child.get(&key).copied() {
+                let s = &mut self.steps[n];
+                (s.own, s.guess, s.soft) = (s.own - own, s.guess - guess, s.soft - soft);
+                let n = self.step(at, Actor::AddOn(file), how);
+                let was = std::mem::replace(&mut self.guessing, Doubt::here());
+                self.charge(n, NOBODY, own);
+                self.guessing = was;
+            }
+        }
+    }
+
+    /// Computing of a thread of the frozen program: whose code was it, as far as the samples tell?
+    fn compute(&mut self, th: Th, r: Run, a: Ns, b: Ns, ns: f64, at: usize, q: Quest) {
+        let ix = self.ix;
+        let all = &ix.trace.stacks;
+        // the stack at the very beginning of a run belongs to the wait before it
+        let k = all.partition_point(|s| s.t < a.max(r.a + 1));
+        let seen: Vec<&Stack> = all[k..].iter().take_while(|s| s.t < b).filter(|s| ix.by_tid.get(&s.tid) == Some(&th) && ix.text(s.call).is_empty()).collect();
+        if seen.is_empty() || ns <= 0.0 {
+            return if q.depth == 0 { self.own_unseen(th, a, b, ns, How::OwnWork, at, q) } else { self.own(th, a, b, ns, How::OwnWork, at, q) };
+        }
+        let mut found: Vec<(Code, f64)> = vec![];
+        for s in &seen {
+            let c = self.code(s, false);
+            match found.iter_mut().find(|f| f.0 == c) {
+                Some(f) => f.1 += 1.0,
+                None => found.push((c, 1.0)),
+            }
+        }
+        let n = seen.len() as f64;
+        if q.depth > 0 {
+            // A thread of the program worked in somebody else's code. Whose thread it is does not show.
+            let was = self.guessing;
+            self.guessing |= found.iter().any(|f| f.0 != Code::Own && f.1 > 0.3 * n);
+            self.own(th, a, b, ns, How::OwnWork, at, q);
+            self.guessing = was;
+            return;
+        }
+        // a sample stands for the time around it, not for a stretch without any
+        let mut covered = 0.0;
+        let mut last = a;
+        for t in seen.iter().map(|s| s.t).chain([b]) {
+            covered += len(last, t).min(4e6);
+            last = t;
+        }
+        let covered = (covered / len(a, b).max(1.0)).min(1.0) * ns;
+        for (c, part) in found {
+            let part = covered * part / n;
+            match c {
+                Code::AddOn(file, clear) => self.charge_add_on(at, file, clear, How::OwnWork, part),
+                _ => {
+                    *self.inside.entry(None).or_default() += part;
+                    let was = self.guessing;
+                    self.guessing |= c == Code::Unclear;
+                    self.own(th, a, b, part, How::OwnWork, at, q);
+                    self.guessing = was;
+                }
+            }
+        }
+        if ns - covered > 0.0 {
+            self.own_unseen(th, a, b, ns - covered, How::OwnWork, at, q);
+        }
+    }
+
+    /// Who has the file that the frozen thread tried again and again to open?
+    fn find_refusals(&mut self, victim: Th) {
+        let ix = self.ix;
+        let me = &ix.threads[victim as usize];
+        let run = |k: usize| ix.runs[me.runs[k] as usize];
+        for r in ix.trace.refused.iter().filter(|r| ix.by_tid.get(&r.tid) == Some(&victim) && r.from < self.to && r.to > self.from) {
+            let Some(holder) = ix.holders.get(&r.holder).copied() else { continue };
+            // the runs in which it tried
+            let first = me.runs.partition_point(|x| ix.runs[*x as usize].b < r.from);
+            let last = me.runs.partition_point(|x| ix.runs[*x as usize].a <= r.to);
+            if last < first + 3 || last > me.runs.len() {
+                continue;
+            }
+            let mut pauses: Vec<Ns> = (first + 1..last).map(|k| run(k).a.saturating_sub(run(k - 1).b)).collect();
+            pauses.sort_unstable();
+            let usual = pauses[pauses.len() / 2];
+            // the same try and the same pause as before; the closer look began late, and it ends after a few seconds
+            let same = |k: usize| {
+                let pause = run(k).a.saturating_sub(run(k - 1).b);
+                pause / 2 < usual && usual / 2 < pause && run(k).b.saturating_sub(run(k).a) < usual.max(MS)
+            };
+            let (mut from, mut to) = (r.from, r.to);
+            let mut k = first;
+            while k >= 1 && k < me.runs.len() && same(k) && run(k - 1).a.saturating_add(1_000 * MS) > r.from {
+                from = from.min(run(k - 1).a);
+                k -= 1;
+            }
+            let long = r.to.saturating_sub(r.from) > 3_500 * MS;
+            let mut k = last;
+            let mut sure = r.to;
+            while k < me.runs.len() && run(k).a.saturating_sub(run(k - 1).b) / 2 < usual && (k == last || long && same(k)) {
+                to = to.max(run(k).a);
+                if k == last {
+                    // the pause after the last refusal; the next try went well
+                    sure = to;
+                }
+                k += 1;
+            }
+            self.refusals.push(Refusal { from, sure: (r.from, sure), to, holder, usual });
+        }
+    }
+
+    /// The frozen thread paused between two tries to open a file that somebody else has.
+    fn refused(&mut self, th: Th, a: Ns, b: Ns, at: usize) -> bool {
+        let Some(r) = self.refusal(a, b) else { return false };
+        let ix = self.ix;
+        let was = self.soft;
+        self.soft |= a.saturating_add(MS) < r.sure.0 || b > r.sure.1.saturating_add(MS);
+        if ix.prog(r.holder) == self.me {
+            self.charge_me(at, How::OwnWait, len(a, b));
+            self.soft = was;
+            return true;
+        }
+        let n = self.step(at, self.actor(r.holder), How::HeldLock);
+        // Did the holder itself wait for an answer all the time? Only if a single thread of it did anything when it let go.
+        let mut active = vec![];
+        for t in &ix.programs[ix.prog(r.holder) as usize].threads {
+            let me = &ix.threads[*t as usize];
+            let k = me.runs.partition_point(|x| ix.runs[*x as usize].b < r.sure.1.saturating_sub(2 * r.usual));
+            if me.pid == ix.threads[r.holder as usize].pid && me.runs.get(k).is_some_and(|x| ix.runs[*x as usize].a <= r.sure.1) {
+                active.push((*t, k));
+            }
+        }
+        if let [(t, k)] = active[..] {
+            let runs = &ix.threads[t as usize].runs;
+            let (before, after) = (k.checked_sub(1).map(|k| ix.runs[runs[k] as usize]), ix.runs[runs[k] as usize]);
+            if let Some(before) = before.filter(|x| x.b <= a && 2 * after.a.saturating_sub(x.b) > r.to.saturating_sub(r.from)) {
+                let wake = self.woken(t, before.b, after.a, before.a).filter(|w| w.by < SPECIAL && !w.odd && ix.sort(w.by) == Sort::User && ix.prog(w.by) != ix.prog(t));
+                if wake.is_some_and(|w| self.asked(t, w.by, before.b, w.t)) {
+                    let q = Quest { asker: th, since: a, until: b, depth: 1, strict: false, owner: NOBODY, owner_depth: 0, many: Many::No };
+                    self.walk(t, a, b, n, q);
+                    self.soft = was;
+                    return true;
+                }
+            }
+        }
+        self.charge(n, r.holder, len(a, b));
+        self.soft = was;
+        true
     }
 
     /// Compares processor use during the stall with the time before it.

@@ -49,6 +49,7 @@ fn find(trace: &Trace, stall: &Stall, us: Pid, notes: &mut String) -> Verdict {
     let Some(victim) = ix.by_tid.get(&stall.victim).copied().filter(|_| stall.victim != 0) else { return nobody };
     let b = Blame::new(&ix, victim, stall.from, stall.to);
     let v = judge(&ix, &b, victim, nobody.clone(), stall, notes);
+    let v = with_biggest(v, trace, us);
     let ours = |p: Prog| {
         let p = &ix.programs[p as usize];
         is_ours(&p.name) || us != 0 && p.threads.iter().any(|t| ix.threads[*t as usize].pid == us)
@@ -69,6 +70,36 @@ fn is_ours(name: &str) -> bool {
     ["hitchhound", "lagcam"].iter().any(|n| name.strip_prefix(n).is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric())))
 }
 
+/// Memory was short: who took most of it lately? Only if one program clearly did, all its processes together: more than half
+/// of all growth, and at least a tenth of what all programs use. One that has always been large is not the reason.
+fn biggest(trace: &Trace, us: Pid) -> Option<String> {
+    if trace.memory.iter().all(|m| m.before.is_none()) {
+        return None; // nobody took a note before
+    }
+    let mut all: HashMap<String, (&str, u64, u64, bool)> = HashMap::new();
+    for m in &trace.memory {
+        // a process without a note was not there yet
+        let e = all.entry(m.name.to_lowercase()).or_insert((&m.name, 0, 0, false));
+        (e.1, e.2) = (e.1.saturating_add(m.now), e.2.saturating_add(m.before.unwrap_or(0)));
+        e.3 |= is_ours(&m.name) || us != 0 && m.pid == us;
+    }
+    let grew = |e: &(&str, u64, u64, bool)| u128::from(e.1.saturating_sub(e.2));
+    let growth: u128 = all.values().map(grew).sum();
+    let used: u128 = all.values().map(|e| u128::from(e.1)).sum();
+    all.values().find(|e| !e.3 && !e.0.is_empty() && 2 * grew(e) > growth && 10 * grew(e) >= used && used > 0).map(|e| e.0.to_string())
+}
+
+fn with_biggest(mut v: Verdict, trace: &Trace, us: Pid) -> Verdict {
+    let short = |c: &Culprit| matches!(c, Culprit::Memory { .. });
+    if short(&v.culprit) || v.shares.iter().any(|s| short(&s.0)) {
+        let biggest = biggest(trace, us);
+        for c in v.shares.iter_mut().map(|s| &mut s.0).chain([&mut v.culprit]).filter(|c| short(c)) {
+            *c = Culprit::Memory { biggest: biggest.clone() };
+        }
+    }
+    v
+}
+
 fn culprit(ix: &Index, b: &Blame, who: Actor, me: Prog) -> Culprit {
     match who {
         Actor::Prog(p) if p == me => Culprit::Itself,
@@ -82,6 +113,7 @@ fn culprit(ix: &Index, b: &Blame, who: Actor, me: Prog) -> Culprit {
             Culprit::Program { name: ix.programs[p as usize].name.clone(), pid }
         }
         Actor::Driver(m) => Culprit::Driver { module: ix.text(m).into() },
+        Actor::AddOn(m) => Culprit::AddOn { module: ix.text(m).into() },
         Actor::Disk(dev) => Culprit::SlowDisk { dev },
         Actor::Memory => Culprit::Memory { biggest: None },
         Actor::Network => Culprit::Network,
@@ -94,6 +126,7 @@ fn label(ix: &Index, who: Actor) -> String {
     match who {
         Actor::Prog(p) if !ix.programs[p as usize].name.is_empty() => ix.programs[p as usize].name.clone(),
         Actor::Driver(m) => ix.text(m).into(),
+        Actor::AddOn(m) => ix.text(m).rsplit(['\\', '/']).next().unwrap_or("").into(),
         Actor::Disk(_) => "disk".into(),
         Actor::Memory => "memory".into(),
         Actor::Network => "network".into(),

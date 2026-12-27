@@ -545,7 +545,7 @@ struct Score {
     doubt: u32,
 }
 
-fn play(worlds: u64, seed: u64, only: Option<&str>, spoil: impl Fn(&mut Trace, (Ns, Ns), u64) -> bool) -> BTreeMap<&'static str, Score> {
+fn play(worlds: u64, seed: u64, only: Option<&str>, spoil: impl Fn(&mut Trace, &Stall, u64) -> bool) -> BTreeMap<&'static str, Score> {
     let mut all: BTreeMap<&str, Score> = BTreeMap::new();
     for cause in CAUSES.iter().filter(|c| only.map_or(true, |o| c.starts_with(o))) {
         for w in 0..worlds {
@@ -556,7 +556,7 @@ fn play(worlds: u64, seed: u64, only: Option<&str>, spoil: impl Fn(&mut Trace, (
             for (k, (from, to)) in c.stalls.iter().enumerate() {
                 let mut holed = None;
                 let mut t = c.trace.clone();
-                if spoil(&mut t, (*from, *to), seed + w * 31 + k as u64) {
+                if spoil(&mut t, &Stall { victim: c.victim, from: *from, to: *to }, seed + w * 31 + k as u64) {
                     holed = Some(t);
                 }
                 let trace = holed.as_ref().unwrap_or(&c.trace);
@@ -653,8 +653,8 @@ fn holes_make_it_careful() {
 #[test]
 fn a_late_beginning_makes_nothing_wrong() {
     let only = std::env::var("ONLY").ok();
-    let all = play(number("WORLDS", 1), number("SEED", 11), only.as_deref(), |t, (from, _), seed| {
-        let begin = from.saturating_sub(Rng(seed).range(0, 400) * MS);
+    let all = play(number("WORLDS", 1), number("SEED", 11), only.as_deref(), |t, stall, seed| {
+        let begin = stall.from.saturating_sub(Rng(seed).range(0, 400) * MS);
         t.events.retain(|e| e.t >= begin);
         true
     });
@@ -667,7 +667,8 @@ fn a_late_beginning_makes_nothing_wrong() {
 #[test]
 fn a_gap_that_was_told_makes_nothing_wrong() {
     let only = std::env::var("ONLY").ok();
-    let all = play(number("WORLDS", 1), number("SEED", 17), only.as_deref(), |t, (from, to), seed| {
+    let all = play(number("WORLDS", 1), number("SEED", 17), only.as_deref(), |t, stall, seed| {
+        let (from, to) = (stall.from, stall.to);
         let mut r = Rng(seed);
         let at = from.saturating_sub(20 * MS) + r.range(0, (to - from + 40 * MS) / 1000) * 1000;
         let long = r.pick(&[20, 200, 2_000, 30_000]) * US;
@@ -679,4 +680,57 @@ fn a_gap_that_was_told_makes_nothing_wrong() {
     table(&all);
     let t = total(&all);
     assert_eq!((t.innocent, t.wrong), (0, 0));
+}
+
+/// Stacks for every wait of the frozen thread. `kind` 0: true ones, in its own code. 1: somebody else's file is in the way of
+/// every wait that has a cause of its own. 2: from other moments, and refused files of other times and threads.
+fn closer_look(t: &mut Trace, stall: &Stall, seed: u64, kind: u8) -> bool {
+    let Stall { victim, from, to } = *stall;
+    let mut text = |s: &str| {
+        t.strings.push(s.into());
+        t.strings.len() as Str - 1
+    };
+    let (sleep, wait, none) = (text("NtDelayExecution"), text("NtWaitForSingleObject"), text(""));
+    let (ntdll, base, shell) = (text("C:\\Windows\\System32\\ntdll.dll"), text("C:\\Windows\\System32\\KernelBase.dll"), text("C:\\Windows\\System32\\shell32.dll"));
+    let (app, other) = (text("C:\\App\\app.exe"), text("C:\\Keys\\keys.dll"));
+    let part = |file, part_of| Module { file, part_of };
+    let own = vec![part(ntdll, PartOf::Windows), part(base, PartOf::Windows), part(app, PartOf::TheProgram), part(ntdll, PartOf::Windows)];
+    let add_on = vec![part(ntdll, PartOf::Windows), part(base, PartOf::Windows), part(other, PartOf::Others), part(shell, PartOf::Windows), part(app, PartOf::TheProgram)];
+    let mut r = Rng(seed ^ 3);
+    let (mut by, mut out) = (None, vec![]);
+    for e in &t.events {
+        match e.kind {
+            Kind::Wake { target, by: b } if target == victim => by = Some(b),
+            Kind::Switch { next, .. } if next == victim && e.t > from => {
+                let by = by.take();
+                let clock = by == Some(Waker::Timer);
+                let modules = if kind == 0 || kind == 1 && !matches!(by, Some(Waker::Thread(_) | Waker::Driver(_))) { own.clone() } else { add_on.clone() };
+                let t = if kind == 2 { from + r.range(0, to - from) } else { e.t };
+                out.push(Stack { t, tid: victim, call: if clock { sleep } else { wait }, modules, complete: true });
+            }
+            _ => {}
+        }
+    }
+    if kind == 2 {
+        let d = to - from;
+        let holder = t.processes.iter().filter(|p| p.1.name != "app.exe").map(|p| *p.0).max().unwrap_or(0);
+        for (a, b, tid) in [(from.saturating_sub(2 * d), from.saturating_sub(d), victim), (from, from + d / 4, victim), (from, to, victim ^ 1), (to + d, to + 2 * d, victim)] {
+            t.refused.push(Refused { tid, from: a, to: b, file: none, holder });
+        }
+    }
+    out.sort_by_key(|s| s.t);
+    t.stacks = out;
+    true
+}
+
+#[test]
+fn a_closer_look_makes_nothing_wrong() {
+    let only = std::env::var("ONLY").ok();
+    for kind in 0..3 {
+        let all = play(number("WORLDS", 1), number("SEED", 23), only.as_deref(), |t, stall, seed| closer_look(t, stall, seed, kind));
+        println!("kind {kind}");
+        table(&all);
+        let t = total(&all);
+        assert_eq!((t.innocent, t.wrong), (0, 0), "kind {kind}");
+    }
 }

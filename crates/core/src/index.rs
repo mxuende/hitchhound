@@ -125,6 +125,8 @@ pub struct Index<'a> {
     pub end: Ns,
     pub threads: Vec<Thr>,
     pub by_tid: Map<Tid, Th>,
+    /// Programs that have a file open which the frozen one wants: one thread of each, by process number.
+    pub holders: Map<Pid, Th>,
     pub programs: Vec<Program>,
     pub runs: Vec<Run>,
     pub cpus: Vec<Vec<u32>>,
@@ -204,6 +206,7 @@ impl<'a> Index<'a> {
             end: ev.last().map_or(first, |e| e.t).max(first),
             threads: vec![],
             by_tid: Map::default(),
+            holders: Map::default(),
             programs: vec![],
             runs: vec![],
             cpus: vec![],
@@ -333,6 +336,12 @@ impl<'a> Index<'a> {
         }
         ix.wakes_by_drivers();
         ix.finish_io();
+        for pid in trace.refused.iter().map(|r| r.holder).filter(|p| *p != 0) {
+            // it may have done nothing at all during the recording but keep the file open
+            let known = ix.threads.iter().position(|t| t.pid == pid).map(|t| t as Th);
+            let th = known.unwrap_or_else(|| ix.add_thread(pid, &mut names));
+            ix.holders.insert(pid, th);
+        }
         ix
     }
 
