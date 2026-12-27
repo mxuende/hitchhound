@@ -13,7 +13,7 @@ use std::io::Write;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use windows_sys::Win32::Foundation::*;
@@ -90,8 +90,6 @@ struct Shared {
     bell: Handle,
     /// Time to ask the window in front.
     ask: Handle,
-    /// The thread that asks, 0 = none.
-    asker: AtomicU32,
     paused: AtomicBool,
     busy: AtomicBool,
     /// awake_clock_ms at the last resume from sleep, 0 = never.
@@ -178,7 +176,6 @@ impl Hub {
             wake: new_event(),
             bell: new_event(),
             ask: new_event(),
-            asker: AtomicU32::new(0),
             paused: AtomicBool::new(false),
             busy: AtomicBool::new(false),
             resumed: AtomicU64::new(0),
@@ -642,7 +639,7 @@ fn found_json(f: &Found) -> String {
 fn helper(hub: &Hub, hwnd: isize, file: &str, lost: [u64; 2], until: u64, saved: (u64, u64), found: &[Found]) {
     let run = || -> Result<String, String> {
         let mut c = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-        c.arg("analyze").arg(file).args(lost.map(|n| n.to_string())).arg(hub.cfg.ring.kb.to_string()).arg(until.to_string()).arg(hub.s.asker.load(Relaxed).to_string());
+        c.arg("analyze").arg(file).args(lost.map(|n| n.to_string())).arg(hub.cfg.ring.kb.to_string()).arg(until.to_string());
         c.args(found.iter().map(|f| format!("{}:{}:{}:{}:{}:{}:{}", f.pid, f.tid, f.from, f.to, f.desktop() as u8, f.asker, f.name)));
         c.stdin(std::process::Stdio::null()).creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
         c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
@@ -731,7 +728,6 @@ fn tell(hwnd: isize, fresh: Vec<Fresh>) {
 fn ask(hub: Hub) {
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
     let me = unsafe { GetCurrentThreadId() };
-    hub.s.asker.store(me, Relaxed);
     let handles = [hub.s.quit.0, hub.s.ask.0];
     while unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) } == 1 {
         let mut pid = 0;

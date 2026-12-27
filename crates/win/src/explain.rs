@@ -1,6 +1,6 @@
 //! From a saved recording to verdicts. Needs no Windows, so a recording from any machine can be examined anywhere.
 use crate::logic::{known_read, option, qpc_ms, read_stalls, ring_kb, verdict_json, Asked, MIN_MS};
-use lagcam_core::model::{Kind, Ns, Off, Stall, Sure, Tid, Trace, Verdict, Waker, Why};
+use lagcam_core::model::{Culprit, How, Kind, Ns, Off, Stall, Sure, Tid, Trace, Verdict, Waker, Why};
 use lagcam_etl::{read_with, Known, Recording};
 use std::collections::{HashMap, HashSet};
 
@@ -65,19 +65,22 @@ pub fn answered(l: &Look, a: &Asked, asker: u32) -> Option<u64> {
 /// Takes our own questions out of the recording. A window that waits for the answer of another program wakes up for our
 /// empty message, answers and goes on waiting. Without this the wait would seem to end with us, and we would be the one
 /// it waited for (seen on real Windows). The processor counts as idle for that moment, which takes some 50 millionths.
-pub fn without_us(t: &mut Trace, asker: Tid) {
+/// `us`: every thread of every process of ours, so also the tray icon and the helper of the look before.
+/// Returns how many questions were taken out.
+pub fn without_us(t: &mut Trace, us: &HashSet<Tid>) -> usize {
     const SHORT: Ns = 2_000_000;
     let mut poked: HashMap<Tid, usize> = HashMap::new(); // woken by us, not running yet: where
     let mut up: HashMap<Tid, (usize, usize, usize)> = HashMap::new(); // running: woken where, running since where, answered where
     let mut gone = HashSet::new();
+    let mut n = 0;
     for i in 0..t.events.len() {
         match t.events[i].kind {
-            Kind::Wake { target, by: Waker::Thread(by) } if by == asker => drop(poked.insert(target, i)),
+            Kind::Wake { target, by: Waker::Thread(by) } if us.contains(&by) && !us.contains(&target) => drop(poked.insert(target, i)),
             Kind::Wake { target, by } => {
                 poked.remove(&target); // somebody else woke it as well, and that counts
                 if let Waker::Thread(by) = by {
                     match up.get_mut(&by) {
-                        Some(u) if target == asker => u.2 = i,
+                        Some(u) if us.contains(&target) => u.2 = i,
                         Some(_) => drop(up.remove(&by)), // it did more than answer us
                         None => {}
                     }
@@ -90,6 +93,7 @@ pub fn without_us(t: &mut Trace, asker: Tid) {
                     if let (true, Off::Wait(_), Kind::Switch { cpu: c, prev: before, off: why, next_prio: p, .. }) = (short, off, t.events[since].kind) {
                         t.events[since].kind = Kind::Switch { cpu: c, prev: before, next: 0, off: why, next_prio: p };
                         t.events[i].kind = Kind::Switch { cpu, prev: 0, next, off: Off::Runnable, next_prio };
+                        n += 1;
                         gone.extend([woken, answered]);
                         gone.extend([(before, since), (next, i)].into_iter().filter(|x| x.0 == 0).map(|x| x.1));
                     }
@@ -104,6 +108,23 @@ pub fn without_us(t: &mut Trace, asker: Tid) {
     }
     let mut i = 0;
     t.events.retain(|_| (!gone.contains(&i), i += 1).0);
+    n
+}
+
+/// All threads of all programs of this name.
+pub fn threads_of(t: &Trace, us: &str) -> HashSet<Tid> {
+    t.threads.iter().filter(|(_, x)| t.processes.get(&x.pid).is_some_and(|p| p.name.eq_ignore_ascii_case(us))).map(|(id, _)| *id).collect()
+}
+
+/// Nobody ever waits for us: we ask, we never answer. If the engine says so all the same, somewhere in its chain, one of
+/// our questions hid the true end of a wait. (If we take the processor or the disk away, that is true and stays.)
+pub fn not_us(us: &str, v: &mut Verdict) {
+    let waited = |how: How| matches!(how, How::SlowAnswer | How::HeldLock);
+    let named = matches!(&v.culprit, Culprit::Program { name, .. } if name.eq_ignore_ascii_case(us)) && waited(v.how);
+    if named || v.chain.iter().any(|l| l.on.eq_ignore_ascii_case(us) && waited(l.how)) {
+        (v.culprit, v.how, v.sure) = (Culprit::Unknown, How::Unknown, Sure::Unsure);
+        v.chain.clear();
+    }
 }
 
 /// Whoever wants to run at the beginning of a freeze has wanted it since a little earlier: since then it stands still.
@@ -316,7 +337,7 @@ mod tests {
         let wait = Off::Wait(Why::Object);
         let clean = |events: Vec<Event>| {
             let mut t = trace(events);
-            without_us(&mut t, 7);
+            without_us(&mut t, &HashSet::from([7, 77]));
             t.events
         };
         // Thread 5 waits for 9. We (7) ask, it answers us and waits on, first on an idle processor, then instead of thread 3.
@@ -345,8 +366,29 @@ mod tests {
     }
 
     #[test]
+    fn nobody_waits_for_us() {
+        use lagcam_core::model::{Link, Process, Thread};
+        let mut t = trace(vec![]);
+        for (pid, name) in [(70, "we.exe"), (71, "WE.exe"), (80, "other.exe")] {
+            t.processes.insert(pid, Process { name: name.into(), ..Default::default() });
+            t.threads.insert(pid + 1000, Thread { pid, name: String::new() });
+        }
+        assert_eq!(threads_of(&t, "We.exe"), HashSet::from([1070, 1071]), "the helper of an earlier look as well");
+        assert_eq!(threads_of(&t, "nobody.exe"), HashSet::new());
+        let after = |name: &str, how: How, on: &str| {
+            let chain = vec![Link { who: "victim.exe".into(), on: on.into(), how, took: 5 }];
+            let mut v = Verdict { culprit: Culprit::Program { name: name.into(), pid: 1 }, how, sure: Sure::Certain, chain, shares: vec![], took: 5 };
+            not_us("we.exe", &mut v);
+            (v.culprit == Culprit::Unknown, v.sure)
+        };
+        assert_eq!(after("we.exe", How::SlowAnswer, "we.exe"), (true, Sure::Unsure));
+        assert_eq!(after("other.exe", How::HeldLock, "we.exe"), (true, Sure::Unsure), "we stand in the middle of the chain");
+        assert_eq!(after("other.exe", How::SlowAnswer, "other.exe"), (false, Sure::Certain));
+        assert_eq!(after("we.exe", How::TookProcessor, "we.exe"), (false, Sure::Certain), "we are no better than others");
+    }
+
+    #[test]
     fn one_freeze_gets_one_answer() {
-        use lagcam_core::model::{Culprit, How};
         let told = |n: usize, desktop: bool, from: u64, to: u64, sure: Sure| Told {
             n,
             desktop,

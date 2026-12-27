@@ -86,7 +86,7 @@ fn alone() -> Result<Handle, String> {
     Ok(m)
 }
 
-/// Runs in the helper process started by `hub`: file, lost events, size of the ring, time, our asking thread, then one word per freeze,
+/// Runs in the helper process started by `hub`: file, lost events, size of the ring, time, then one word per freeze,
 /// `pid:tid:from:to:desktop:asker:name`.
 /// J lines go to the log, H lines to the history.
 fn analyze(args: &[String]) -> Result<Vec<String>, String> {
@@ -106,7 +106,7 @@ fn analyze(args: &[String]) -> Result<Vec<String>, String> {
     step();
     let mut out = Vec::new();
     let mut asked = Vec::new();
-    for (n, spec) in args.iter().skip(6).enumerate() {
+    for (n, spec) in args.iter().skip(5).enumerate() {
         let f: Vec<&str> = spec.splitn(7, ':').collect();
         let num = |i: usize| f.get(i).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
         let mut a = Asked { pid: num(0) as u32, tid: num(1) as u32, from: num(2), to: num(3) };
@@ -124,12 +124,14 @@ fn analyze(args: &[String]) -> Result<Vec<String>, String> {
         }
         asked.push((n, desktop, f.get(6).unwrap_or(&"").to_string(), a));
     }
-    if let Some(asker) = args.get(5).and_then(|s| s.parse().ok()).filter(|t| *t != 0) {
-        explain::without_us(&mut r.r.trace, asker); // `answered` needed them, nobody else may see them
-    }
+    // `answered` needed our questions, nobody else may see them.
+    let me = std::env::current_exe().map(|p| file_name(&p.to_string_lossy()).to_string()).unwrap_or_default();
+    let us = explain::threads_of(&r.r.trace, &me);
+    let questions = explain::without_us(&mut r.r.trace, &us);
     let mut all = Vec::new();
     for (n, desktop, name, a) in asked {
-        let x = explain::answer(&r, &a);
+        let mut x = explain::answer(&r, &a);
+        explain::not_us(&me, &mut x.verdict);
         all.push(explain::Told { n, desktop, name, a, x, ms: began.elapsed().as_millis() });
     }
     let parent = tables::parent();
@@ -139,7 +141,7 @@ fn analyze(args: &[String]) -> Result<Vec<String>, String> {
             continue;
         }
         let (n, a, x) = (t.n, &t.a, &t.x);
-        out.push(format!("J\t{n}\t{},\"complete\":{},\"file_bytes\":{size},\"helper_peak_mb\":{:.0},\"helper_ms\":{},\"steps_ms\":{steps:?},\"helper_cpu_ms\":{},\"threads_handles_kb\":{:?},\"recording\":{{{}}}", verdict_json(&x.verdict), x.complete, peak_mb(), t.ms, my_cpu_ms(), parent, explain::summary(&r)));
+        out.push(format!("J\t{n}\t{},\"complete\":{},\"file_bytes\":{size},\"helper_peak_mb\":{:.0},\"helper_ms\":{},\"steps_ms\":{steps:?},\"helper_cpu_ms\":{},\"threads_handles_kb\":{:?},\"questions_removed\":{questions},\"recording\":{{{}}}", verdict_json(&x.verdict), x.complete, peak_mb(), t.ms, my_cpu_ms(), parent, explain::summary(&r)));
         // An empty name means the whole computer. A program that has ended is still in the recording.
         let named = || r.r.trace.processes.get(&a.pid).map_or("?".to_string(), |p| p.name.clone());
         let victim = match (t.desktop, t.name.as_str()) {
