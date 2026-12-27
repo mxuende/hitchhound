@@ -4,7 +4,6 @@ use super::stage::*;
 use super::sys::*;
 use super::victim::ACT;
 use crate::judge::answer;
-use crate::json::Json;
 use std::path::Path;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -126,7 +125,7 @@ fn play(exe: &Path, root: &Path, seed: u64, minutes: u32) -> Result<(), String> 
     println!("== quiet use, seed {seed}, {minutes} minutes");
     let c = Ctx::new(root, "quiet", seed)?;
     c.corpus()?;
-    let watcher = Watcher::start(exe, &c.dir)?;
+    let watcher = Watcher::start(exe, &c.dir, seed)?;
     let probe = Prober::new(true);
     let start = qpc();
     let mut diary: Vec<(i64, &str)> = vec![];
@@ -183,6 +182,5 @@ fn play(exe: &Path, root: &Path, seed: u64, minutes: u32) -> Result<(), String> 
     }
     log.iter().filter(|j| j.get("t").str() == "error").for_each(|j| println!("  ::error::our program: {}", j.get("text")));
     println!("== quiet: {:.1} minutes, {false_alarms} false alarms ({notes} of them would have been shown), {true_ones} real freezes answered, {unsure} of them with not sure", ms(end - start) / 60_000.0);
-    let _: Option<Json> = None;
     Ok(())
 }

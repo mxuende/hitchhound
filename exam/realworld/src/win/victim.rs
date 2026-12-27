@@ -219,9 +219,7 @@ pub fn run(args: &[String]) {
             ..std::mem::zeroed()
         };
         RegisterClassW(&c);
-        let w = CreateWindowExW(0, class.as_ptr(), wide("View").as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 60, 60, 640, 420, null_mut(), null_mut(), c.hInstance, null());
-        println!("{{\"window\":{}}}", w as isize);
-        let _ = std::io::stdout().flush();
+        CreateWindowExW(0, class.as_ptr(), wide("View").as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 60, 60, 640, 420, null_mut(), null_mut(), c.hInstance, null());
         let mut m = std::mem::zeroed();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
             TranslateMessage(&m);

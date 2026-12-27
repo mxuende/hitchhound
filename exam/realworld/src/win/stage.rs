@@ -35,6 +35,12 @@ pub fn find(pattern: &str) -> Result<String, String> {
     all.pop().ok_or(format!("nothing fits {pattern}"))
 }
 
+/// Makes Windows drop what it has cached of a file, as if the computer had just been started.
+pub fn forget(path: &Path) {
+    use std::os::windows::fs::OpenOptionsExt;
+    drop(std::fs::OpenOptions::new().read(true).custom_flags(0x2000_0000).open(path));
+}
+
 impl Ctx {
     pub fn new(root: &Path, name: &str, seed: u64) -> Result<Ctx, String> {
         let dir = root.join(format!("{name}-{seed}"));
@@ -77,7 +83,10 @@ impl Ctx {
             }
             f.write_all(&b).map_err(|e| e.to_string())?;
         }
-        f.set_len(mb << 20).and_then(|()| f.sync_all()).map_err(|e| e.to_string())
+        f.set_len(mb << 20).and_then(|()| f.sync_all()).map_err(|e| e.to_string())?;
+        drop(f);
+        forget(path);
+        Ok(())
     }
     pub fn blob(&self, name: &str, mb: u64) -> Result<String, String> {
         step(&format!("making {name}"), 240);
@@ -108,6 +117,7 @@ impl Ctx {
         let p = self.dir.join(name);
         let line = format!("{}\r\n", "The quick brown fox jumps over the lazy dog and then goes home for dinner. ".repeat(8));
         std::fs::write(&p, line.repeat((((mb << 20) as usize) / line.len()).max(5))).map_err(|e| e.to_string())?;
+        forget(&p);
         Ok(p.display().to_string())
     }
     pub fn picture(&self, name: &str, side: u32) -> Result<String, String> {
@@ -136,6 +146,28 @@ pub fn exclude(c: &Ctx, on: bool) -> Result<(), String> {
 
 pub fn post(w: &Window, m: u32, a: usize) {
     unsafe { PostMessageW(w.hwnd as _, m, a, 0) };
+}
+/// Lets a file fall into a window, as if dragged there from a folder.
+pub fn drop_file(w: &Window, path: &str) {
+    use windows_sys::Win32::System::Memory::*;
+    let name: Vec<u16> = path.encode_utf16().chain([0, 0]).collect();
+    unsafe {
+        let h = GlobalAlloc(GHND, 20 + name.len() * 2);
+        let p = GlobalLock(h) as *mut u32;
+        // DROPFILES: where the names begin, a point, not the frame, wide letters
+        for (i, v) in [20, 40, 40, 0, 1].into_iter().enumerate() {
+            p.add(i).write(v);
+        }
+        std::ptr::copy_nonoverlapping(name.as_ptr(), p.add(5).cast(), name.len());
+        GlobalUnlock(h);
+        if PostMessageW(w.hwnd as _, WM_DROPFILES, h as usize, 0) == 0 {
+            say("the window does not take the file");
+        }
+    }
+}
+/// What a .NET form wrote into its label.
+pub fn label(w: &Window) -> String {
+    child(w, "WindowsForms10.STATIC").map_or(String::new(), |h| title_of(h as _))
 }
 pub fn press_button(w: &Window, n: usize) {
     if let Some(b) = children(w).into_iter().filter(|h| class_of(*h as _).to_uppercase().contains("BUTTON")).nth(n) {
@@ -324,13 +356,14 @@ pub struct Watcher {
     pub log: PathBuf,
 }
 impl Watcher {
-    pub fn start(exe: &Path, dir: &Path) -> Result<Watcher, String> {
+    pub fn start(exe: &Path, dir: &Path, seed: u64) -> Result<Watcher, String> {
         use std::os::windows::process::CommandExt;
         use std::process::{Command, Stdio};
         step("starting our program", 60);
         let log = dir.join("answers.jsonl");
         let mut child = Command::new(exe)
-            .args(["watch", "--no-limit", "--detector", "all", "--log"])
+            // even seeds: exactly as it is installed; odd seeds: with the third way of noticing, for comparison
+            .args(["watch", "--no-limit", "--detector", if seed % 2 == 0 { "both" } else { "all" }, "--log"])
             .arg(&log)
             .creation_flags(CREATE_NEW_PROCESS_GROUP)
             .stdin(Stdio::null())
@@ -347,6 +380,13 @@ impl Watcher {
     }
     /// Ends it as a closed console would; returns its log.
     pub fn stop(mut self) -> Vec<Json> {
+        self.end();
+        std::fs::read_to_string(&self.log).unwrap_or_default().lines().filter_map(|l| Json::parse(l).ok()).collect()
+    }
+    fn end(&mut self) {
+        if matches!(self.child.try_wait(), Ok(Some(_))) {
+            return;
+        }
         step("stopping our program", 60);
         unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, self.child.id()) };
         for i in 0..300 {
@@ -363,7 +403,11 @@ impl Watcher {
             }
             sleep(100);
         }
-        std::fs::read_to_string(&self.log).unwrap_or_default().lines().filter_map(|l| Json::parse(l).ok()).collect()
+    }
+}
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        self.end();
     }
 }
 
@@ -438,14 +482,17 @@ pub fn play(name: &str, seed: u64, reps: u32, exe: &Path, root: &Path) -> Result
     let s = super::scenes::scene(name, &c)?;
     step(&format!("{name}: prepare"), 300);
     (s.prepare)(&c)?;
-    let watcher = Watcher::start(exe, &c.dir)?;
+    let watcher = Watcher::start(exe, &c.dir, seed)?;
     let job = Job::new();
-    let mut lines = vec![];
+    let mut lines = None;
     for o in &s.windows {
         let (w, l) = o.open(&c, &job)?;
         c.windows.borrow_mut().push(w);
-        lines.extend(l);
+        lines = lines.or(l);
     }
+    // Our own window keeps its own time. Asking it from outside would disturb it: a window that waits for another
+    // window is woken by every question, and answers although it is frozen.
+    let own = lines.is_some() && s.windows[0].exe.is_empty();
     let main = c.window(0);
     let opened = qpc();
     step(&format!("{name}: settling"), 120);
@@ -457,6 +504,10 @@ pub fn play(name: &str, seed: u64, reps: u32, exe: &Path, root: &Path) -> Result
         sleep(100);
     }
     let mut turns: Vec<Turn> = vec![];
+    let mut odd = None;
+    if let (true, Some(l)) = (own, &lines) {
+        l.try_iter().for_each(drop); // the line with its window number
+    }
     for rep in 0..reps {
         let first = c.rng(0, 1) == 0;
         for with in [first, !first] {
@@ -464,7 +515,9 @@ pub fn play(name: &str, seed: u64, reps: u32, exe: &Path, root: &Path) -> Result
             step(&at, 60);
             (s.before)(&c, with)?;
             let w = if s.by_window && !with { c.window(1) } else { main };
-            probe.aim(&w);
+            if !own {
+                probe.aim(&w);
+            }
             if !to_front(&w) {
                 let f = front();
                 say(&format!("not in front; {} {} '{}' is", name_of(f.pid), class_of(f.hwnd as _), title_of(f.hwnd as _)));
@@ -480,7 +533,16 @@ pub fn play(name: &str, seed: u64, reps: u32, exe: &Path, root: &Path) -> Result
             c.now();
             (s.go)(&c, &w, with, turns.len() as u32);
             let from = c.from.get();
-            if !settled(&probe, from, 100) {
+            let mut told = None;
+            if let (true, Some(l)) = (own, &lines) {
+                told = l.recv_timeout(std::time::Duration::from_secs(100)).ok().and_then(|l| Json::parse(&l).ok());
+                match &told {
+                    Some(j) if !j.get("said").str().starts_with("done") => odd = Some(j.get("said").str().to_string()),
+                    Some(_) => {}
+                    None => say("still frozen after 100 s"),
+                }
+                sleep(400);
+            } else if !settled(&probe, from, 100) {
                 say("still frozen after 100 s");
             }
             let to = qpc();
@@ -489,8 +551,11 @@ pub fn play(name: &str, seed: u64, reps: u32, exe: &Path, root: &Path) -> Result
             drop(suspect);
             (s.tidy)(&c);
             (s.after)(&c);
+            if class_of(w.hwnd as _).starts_with("WindowsForms10") && turns.len() < 2 {
+                say(&format!("the form says '{}'", label(&w)));
+            }
             let gaps = probe.gaps(from, to);
-            let freeze = gaps.iter().map(Gap::ms).fold(0.0, f64::max);
+            let freeze = if own { ms(told.as_ref().map_or(to, |j| j.get("to").int()) - from) } else { gaps.iter().map(Gap::ms).fold(0.0, f64::max) };
             if with && alive.is_some_and(|a| a == 0) {
                 say(&format!("turn {rep}: the suspect was gone before the click"));
             }
@@ -502,10 +567,12 @@ pub fn play(name: &str, seed: u64, reps: u32, exe: &Path, root: &Path) -> Result
     }
     drop(hand);
     let log = watcher.stop();
-    let said: Vec<String> = lines.iter().flat_map(|l| l.try_iter().collect::<Vec<_>>()).filter(|l| l.contains("\"said\"")).collect();
-    if let Some(l) = said.iter().find(|l| !l.contains("\"said\":\"done")) {
+    if let Some(l) = odd {
         say(&format!("the window said {l}"));
     }
+    // Some programs hand their window over to a copy that was there before; close politely, then end what is ours.
+    c.windows.borrow().iter().for_each(|w| post(w, WM_CLOSE, 0));
+    sleep(500);
     drop(job);
     step("removing the scene", 120);
     sleep(500);
@@ -526,7 +593,6 @@ fn report(name: &str, seed: u64, cast: &Cast, turns: &[Turn], log: &[Json]) -> T
     let mut used = vec![false; stalls.len()];
     for x in turns {
         let victim = name_of_log(log, x.w.pid);
-        let e = expected(t, x.with, x.freeze, tally.without);
         let mut mine: Vec<(usize, Answer)> = vec![];
         for (i, j) in stalls.iter().enumerate() {
             if j.get("victim").get("pid").int() == i64::from(x.w.pid) && !j.get("desktop").bool() && overlaps(j, x.from, x.to) {
@@ -534,12 +600,13 @@ fn report(name: &str, seed: u64, cast: &Cast, turns: &[Turn], log: &[Json]) -> T
                 mine.push((i, answer(j)));
             }
         }
+        let e = expected(t, x.with, x.freeze, tally.without, !mine.is_empty());
         let mark_of = |a: Option<&Answer>| mark(cast, e, a, &victim);
         // Every verdict would be shown to the user: a wrong one counts even if an earlier one was right.
         let a = mine.iter().map(|m| &m.1).find(|a| mark_of(Some(a)).bad()).or(mine.first().map(|m| &m.1));
         let m = mark_of(a);
         if e == Truth::NoFreeze && !m.bad() {
-            println!("  {{\"scene\":\"{name}\",\"rep\":{},\"with\":{},\"freeze_ms\":{:.0},\"answer\":\"{}\"}}", x.rep, x.with, x.freeze, a.map_or("silence", |a| &a.who));
+            println!("  {{\"scene\":\"{name}\",\"rep\":{},\"with\":{},\"freeze_ms\":{:.0},\"answer\":\"{}\"}}", x.rep, x.with, x.freeze, a.map_or("silence".into(), |a| format!("{} ({}) {}", a.who, a.sure, a.chain)));
             continue;
         }
         tally.marks.push(m);

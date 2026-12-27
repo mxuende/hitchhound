@@ -53,8 +53,9 @@ pub fn truth(with: &[f64], without: &[f64]) -> Truth {
 }
 
 /// One freeze: how long the window was silent in truth, and who may be named for it.
-pub fn expected(t: Truth, with: bool, freeze_ms: f64, without_median: f64) -> Truth {
-    if freeze_ms < FREEZE_MS {
+/// Around 200 ms our clock and the program's differ by a frame or two: then it may speak or be silent, but not name the wrong one.
+pub fn expected(t: Truth, with: bool, freeze_ms: f64, without_median: f64, answered: bool) -> Truth {
+    if freeze_ms < if answered { 0.65 } else { 1.1 } * FREEZE_MS {
         Truth::NoFreeze
     } else if !with {
         Truth::Base
@@ -195,11 +196,13 @@ mod tests {
 
     #[test]
     fn single_freezes() {
-        assert_eq!(expected(Truth::Suspect, true, 300.0, 20.0), Truth::Suspect);
-        assert_eq!(expected(Truth::Suspect, true, 150.0, 20.0), Truth::NoFreeze);
-        assert_eq!(expected(Truth::Suspect, false, 300.0, 20.0), Truth::Base);
-        assert_eq!(expected(Truth::NoFreeze, true, 300.0, 20.0), Truth::Suspect);
-        assert_eq!(expected(Truth::NoFreeze, true, 300.0, 110.0), Truth::Unclear);
+        assert_eq!(expected(Truth::Suspect, true, 300.0, 20.0, true), Truth::Suspect);
+        assert_eq!(expected(Truth::Suspect, true, 120.0, 20.0, true), Truth::NoFreeze);
+        assert_eq!(expected(Truth::Suspect, true, 195.0, 20.0, true), Truth::Suspect);
+        assert_eq!(expected(Truth::Suspect, true, 205.0, 20.0, false), Truth::NoFreeze);
+        assert_eq!(expected(Truth::Suspect, false, 300.0, 20.0, true), Truth::Base);
+        assert_eq!(expected(Truth::NoFreeze, true, 300.0, 20.0, true), Truth::Suspect);
+        assert_eq!(expected(Truth::NoFreeze, true, 300.0, 110.0, true), Truth::Unclear);
     }
 
     #[test]

@@ -10,9 +10,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const ALL: &[&str] = &[
     "defender-unpack", "defender-launch", "defender-scan-own", "defender-scan-disk", "archive-cpu", "archive-own", "tar-cpu", "compiler-cpu",
-    "browser-cpu", "copy-disk", "archive-disk", "busy-file", "installer-lock", "hung-neighbour", "wmi-hammer", "tool-wait", "share-gone",
+    "browser-cpu", "archive-high", "copy-disk", "archive-disk", "busy-file", "installer-lock", "hung-neighbour", "wmi-hammer", "tool-wait", "share-gone",
     "share-look", "web-dead", "printer-gone", "notepad-wrap", "notepad-wrap-busy", "paint-invert", "regedit-refresh", "dism-cpu", "index-own",
     "save-own", "form-own-busy", "explorer-copy", "memory-leak",
+    "notepad-open-copy", "page-blocks", "explorer-dead-icons", "explorer-big-folder", "wmi-verify",
 ];
 
 const SELF: &[&str] = &["itself"];
@@ -47,7 +48,7 @@ pub fn scene(name: &str, c: &Ctx) -> Result<Scene, String> {
             }
         }
         "defender-launch" => {
-            let src = find(r"C:\hostedtoolcache\windows\go\*\x64\bin\gofmt.exe")?;
+            let src = find(r"C:\hostedtoolcache\windows\go\*\x64\bin\go.exe")?;
             Scene {
                 prepare: Box::new(move |c| {
                     exclude(c, true)?;
@@ -55,23 +56,23 @@ pub fn scene(name: &str, c: &Ctx) -> Result<Scene, String> {
                     (1..60u64).try_for_each(|i| std::fs::write(c.dir.join(format!("{i}.exe")), [&b[..], &(qpc() as u64 + i).to_le_bytes()].concat())).map_err(|e| e.to_string())
                 }),
                 before: Box::new(|c, with| exclude(c, !with)),
-                ..same(format!("runnew|{d}|-h"), Cast { suspect: DEFENDER, base: &["itself", "#new"], through: &["csrss.exe"] }, nobody())
+                ..same(format!("runnew|{d}|version"), Cast { suspect: DEFENDER, base: &["itself", "#new"], through: &["csrss.exe"] }, nobody())
             }
         }
         "defender-scan-own" => same(format!("cpu|{}", pick(400, 900)), Cast { suspect: DEFENDER, base: SELF, through: &[] }, load(1, format!("{SCAN}{}", c.corpus()?), NORMAL)),
         "defender-scan-disk" => {
             let blob = c.blob("own.bin", 1500)?;
-            same(format!("read|{blob}|{}|{}", pick(20, 60), pick(16, 128)), Cast { suspect: DEFENDER, base: &["itself", "disk"], through: &[] }, load(1, format!("{SCAN}{}", c.corpus()?), NORMAL))
+            same(format!("read|{blob}|{}|{}", pick(100, 250), pick(16, 128)), Cast { suspect: DEFENDER, base: &["itself", "disk"], through: &[] }, load(1, format!("{SCAN}{}", c.corpus()?), NORMAL))
         }
         // ---- processors ----
         "archive-cpu" => {
-            let n = pick(4, 7) as usize;
-            same(format!("cpu|{}", pick(70, 95)), Cast { suspect: &["7z.exe"], base: SELF, through: &[] }, load(n, format!("{zip} a -mx{} -mmt4 {d}\\#.7z {}", pick(5, 9), c.corpus()?), NORMAL))
+            let n = pick(6, 9) as usize;
+            same(format!("cpu|{}", pick(250, 350)), Cast { suspect: &["7z.exe"], base: SELF, through: &[] }, load(n, format!("{zip} a -mx{} -mmt4 {d}\\#.7z {}", pick(5, 9), c.corpus()?), NORMAL))
         }
         "archive-own" => same(format!("cpu|{}", pick(400, 900)), Cast { suspect: &["7z.exe"], base: SELF, through: &[] }, load(1, format!("{zip} a -mx9 -mmt4 {d}\\#.7z {}", c.corpus()?), LOW)),
         "tar-cpu" => {
-            let n = pick(12, 20) as usize;
-            same(format!("cpu|{}", pick(70, 95)), Cast { suspect: &["tar.exe"], base: SELF, through: &[] }, load(n, format!("tar.exe -cjf {d}\\#.tbz {}", c.corpus()?), NORMAL))
+            let n = pick(24, 36) as usize;
+            same(format!("cpu|{}", pick(250, 350)), Cast { suspect: &["tar.exe"], base: SELF, through: &[] }, load(n, format!("tar.exe -cjf {d}\\#.tbz {}", c.corpus()?), NORMAL))
         }
         "compiler-cpu" => {
             let src = std::env::current_dir().map_err(|e| e.to_string())?.join(r"crates\etl\src\lib.rs");
@@ -80,15 +81,17 @@ pub fn scene(name: &str, c: &Ctx) -> Result<Scene, String> {
                 return Err("start me in the repository".into());
             }
             let line = format!("rustc.exe --edition 2021 -O -C codegen-units=16 --crate-type rlib --crate-name lagcam_core --out-dir {d}\\o# {}", core.display());
-            same(format!("cpu|{}", pick(70, 95)), Cast { suspect: &["rustc.exe", "link.exe", "cargo.exe"], base: SELF, through: &[] }, load(pick(12, 18) as usize, line, NORMAL))
+            same(format!("cpu|{}", pick(250, 350)), Cast { suspect: &["rustc.exe", "link.exe", "cargo.exe"], base: SELF, through: &[] }, load(pick(24, 32) as usize, line, NORMAL))
         }
         "browser-cpu" => {
             let page = c.dir.join("busy.html");
-            let n = pick(12, 18);
+            let n = pick(26, 40);
             std::fs::write(&page, format!("<script>const b=new Blob(['let x=1;while(1){{x=Math.sin(x)+1}}']);for(let i=0;i<{n};i++)new Worker(URL.createObjectURL(b))</script>busy")).map_err(|e| e.to_string())?;
             let line = format!(r#""C:\Program Files\Google\Chrome\Application\chrome.exe" --no-first-run --no-default-browser-check --user-data-dir={d}\chrome --window-position=700,500 --window-size=500,300 file:///{}"#, page.display().to_string().replace('\\', "/"));
-            Scene { lead: 6_000, ..same(format!("cpu|{}", pick(70, 95)), Cast { suspect: &["chrome.exe"], base: SELF, through: &[] }, once(line, NORMAL)) }
+            Scene { lead: 6_000, ..same(format!("cpu|{}", pick(250, 350)), Cast { suspect: &["chrome.exe"], base: SELF, through: &[] }, once(line, NORMAL)) }
         }
+        // People do start their packers with high priority, to "make it faster".
+        "archive-high" => same(format!("cpu|{}", pick(40, 90)), Cast { suspect: &["7z.exe"], base: SELF, through: &[] }, load(2, format!("{zip} a -mx9 -mmt4 {d}\\#.7z {}", c.corpus()?), HIGH)),
         "dism-cpu" => Scene {
             lead: 12_000,
             ..same(format!("cpu|{}", pick(300, 600)), Cast { suspect: &["tiworker.exe", "dism.exe", "dismhost.exe", "trustedinstaller.exe"], base: SELF, through: &[] }, load(1, "dism.exe /Online /Cleanup-Image /ScanHealth".into(), NORMAL))
@@ -107,13 +110,13 @@ pub fn scene(name: &str, c: &Ctx) -> Result<Scene, String> {
         // ---- the disk ----
         "copy-disk" => {
             let (own, src) = (c.blob("own.bin", 1500)?, c.blobs("many", 8, 400)?);
-            Scene { lead: 1_500, ..same(format!("read|{own}|{}|{}", pick(12, 30), pick(16, 64)), Cast { suspect: &["robocopy.exe"], base: &["itself", "disk"], through: &[] }, load(1, format!("robocopy.exe {src} {d}\\copy# /MT:32 /J /IS /IT"), NORMAL)) }
+            Scene { lead: 1_500, ..same(format!("read|{own}|{}|{}", pick(2, 5), pick(16, 64)), Cast { suspect: &["robocopy.exe"], base: &["itself", "disk"], through: &[] }, load(1, format!("robocopy.exe {src} {d}\\copy# /MT:32 /J /IS /IT"), NORMAL)) }
         }
         "archive-disk" => {
             let (own, src) = (c.blob("own.bin", 1500)?, c.blobs("many", 8, 400)?);
-            Scene { lead: 1_500, ..same(format!("read|{own}|{}|{}", pick(12, 30), pick(16, 64)), Cast { suspect: &["7z.exe"], base: &["itself", "disk"], through: &[] }, load(3, format!("{zip} a -mx0 -ssw {d}\\#.7z {src}"), NORMAL)) }
+            Scene { lead: 1_500, ..same(format!("read|{own}|{}|{}", pick(2, 5), pick(16, 64)), Cast { suspect: &["7z.exe"], base: &["itself", "disk"], through: &[] }, load(3, format!("{zip} a -mx0 -ssw {d}\\#.7z {src}"), NORMAL)) }
         }
-        "save-own" => same(format!("save|{d}\\letter|{}|{}", pick(150, 300), pick(64, 256)), Cast { suspect: &["7z.exe"], base: &["itself", "disk"], through: &[] }, load(1, format!("{zip} a -mx9 -mmt2 {d}\\#.7z {}", c.corpus()?), LOW)),
+        "save-own" => same(format!("save|{d}\\letter|{}|{}", pick(900, 1500), pick(64, 256)), Cast { suspect: &["7z.exe"], base: &["itself", "disk"], through: &[] }, load(1, format!("{zip} a -mx9 -mmt2 {d}\\#.7z {}", c.corpus()?), LOW)),
         "explorer-copy" => {
             let (own, src) = (c.blob("own.bin", 1500)?, c.blobs("many", 8, 400)?);
             let script = format!("(New-Object -ComObject Shell.Application).NameSpace('{d}').CopyHere('{src}', 16); Start-Sleep 30");
@@ -121,7 +124,7 @@ pub fn scene(name: &str, c: &Ctx) -> Result<Scene, String> {
             Scene {
                 lead: 4_000,
                 after: Box::new(|c| drop(std::fs::remove_dir_all(c.dir.join("many")))),
-                ..same(format!("read|{own}|{}|{}", pick(12, 30), pick(16, 64)), Cast { suspect: &["explorer.exe", "dllhost.exe", "powershell.exe"], base: &["itself", "disk"], through: &[] }, once(format!("powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File {d}\\copy.ps1"), NORMAL))
+                ..same(format!("read|{own}|{}|{}", pick(2, 5), pick(16, 64)), Cast { suspect: &["explorer.exe", "dllhost.exe", "powershell.exe"], base: &["itself", "disk"], through: &[] }, once(format!("powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File {d}\\copy.ps1"), NORMAL))
             }
         }
         // ---- somebody has it, somebody is busy ----
@@ -137,11 +140,11 @@ pub fn scene(name: &str, c: &Ctx) -> Result<Scene, String> {
         }
         // The window tells everybody that a setting changed; Notepad, behind it, is busy with a huge text.
         "hung-neighbour" => {
-            let (big, small) = (c.letter("huge.txt", pick(9, 16))?, c.letter("small.txt", 0)?);
+            let (big, small) = (c.letter("huge.txt", pick(1, 4))?, c.letter("small.txt", 0)?);
             Scene {
                 windows: vec![Opened::view("tell", "tell"), Opened::app("notepad.exe", &format!("notepad.exe {big}"), "Notepad"), Opened::app("notepad.exe", &format!("notepad.exe {small}"), "Notepad")],
                 go: Box::new(|c, w, with, _| {
-                    post(&c.window(if with { 1 } else { 2 }), WM_COMMAND, WRAP);
+                    wrap(&c.window(if with { 1 } else { 2 }));
                     sleep(150);
                     post(w, ACT, 0);
                 }),
@@ -152,9 +155,9 @@ pub fn scene(name: &str, c: &Ctx) -> Result<Scene, String> {
         }
         "wmi-hammer" => Scene {
             lead: 8_000,
-            suspect: load(pick(8, 14) as usize, r#"pwsh.exe -NoProfile -Command "while (1) { Get-CimInstance Win32_Process | Out-Null }""#.into(), NORMAL),
+            suspect: load(pick(8, 14) as usize, r#"pwsh.exe -NoProfile -Command "while (1) { Get-CimInstance Win32_Service | Out-Null }""#.into(), NORMAL),
             go: Box::new(|_, w, _, _| press_button(w, 0)),
-            ..form("Get-WmiObject Win32_Process -Filter 'ProcessId=4'", "1", Cast { suspect: &["pwsh.exe"], base: &["itself", "wmiprvse.exe"], through: &["wmiprvse.exe", "svchost.exe"] })
+            ..form("Get-WmiObject Win32_Service", "1", Cast { suspect: &["pwsh.exe"], base: &["itself", "wmiprvse.exe"], through: &["wmiprvse.exe", "svchost.exe"] })
         },
         "tool-wait" => two("run|powershell.exe|-NoProfile -Command 1", "rest|1", Cast { suspect: &["powershell.exe", "itself"], base: SELF, through: &[] }),
         // ---- the network ----
@@ -178,12 +181,12 @@ pub fn scene(name: &str, c: &Ctx) -> Result<Scene, String> {
         "printer-gone" => two(r"printer|\\192.0.2.#\laser", r"look|C:\Windows\win.ini", Cast { suspect: &["network"], base: SELF, through: &["spoolsv.exe"] }),
         // ---- programs that freeze themselves ----
         "notepad-wrap" | "notepad-wrap-busy" => {
-            let (big, small) = (c.letter("huge.txt", pick(3, 9))?, c.letter("small.txt", 0)?);
+            let (big, small) = (c.letter("huge.txt", pick(1, 4))?, c.letter("small.txt", 0)?);
             let own = name == "notepad-wrap";
             let line = format!("notepad.exe {big}");
             Scene {
                 windows: if own { vec![Opened::app("notepad.exe", &line, "Notepad"), Opened::app("notepad.exe", &format!("notepad.exe {small}"), "Notepad")] } else { vec![Opened::app("notepad.exe", &line, "Notepad")] },
-                go: Box::new(|_, w, _, _| post(w, WM_COMMAND, WRAP)),
+                go: Box::new(|_, w, _, _| wrap(w)),
                 suspect: if own { nobody() } else { load(1, format!("{zip} a -mx9 -mmt4 {d}\\#.7z {}", c.corpus()?), LOW) },
                 cast: if own { Cast { suspect: SELF, base: SELF, through: &[] } } else { Cast { suspect: &["7z.exe"], base: SELF, through: &[] } },
                 by_window: own,
@@ -191,7 +194,7 @@ pub fn scene(name: &str, c: &Ctx) -> Result<Scene, String> {
             }
         }
         "paint-invert" => {
-            let (big, small) = (c.picture("big.bmp", 12_000)?, c.picture("small.bmp", 200)?);
+            let (big, small) = (c.picture("big.bmp", pick(6_000, 8_000) as u32)?, c.picture("small.bmp", 200)?);
             Scene {
                 windows: vec![Opened::app("mspaint.exe", &format!("mspaint.exe {big}"), "MSPaintApp"), Opened::app("mspaint.exe", &format!("mspaint.exe {small}"), "MSPaintApp")],
                 go: Box::new(|_, _, _, _| press(&[VK_CONTROL, VK_SHIFT, b'I' as u16])),
@@ -200,17 +203,76 @@ pub fn scene(name: &str, c: &Ctx) -> Result<Scene, String> {
                 ..Scene::default()
             }
         }
+        // A new text every time, so that it has to come from the disk.
+        "notepad-open-copy" => {
+            let src = c.blobs("many", 8, 400)?;
+            let mb = pick(1, 2);
+            let texts: Result<Vec<String>, String> = (0..40).map(|i| c.letter(&format!("letter{i}.txt"), mb)).collect();
+            let texts = texts?;
+            Scene {
+                windows: vec![Opened::app("notepad.exe", "notepad.exe", "Notepad")],
+                go: Box::new(move |_, w, _, turn| drop_file(w, &texts[turn as usize % texts.len()])),
+                suspect: load(1, format!("robocopy.exe {src} {d}\\copy# /MT:32 /J /IS /IT"), NORMAL),
+                lead: 1_500,
+                cast: Cast { suspect: &["robocopy.exe"], base: &["itself", "disk"], through: &[] },
+                ..Scene::default()
+            }
+        }
+        // The page is busy, the browser's window is not: nothing to report. If something is said, then the browser itself.
+        "page-blocks" => {
+            let page = c.dir.join("block.html");
+            std::fs::write(&page, "<body>press<script>onkeydown=e=>{const t=Date.now();if(e.key=='a')while(Date.now()-t<2000);document.body.append(e.key)}</script>").map_err(|e| e.to_string())?;
+            let line = format!(r#""C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --no-first-run --no-default-browser-check --user-data-dir={d}\edge --app=file:///{}"#, page.display().to_string().replace('\\', "/"));
+            Scene {
+                windows: vec![Opened::app("msedge.exe", &line, "Chrome_WidgetWin_1")],
+                go: Box::new(|_, _, with, _| (0..4).for_each(|_| { press(&[if with { b'A' } else { b'B' } as u16]); sleep(150) })),
+                cast: Cast { suspect: SELF, base: SELF, through: &[] },
+                ..Scene::default()
+            }
+        }
+        // Shortcuts whose picture lies on a computer that is gone; one computer per file, because Windows remembers the dead ones.
+        "explorer-dead-icons" | "explorer-big-folder" => {
+            let (bad, good) = (c.dir.join("folder"), c.dir.join("other"));
+            let dead = name == "explorer-dead-icons";
+            let _ = (std::fs::create_dir_all(&bad), std::fs::create_dir_all(&good));
+            for i in 0..if dead { 0 } else { pick(15_000, 25_000) } {
+                std::fs::write(bad.join(format!("picture {i}.txt")), "x").map_err(|e| e.to_string())?;
+            }
+            for i in 0..5 {
+                std::fs::write(good.join(format!("picture {i}.txt")), "x").map_err(|e| e.to_string())?;
+            }
+            Scene {
+                windows: vec![Opened::app("explorer.exe", &format!("explorer.exe {}", bad.display()), "CabinetWClass"), Opened::app("explorer.exe", &format!("explorer.exe {}", good.display()), "CabinetWClass")],
+                before: Box::new(move |c, with| {
+                    let n = c.rng(20, 250);
+                    if dead && with {
+                        std::fs::write(bad.join(format!("site {}.url", qpc())), format!("[InternetShortcut]\r\nURL=http://example.com/\r\nIconFile=\\\\192.0.2.{n}\\pictures\\site.ico\r\nIconIndex=0\r\n")).map_err(|e| e.to_string())?;
+                    }
+                    Ok(())
+                }),
+                go: Box::new(|_, _, _, _| press(&[VK_F5])),
+                cast: Cast { suspect: if dead { &["network"] } else { SELF }, base: SELF, through: &[] },
+                by_window: true,
+                ..Scene::default()
+            }
+        }
+        // Checking the WMI database holds up everybody who asks WMI.
+        "wmi-verify" => Scene {
+            lead: 600,
+            suspect: load(2, r"C:\Windows\System32\wbem\winmgmt.exe /verifyrepository".into(), NORMAL),
+            go: Box::new(|_, w, _, _| press_button(w, 0)),
+            ..form("Get-WmiObject Win32_LogicalDisk", "1", Cast { suspect: &["winmgmt.exe"], base: &["itself", "wmiprvse.exe"], through: &["wmiprvse.exe", "svchost.exe"] })
+        },
         "regedit-refresh" => Scene {
             // Opens at the last key; `*` unfolds everything below it, F5 reads it all again.
             prepare: Box::new(|_| {
-                say(&ps(r"New-Item -Force HKCU:\Software\Microsoft\Windows\CurrentVersion\Applets\Regedit | Out-Null; Set-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Applets\Regedit LastKey 'Computer\HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'"));
+                say(&ps(r"New-Item -Force HKCU:\Software\Microsoft\Windows\CurrentVersion\Applets\Regedit | Out-Null; Set-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Applets\Regedit LastKey 'Computer\HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID'"));
                 Ok(())
             }),
             windows: vec![Opened::app("regedit.exe", "regedit.exe /m", "RegEdit_RegEdit")],
-            opened: Box::new(|_, w| {
-                let Some(tree) = child(w, "SysTreeView32") else { return };
-                unsafe { PostMessageW(tree as _, WM_KEYDOWN, VK_MULTIPLY as usize, 0) };
-                sleep(8_000);
+            opened: Box::new(|_, _| {
+                press(&[VK_MULTIPLY]);
+                sleep(30_000);
             }),
             go: Box::new(|_, _, with, _| press(&[if with { VK_F5 } else { VK_F24 }])),
             cast: Cast { suspect: SELF, base: SELF, through: &[] },
@@ -219,7 +281,7 @@ pub fn scene(name: &str, c: &Ctx) -> Result<Scene, String> {
         "form-own-busy" => Scene {
             suspect: load(1, format!("{zip} a -mx9 -mmt4 {d}\\#.7z {}", c.corpus()?), LOW),
             go: Box::new(|_, w, _, _| press_button(w, 0)),
-            ..form("$s = 0; foreach ($i in 1..250000) { $s += $i * 3 }", "1", Cast { suspect: &["7z.exe"], base: SELF, through: &[] })
+            ..form("$s = 0; foreach ($i in 1..3000000) { $s += $i * 3 }", "1", Cast { suspect: &["7z.exe"], base: SELF, through: &[] })
         },
         "memory-leak" => {
             let js = c.dir.join("leak.js");
@@ -230,5 +292,8 @@ pub fn scene(name: &str, c: &Ctx) -> Result<Scene, String> {
     })
 }
 
-/// Notepad's menu entry "Word wrap".
-const WRAP: usize = 32;
+/// Notepad's menu entry "Word wrap", twice: only one of the two directions is slow, so every turn has the slow one once.
+fn wrap(w: &Window) {
+    post(w, WM_COMMAND, 32);
+    post(w, WM_COMMAND, 32);
+}

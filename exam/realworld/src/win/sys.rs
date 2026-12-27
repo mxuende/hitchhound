@@ -93,6 +93,7 @@ impl Job {
 /// How a program is started: hidden console, normal or lower priority.
 pub const NORMAL: u32 = CREATE_NO_WINDOW;
 pub const LOW: u32 = CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS;
+pub const HIGH: u32 = CREATE_NO_WINDOW | HIGH_PRIORITY_CLASS;
 
 /// `line` is a command line as one would type it; the program is its first word.
 pub fn start(line: &str, dir: &Path, flags: u32) -> Result<Child, String> {
@@ -257,7 +258,7 @@ pub fn nudge(dx: i32, dy: i32) {
 
 // ---- the truth about a freeze ------------------------------------------------------------
 
-/// Asks a window fifty times a second whether it still answers, from a thread nobody can hold up,
+/// Asks a window again and again whether it still answers, from a thread nobody can hold up,
 /// and notes every silence of 60 ms or more.
 pub struct Prober {
     s: std::sync::Arc<Shared>,
@@ -290,7 +291,7 @@ impl Prober {
         std::thread::spawn(move || {
             unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
             loop {
-                sleep(15);
+                sleep(if t.front { 15 } else { 30 });
                 let w = if t.front { front() } else { owner(t.window.load(Relaxed) as HWND) };
                 if w.tid == 0 {
                     continue;
