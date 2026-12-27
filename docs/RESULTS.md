@@ -141,3 +141,37 @@ Run: https://github.com/mxuende/hitchhound/actions/runs/52093141060, version 5b1
 * The right program is found but not said for certain whenever it computes while others wait for its answer (22 of 22). When it only waits, the answer is certain (18 of 18).
 * A hung window with the mouse moving: every message wakes the waiting window for a moment, and we take that for the end of the wait.
 * The 5 not noticed happened when nobody had touched mouse or keyboard for over 14 seconds. We go quiet then on purpose. From now on such freezes are counted in a column of their own, and a new case checks that a freeze is noticed when somebody comes back in the middle of it.
+
+## 2026-12-27: the first people drawn by lot: one wrong answer, and a mistake nobody had planned for
+Run: https://github.com/mxuende/hitchhound/actions/runs/52096236594, version d7a43fa. A trial of the test itself with 8 random people, 8 to 10 minutes each. Three more people could not be played: the test got stuck while starting our program. In two of these three another recorder was running. **Not explained yet.**
+
+* 5 days, 117 freezes a person would feel. Of the 28 planted ones 11 were answered rightly, 16 "not sure", **1 wrong**.
+* The wrong one: a network folder that did not answer; we said "memory ran short", for certain. Six freezes that nobody had planted got the same answer although there was no sign of a shortage.
+* The reason: a program that starts reads its own files from the disk, and so do others at the same moment. We took that for memory being fetched back. No planned test had shown it. From now on it needs a proof that memory really was short.
+* One note came up although the watcher had seen no freeze.
+* Once our own program was in the chain (not named): saving the recording had kept the disk busy for 0.3 s.
+* The slowest answer took 20 s.
+
+## 2026-12-27: one hour without a break on three Windows systems: passed
+Run: https://github.com/mxuende/hitchhound/actions/runs/52093160493, version 991a953, 6 machines (Windows Server 2022, 2025, Windows 11 on ARM; with and without the icon), 60 minutes each. The other half of that run (watching a film) failed in the test itself and passed later.
+
+* 2329 freezes: 1568 right, 736 "not sure" (31.6%), 25 without an answer, **0 wrong**.
+* Memory, handles, threads, windows and processor use stay within what we allow (private memory 1.8 to 2.5 MB; processor 59 to 234 ms per minute, with a freeze about every 9 s). No file and no recording is left behind.
+
+## 2026-12-27: names, gaps, freezes in a row
+Runs: https://github.com/mxuende/hitchhound/actions/runs/52097160352 (names, 94c4291), https://github.com/mxuende/hitchhound/actions/runs/52096895929 (all groups, 0125914), https://github.com/mxuende/hitchhound/actions/runs/52096817874 (in a row, 369bf1c)
+
+* Names: Chinese, emoji, very long and odd names came out letter for letter in 120 of 120 answers on three systems. In the run before it was 16 of 20 per check; long names that are not English were cut.
+* Gaps: 15,600 holes cut into 12 real recordings: **0 wrong names**. Nearly all of them become "not sure".
+* Ten freezes in a row: the later ones wait up to 8.2 s for their answer (A5 allows 2 s). **Failed.** Clock changes: up to 5.4 s. **Failed.**
+* Disk full: after there is room again the first freeze stayed without an answer on one of three systems. **Failed.**
+
+## 2026-12-27: more causes on real Windows, with somebody coming back in the middle
+Run: https://github.com/mxuende/hitchhound/actions/runs/52096858572, version 0125914, 100 planted freezes, 1 void.
+
+* **0 wrong.** 64 right, 8 right in kind ("memory" without the program), 19 "not sure", 8 not noticed (nobody was at the computer).
+* Somebody comes back in the middle of the freeze: all 40 were noticed, 32 named rightly (hog 10 of 10, own work 10 of 10, hung window 7 of 10, chain of three 5 of 10), 8 "not sure".
+* Slow: the answer took up to 9.5 s when memory was short.
+
+## 2026-12-27: six causes again after the engine learned from the last exam
+Run: https://github.com/mxuende/hitchhound/actions/runs/52094492856, engine 2c8bf22, 60 planted freezes: 51 right, 8 "not sure", 1 not noticed, **0 wrong**.

@@ -137,6 +137,9 @@ pub struct Trace {
     pub refused: Vec<Refused>,
     /// All programs, in no order. Shows who grew, never who is guilty. A program that has ended is missing.
     pub memory: Vec<MemoryUse>,
+    /// The least memory that was free around the freeze, and all the computer has, in bytes. `None`: nobody looked, and
+    /// then pages read back from ordinary files prove no shortage: every program that starts reads its own files that way.
+    pub free: Option<(u64, u64)>,
     pub cpus: u16,
     /// Events the system could not record. Above zero the engine must lower its confidence.
     pub lost: u64,
