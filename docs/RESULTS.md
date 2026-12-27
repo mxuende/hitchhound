@@ -155,7 +155,7 @@ Run: https://github.com/mxuende/hitchhound/actions/runs/52096236594, version d7a
 ## 2026-12-27: one hour without a break on three Windows systems: passed
 Run: https://github.com/mxuende/hitchhound/actions/runs/52093160493, version 991a953, 6 machines (Windows Server 2022, 2025, Windows 11 on ARM; with and without the icon), 60 minutes each. The other half of that run (watching a film) failed in the test itself and passed later.
 
-* 2329 freezes: 1568 right, 736 "not sure" (31.6%), 25 without an answer, **0 wrong**.
+* 2329 freezes: 1568 right, 736 "not sure" (31.6%), 25 without an answer, **0 wrong**. Those 25 were no freezes: the window was held up for 0 to 41 ms, the planted cause did not work there.
 * Memory, handles, threads, windows and processor use stay within what we allow (private memory 1.8 to 2.5 MB; processor 59 to 234 ms per minute, with a freeze about every 9 s). No file and no recording is left behind.
 
 ## 2026-12-27: names, gaps, freezes in a row
