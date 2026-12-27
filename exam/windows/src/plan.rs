@@ -15,6 +15,8 @@ pub const PLANTED_MS: f64 = 300.0;
 /// Nobody has touched mouse or keyboard for this long: then nobody is at the computer. Our program
 /// rests from then on (docs/DESIGN.md, C5).
 pub const ALONE_MS: u32 = 30_000;
+/// Windows gives up on a computer that does not answer after about 20 s; a round waits this long.
+pub const GIVES_UP_MS: u32 = 30_000;
 /// Somebody who comes back moves the mouse or types for this long.
 pub const TOUCH_MS: u32 = 1_500;
 
@@ -306,11 +308,11 @@ impl Plan {
             // Stuttometer ignores gaps of 2 s and more, WTFIsStalling waits of more than 2 s, and
             // LagCam only hears of delays above about 200 ms: stay where all three can see.
             // Somebody who comes back has to see enough of the freeze: at least 480 ms.
-            let (least, most) = if cause.back() { (1_100, 1_900) } else if cause.starts() { (700, 1_400) } else { (300, 1_200) };
+            let (least, most) = if cause.back() { (1_100, 1_900) } else if cause == Cause::DeadFolder { (GIVES_UP_MS, GIVES_UP_MS) } else if cause.starts() { (700, 1_400) } else { (300, 1_200) };
             list.push(Planned { at_ms: at, hold_ms: r.range(least, most) });
             // Our own program looks at one stall in 10 s at most, by default. The pause keeps it at
             // its normal settings, and gives every press of "I felt it" a window of its own.
-            at += if cause.lonely() { ALONE_MS + 14_000 } else { 11_000 } + r.range(0, 1_500);
+            at += if cause == Cause::DeadFolder { GIVES_UP_MS + 15_000 } else if cause.lonely() { ALONE_MS + 14_000 } else { 11_000 } + r.range(0, 1_500);
         }
         let takes_processors = matches!(cause.plain(), Cause::Hog | Cause::HighBurst | Cause::ChildSwarm | Cause::Memory);
         let decoy = match r.range(0, 5) {

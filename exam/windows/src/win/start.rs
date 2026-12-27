@@ -6,12 +6,6 @@ use super::sys::*;
 use super::victim::{pump, rest, to_front, window};
 use crate::json::Json;
 use crate::plan::*;
-use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::System::Threading::*;
-use windows_sys::Win32::System::IO::CancelSynchronousIo;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 /// Size of the file a starting program reads, in MB: enough for more than a second on a fast disk.
@@ -107,7 +101,7 @@ pub fn run(args: &[String]) {
         // One with a window that does not answer while it reads `pages` pages.
         "window" => in_a_window(arg(1), || use_library(arg(2), |n| (n as i64) < number(3))),
         // One with a window that does not answer while it waits for a file in a network folder.
-        "folder" => in_a_window(arg(1), || ask_folder(arg(2), number(3))),
+        "folder" => in_a_window(arg(1), || if number(3) == 0 { Ok(()) } else { ask_folder(arg(2)) }),
         _ => Err("unknown".into()),
     };
     if let Err(e) = done {
@@ -140,30 +134,10 @@ fn in_a_window(out: &str, act: impl FnOnce() -> Result<(), String>) -> Result<()
     done
 }
 
-/// Asks for a file in a folder on a computer that does not exist. Without the second thread Windows
-/// would wait for about twenty seconds; this is the user who gives up. `ms` 0: does not ask.
-fn ask_folder(path: &str, after_ms: i64) -> Result<(), String> {
-    if after_ms == 0 {
-        return Ok(());
-    }
-    let mut me: HANDLE = null_mut();
-    unsafe { DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &mut me, 0, 0, DUPLICATE_SAME_ACCESS) };
-    let me = Handle::new(me, "a second name for this thread")?;
-    let over = Arc::new(AtomicBool::new(false));
-    let end = qpc() + ticks(after_ms as f64);
-    let done = over.clone();
-    let user = std::thread::spawn(move || {
-        let me = me;
-        sleep_until(end);
-        while !done.load(Ordering::Relaxed) {
-            unsafe { CancelSynchronousIo(me.0) };
-            sleep_ms(5);
-        }
-    });
-    let there = open_to_read(path).is_ok();
-    over.store(true, Ordering::Relaxed);
-    let _ = user.join();
-    if there {
+/// Asks for a file in a folder on a computer that does not exist, and waits until Windows gives up.
+/// Nothing here may end the wait earlier: then the program would really have waited for itself.
+fn ask_folder(path: &str) -> Result<(), String> {
+    if open_to_read(path).is_ok() {
         return Err("the dead folder answered".into());
     }
     Ok(())
@@ -185,9 +159,9 @@ pub fn launcher(o: &Orders) -> Result<Box<dyn FnMut(usize, i64)>, String> {
         // 192.0.2.x belongs to nobody, by agreement (RFC 5737). Every time another one: Windows
         // remembers for a while who did not answer.
         let first = o.plan.seed % 97;
-        jobs.extend(o.plan.stalls.iter().zip(0..).map(|(s, n)| {
+        jobs.extend((0..o.plan.stalls.len() as u64).map(|n| {
             let path = format!("\\\\192.0.2.{}\\{}\\{}.txt", 20 + first * 2 + n, o.plan.object(6), o.plan.object(7));
-            (format!("folder \"{{}}\" \"{path}\" {}", if o.silent { 0 } else { s.hold_ms }), 0.0)
+            (format!("folder \"{{}}\" \"{path}\" {}", i64::from(!o.silent)), 0.0)
         }));
     } else {
         // How long an undisturbed start takes for how many pages, on this disk.
@@ -210,7 +184,7 @@ pub fn launcher(o: &Orders) -> Result<Box<dyn FnMut(usize, i64)>, String> {
         let Some((words, alone)) = jobs.get(i).cloned() else { return };
         let (out, child, silent) = (o.file(&format!("{}{i}", o.plan.object(8))), child.clone(), o.silent);
         std::thread::spawn(move || {
-            let pid = run_program(&child, &format!("start {}", words.replace("{}", &out)), 0);
+            let pid = run_program(&child, &format!("start {}", words.replace("{}", &out)), 0, 60_000);
             println!("{}", Json::obj([("children", Json::Arr(pid.iter().map(|p| i64::from(*p).into()).collect()))]));
             if let Ok(e) = std::fs::read_to_string(format!("{out}.trouble")) {
                 note(&format!("start {}: {e}", i + 1));
@@ -241,10 +215,11 @@ pub fn beside(o: Orders) -> Result<Play, String> {
     Ok(from_start(move |start| {
         for (s, two) in o.plan.stalls.iter().zip(files.chunks(2)) {
             sleep_until(start + ticks(f64::from(s.at_ms)));
-            let end = start + ticks(f64::from(s.at_ms + 2 * LEAD_MS + s.hold_ms) + 200.0);
+            // A dead folder takes much longer than a start.
+            let end = start + ticks(f64::from(s.at_ms + 2 * LEAD_MS + s.hold_ms.min(1_400)) + 200.0);
             let open = |f: &String| {
                 let (exe, words) = (exe.clone(), format!("start beside \"{f}\" {end}"));
-                std::thread::spawn(move || drop(run_program(&exe, &words, 0)))
+                std::thread::spawn(move || drop(run_program(&exe, &words, 0, 10_000)))
             };
             let opened: Vec<_> = two.iter().map(open).collect();
             // The proof for or against a shortage.
@@ -282,6 +257,8 @@ pub fn scanner(o: Orders) -> Result<Play, String> {
                 }
                 std::hint::black_box(b.bytes().iter().fold(0u8, |a, x| a.wrapping_mul(31) ^ x));
                 n += 1;
+                // It leaves the disk to others now and then, as scanners do.
+                sleep_ms(2);
             }
             note(&format!("scanned {:.0} files a second", f64::from(n) / ms(qpc() - began) * 1000.0));
         }

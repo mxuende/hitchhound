@@ -239,7 +239,7 @@ fn culprit(o: Orders) -> Result<Play, String> {
                         std::thread::spawn(move || {
                             let mut pids = Vec::new();
                             while qpc() < end {
-                                match run_program(&exe, "150", ABOVE_NORMAL_PRIORITY_CLASS) {
+                                match run_program(&exe, "150", ABOVE_NORMAL_PRIORITY_CLASS, 10_000) {
                                     Some(pid) => pids.push(Json::from(i64::from(pid))),
                                     None => sleep_ms(5),
                                 }
