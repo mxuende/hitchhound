@@ -4,9 +4,7 @@ use crate::logic::{option, ring, slowdown, Ring};
 use crate::setup::find_running;
 use crate::sys::*;
 use crate::tables::switches;
-use std::io::{Read, Write};
 use std::mem::zeroed;
-use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Stdio};
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
@@ -137,9 +135,13 @@ fn job(rounds: u32, spin: u32) -> (f64, u64) {
     ((qpc() - start) as f64 / freq() as f64, couples as u64 * rounds as u64 * 2)
 }
 
+/// Only with `--features network-job`: the program itself must not even know the parts of Windows that go online.
 /// The same with couples that send each other single bytes over the computer's own network.
 /// Every answer is waited for with a time limit, as real programs do, so clock and network events come as well.
+#[cfg(feature = "network-job")]
 fn talk(rounds: u32) -> (f64, u64) {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
     let couples = cpus();
     let start = qpc();
     let all: Vec<_> = (0..couples)
@@ -186,13 +188,15 @@ pub fn slow(args: &[String]) -> Result<Vec<String>, String> {
     unsafe { SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS) };
     let mut out = Vec::new();
     let few = pairs.div_ceil(4).max(2);
-    let network = |rounds: u32, _: u32| talk(rounds);
-    let jobs: [(&str, u32, usize, bool, &dyn Fn(u32, u32) -> (f64, u64)); 4] = [
+    type Job = dyn Fn(u32, u32) -> (f64, u64);
+    #[cfg_attr(not(feature = "network-job"), allow(unused_mut))]
+    let mut jobs: Vec<(&str, u32, usize, bool, &Job)> = vec![
         ("busy computer", BUSY, pairs, false, &job),
         ("busy computer, without clock and network events", BUSY, pairs, true, &job),
         ("worst case, nothing but hand-overs", 100, few, false, &job),
-        ("worst case, nothing but short network messages", 0, few, false, &network),
     ];
+    #[cfg(feature = "network-job")]
+    jobs.push(("worst case, nothing but short network messages", 0, few, false, &|rounds, _| talk(rounds)));
     for (name, spin, pairs, plain, job) in jobs {
         let ring = Ring { plain, ..ring(cpus(), &[]) };
         let mut rounds = 50;

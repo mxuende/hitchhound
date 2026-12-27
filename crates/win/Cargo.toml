@@ -8,6 +8,10 @@ license.workspace = true
 name = "lagcam"
 path = "src/main.rs"
 
+[features]
+# One more job for `slowdown`. Not in the program people get: it needs the network, and the program never goes online.
+network-job = []
+
 [dependencies]
 lagcam-core = { path = "../core" }
 lagcam-etl = { path = "../etl" }

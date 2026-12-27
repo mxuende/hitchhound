@@ -176,7 +176,7 @@ fn command(hwnd: HWND, id: usize) {
     match id {
         LAST => {
             if let Some((Some(h), lang)) = with(|a| (a.last.clone(), a.settings.lang)) {
-                show_note(hwnd, h, lang);
+                show_note(hwnd, h, lang, true);
             }
         }
         HISTORY => open_page(""),
@@ -232,10 +232,13 @@ fn open_page(at: &str) {
     setup::open(&open.to_string_lossy());
 }
 
-fn show_note(hwnd: HWND, h: Hiccup, lang: Lang) {
+/// `asked`: the user chose it in the menu, so it comes up whatever Windows thinks of the moment.
+fn show_note(hwnd: HWND, h: Hiccup, lang: Lang, asked: bool) {
     let hwnd = hwnd as isize;
     let _ = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
-        let c = note::show(&note_for(&h, lang, &[Act::OpenSettings("")]), lang);
+        let mut n = note_for(&h, lang, &[Act::OpenSettings("")]);
+        n.asked |= asked;
+        let c = note::show(&n, lang);
         CHOICES.lock().unwrap_or_else(|e| e.into_inner()).push((c, words::mute_key(&h)));
         unsafe { PostMessageW(hwnd as HWND, WM_CHOICE, 0, 0) };
     });
@@ -258,7 +261,7 @@ fn fresh(hwnd: HWND) {
         show.then_some(s.lang)
     });
     if let Some(Some(lang)) = note {
-        show_note(hwnd, h, lang);
+        show_note(hwnd, h, lang, false);
     }
 }
 
