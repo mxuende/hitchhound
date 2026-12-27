@@ -56,12 +56,13 @@ It starts with low priority. If it is not done after 0.3 s, the computer is busy
 ## 4. What it costs
 
 `cost` and `slowdown` measure this; the numbers are in [RESULTS.md](RESULTS.md).
-* C2, the slowdown of a computer that is busy on all processors (13,000 switches a second): **-0.14%, 2 x standard error 0.45%** (100 pairs of 0.5 s, Windows Server 2025, 4 processors). So it is under 1% and too small to see. Earlier runs did not measure well enough to say anything: 0.77% (2 x error 0.8) and 0.11% (2 x error 1.2). A fixed piece of work, in pairs with and without recording, in the order AB BA; no pair is thrown out. The program says "not measured well enough" when the error is too large, instead of passing.
-* Honest limit: recording costs about 0.1 millionth of a second at **every** switch between threads. A job that does nothing but hand over (740,000 times a second) became **7.2% slower** (standard error 0.4, 25 pairs); one that does nothing but send single bytes over the computer's own network 8.5% (standard error 3). Real programs are far below that rate, but the cost is not zero. The clock and network events alone make no difference we could measure (0.22%, standard error 0.17, without them).
-* C1: 0.002% of one core with nobody there, 0.036% on a fully busy computer with the heartbeat always on (60 s each). Asking the window came later and is not in these numbers.
+* C2, the slowdown of a computer that is busy on all processors, two runs of 100 pairs on different machines (Windows Server 2025, 4 processors): **-0.14%** (2 x standard error 0.45, 13,000 hand-overs a second) and **0.26%** (2 x error 0.63, 38,000 a second; too wide to pass alone). Both together: 0.0%, 2 x error 0.36. So it is under 1% and too small to see. A fixed piece of work, in pairs with and without recording, in the order AB BA; no pair is thrown out. The program says "not measured well enough" when the error is too large, instead of passing.
+* Honest limit: recording costs about 0.1 millionth of a second at **every** switch between threads. A job that does nothing but hand over became **7.2% slower** at 740,000 hand-overs a second (standard error 0.4) and 14.5% at 1,240,000 (standard error 4.3); one that does nothing but send single bytes over the computer's own network 8.5% and 4.4% (standard errors 3.0 and 4.7). Real programs are far below that rate, but the cost is not zero. Without the clock and network events the busy computer was not faster (0.22% and 0.65%, errors 0.17 and 0.23).
+* C1: 0.0004% of one core with nobody there and no wake-up in 60 s; 0.060% on a fully busy computer with heartbeat and questions always on.
 
 ## 5. Known gaps
 * Two people logged in at the same time share one recording. If one logs off, the other's program notices at its next look and starts again; that one freeze is lost.
+* On a computer with 60,000 switches a second the memory reaches back only 6.4 s (measured). A second freeze that has to wait 10 s for its look is then told without a cause.
 * If eight other programs already record, ours cannot start; it says so.
 
 ## 6. Still to be verified on real Windows
@@ -69,7 +70,6 @@ From an administrator prompt. "GitHub" = possible there, "PC" = needs a real com
 
 | Question | How | Where |
 | --- | --- | --- |
-| C1 and C5 with asking | `cost --seconds 60`, `cost --seconds 60 --always --load` | GitHub |
 | Another tool ends our sessions | `watch --log w.jsonl --seconds 60 --always`, then `logman stop "Hitchhound Test Delays" -ets` and `logman stop "Hitchhound Test Recorder" -ets`; expect a line "started again" for each and a freeze after that to be noticed | GitHub |
 | Ctrl+C and Ctrl+Break end `watch` and its recording | press it, then `logman query -ets` | PC |
 | Driver names on Windows 11 24H2 and later (addresses need a [special right][drivers]) | `record --seconds 5 --out x.etl`, then `explain x.etl` and count `drivers` in the answer of `record` (0 = failed; 257 seen on Server 2025) | [W] for Server, PC for Windows 11 |
