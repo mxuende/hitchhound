@@ -213,6 +213,8 @@ pub struct Stage {
     pub count: u32,
     /// Tells the program not to rest when nobody touches keys or mouse, as is the case on a test machine.
     pub always: bool,
+    /// Lets it look as often as it wants. The installed program limits itself.
+    pub no_limit: bool,
 }
 
 impl Stage {
@@ -223,11 +225,11 @@ impl Stage {
         std::fs::create_dir_all(&dir).unwrap();
         let to = format!("{dir}\\lagcam.exe");
         std::fs::copy(lagcam, &to).unwrap_or_else(|e| panic!("{lagcam}: {e}"));
-        Stage { dir, lagcam: to, me: std::env::current_exe().unwrap().to_string_lossy().into_owned(), count: 0, always: true }
+        Stage { dir, lagcam: to, me: std::env::current_exe().unwrap().to_string_lossy().into_owned(), count: 0, always: true, no_limit: true }
     }
     /// The same stage once more, for a helper that needs one of its own.
     pub fn borrow(s: &Stage) -> Stage {
-        Stage { dir: s.dir.clone(), lagcam: s.lagcam.clone(), me: s.me.clone(), count: s.count + 1000, always: s.always }
+        Stage { dir: s.dir.clone(), lagcam: s.lagcam.clone(), me: s.me.clone(), count: s.count + 1000, always: s.always, no_limit: s.no_limit }
     }
     /// Ourselves under another file name.
     pub fn actor(&self, name: &str) -> String {
@@ -255,7 +257,10 @@ impl Stage {
     pub fn program(&mut self, how: &str, more: &[&str]) -> Result<Watch, String> {
         self.count += 1;
         let log = format!("{}\\log{}.jsonl", self.dir, self.count);
-        let mut args = vec![how, "--log", &log, "--no-limit"];
+        let mut args = vec![how, "--log", &log];
+        if self.no_limit {
+            args.push("--no-limit");
+        }
         if self.always {
             args.push("--always");
         }
@@ -432,7 +437,7 @@ impl Watch {
                     // where the time went: a list such as [12,30,80] is cut out as it stands
                     let steps = l.find("\"steps_ms\":").map_or("", |a| &l[a + 11..a + 11 + l[a + 11..].find(']').map_or(0, |n| n + 1)]);
                     let n = |k: &str| number(&l, "", k);
-                    println!("  slow {what}: {after} ms; looked after {} ms, saved in {} ms, helper {} ms (processor {} ms, who/read/parse {steps}), file {} KB", n("look_after_ms"), n("saved_ms"), n("helper_ms"), n("helper_cpu_ms"), n("file_bytes") >> 10);
+                    println!("  slow {what}: {after} ms; noticed by {}, looked after {} ms, saved in {} ms, helper {} ms (processor {} ms, who/read/parse {steps}), file {} KB", value(&l, "", "by").unwrap_or_default(), n("look_after_ms"), n("saved_ms"), n("helper_ms"), n("helper_cpu_ms"), n("file_bytes") >> 10);
                 }
                 judge(&l, &t.who)
             }

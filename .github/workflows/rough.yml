@@ -13,7 +13,7 @@ on:
       groups:
         description: "Which checks, with commas; empty for none"
         type: string
-        default: "basic,kill,twins,sessions,beside,disk,loss,long,reuse,names,misc,film"
+        default: "basic,kill,twins,sessions,beside,disk,loss,long,reuse,names,misc,film,rows"
       soak:
         description: Minutes of the long run, 0 for none
         type: choice

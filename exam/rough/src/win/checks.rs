@@ -9,7 +9,7 @@ use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::SystemInformation::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-pub const GROUPS: [&str; 12] = ["basic", "kill", "twins", "sessions", "beside", "disk", "loss", "long", "reuse", "names", "misc", "film"];
+pub const GROUPS: [&str; 13] = ["basic", "kill", "twins", "sessions", "beside", "disk", "loss", "long", "reuse", "names", "misc", "film", "rows"];
 const CAUSES: [&str; 4] = ["sleep", "spin", "held", "hog"];
 
 fn run(program: &str, args: &[&str]) -> (i32, String) {
@@ -52,6 +52,7 @@ pub fn group(name: &str, lagcam: &str) -> bool {
         "names" => names(&mut s, &mut r),
         "misc" => misc(&mut s, &mut r),
         "film" => film(&mut s, &mut r),
+        "rows" => rows(&mut s, &mut r),
         _ => r.check("group", false, format!("there is no group {name}")),
     }
     s.sweep();
@@ -989,6 +990,42 @@ fn misc(s: &mut Stage, r: &mut Report) {
     }
     r.check("screen-locked", ok && sum.wrong == 0 && w.alive(), format!("locked={ok} a_window_in_front={} {}", !front.is_null(), sum.text()));
     clean_end(s, r, "misc-clean-end", w);
+}
+
+/// Short freezes one after the other, with the limit the installed program has. Everybody waits at most 2 s (A5).
+fn rows(s: &mut Stage, r: &mut Report) {
+    s.no_limit = false;
+    let mut v = s.victim("victim.exe");
+    v.grow_up();
+    for (name, n) in [("three-in-a-row", 3), ("ten-in-a-row", 10)] {
+        for again in 0..2 {
+            // a new start, so that no earlier look counts against the limit
+            let Some(w) = go(s, r, name, &[]) else { return };
+            sleep(2000);
+            v.ready();
+            r.step(&format!("{n} freezes of 0.5 s, 0.3 s apart, round {again}"));
+            let all: Vec<Truth> = (0..n)
+                .map(|_| {
+                    v.p.tell("sleep 500");
+                    let t = v.truth(8000);
+                    sleep(300);
+                    t
+                })
+                .collect();
+            sleep(15_000);
+            let (mut sum, mut after, mut looks) = (Sum::default(), vec![], std::collections::HashSet::new());
+            for t in &all {
+                w.said(t, 0, &mut sum, name);
+                let l = w.answer(t, 0).unwrap_or_default();
+                after.push(number(&l, "", "verdict_after_ms"));
+                // answers from one look share its recording
+                looks.insert((number(&l, "", "file_bytes"), number(&l, "", "helper_ms")));
+            }
+            r.check(&format!("{name}-{again}"), sum.wrong == 0 && sum.silent == 0 && sum.slowest <= 2000, format!("looks={} answered_after_ms={after:?} {} (A5: 2000 ms)", looks.len(), sum.text()));
+            clean_end(s, r, &format!("{name}-{again}-clean-end"), w);
+        }
+    }
+    s.no_limit = true;
 }
 
 /// Nobody at the computer: the program rests. Somebody who only looks at the screen is still somebody.
