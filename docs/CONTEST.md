@@ -83,6 +83,25 @@ How each program's answer is read, always in the rival's favour where there is d
 ## Cost
 Same noise, no planted freeze, the mouse is moved. A fixed job runs (calculation, two threads handing over to each other, small direct reads), blocks of about 10 s in shuffled order, among them blocks with no contestant at all. For each contestant: processor time of all its processes, highest memory, bytes written, kernel buffers held, and how much longer the fixed job took than in the blocks without contestant of the same turn. Rivals are measured in their **default** settings and in the contest settings; R2 is judged against their defaults, because that is what people run.
 
+## What a perfect program could say
+Written 2026-12-27 for the scenes that were added later, to know which "not sure" is a mistake. "Recorded" means what our own recording holds ([list](WINDOWS.md)): every switch between threads, who woke whom, disk requests from start to end, page reads (without file names), network packets with the program that sent or got them, starts and ends of programs, waits ended by the clock, and the least free memory around the freeze.
+
+| Cause | What the recording proves | Best answer | "Not sure" is |
+|---|---|---|---|
+| chain-2-known, slow-net-known | The whole chain: the wait of the window, who ended it, what he waited for. Several quick answers of the same helper before. If the culprit calculates during the slow answer, it is his own time. | the culprit, certain | a mistake |
+| own-timer | The wait was ended by a second thread of the same program, which had been woken by the clock. A program that waits in vain for a dead computer with a time limit of its own looks the same. | the program itself, likely | allowed |
+| own-work-back | The thread runs, from start to end. | the program itself, certain | a mistake |
+| hog-back | The thread wants to run, and one program has all processors. The recording goes on while our program rests. | the culprit, certain | a mistake |
+| chain-3-back, chain-3-alone | The chain as in chain-3. At the end four threads wake one after the other within about 1 ms, and that alone shows the order. | the culprit, certain | a mistake |
+| hung-window-back | One message, one answer, and what the other window's thread did in between. | the culprit, certain | a mistake |
+| hog-alone | As for hog-back, but nobody is there. | the culprit, or no report at all (we rest on purpose) | allowed |
+| cold-start | Page after page is read because the program itself asked for it, at least a tenth of the memory is free, and each read takes about as long as on this disk usually. Others read at the same time, but may only be blamed for what the reads take longer because of them: here less than 30 % of the freeze, else the case is void. | the program itself, likely. Certain is too much: no file names, so it cannot be seen that they are its own files | a mistake |
+| cold-start-scan | The same. The scanner has its own requests at the disk, one at a time. | the program itself, likely | a mistake |
+| dead-folder | One single wait of 21 s, ended by a thread of Windows. In that time attempts to reach another computer that nobody answers, and no large job at the disk or processor. Which folder it was is not in the recording. | the network, likely | a mistake |
+| memory-start | Nearly no memory free, pages come back from the disk, and one program has just taken gigabytes (the note of the memory of all programs, once a minute, may be too old to show it). | memory is short, certain; who took it, likely | a mistake for "memory is short", allowed for who took it |
+
+Two things here are not proven yet: that attempts to reach a dead computer are in the recording at all (only packets of a connection are, for certain), and that the usual time of a read can be told from the same recording. If one of them is not so, "not sure" there is right, and this table has to be corrected.
+
 ## What this contest does not show
 * Drivers, firmware, graphics, sound and whole-computer freezes. The rivals are strong there and we cannot plant such faults without a driver. docs/RIVALS.md says so.
 * GitHub's machines are virtual, with 4 processors, no graphics card and nobody sitting there. Real computers differ.
