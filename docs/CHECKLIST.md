@@ -16,7 +16,8 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | Right for random people with random habits, not only for causes we thought of ([how](TESTPLAN.md#random-people-line-10)) | ⬜ 100 people |
 | Tells apart: clock, network, disk, another program | 🔧 measured on six machines |
 | Gaps in a recording make it less sure, never wrong | 🔧 |
-| Names the plug-in, input method or right-click add-on inside a program | 🔧 not built in; the experiment named 270 of 270 planted DLLs and never a wrong one in 822 freezes (docs/ETL.md); real add-ons not tried yet |
+| Names the plug-in, input method or right-click add-on inside a program | 🔧 being built in; the experiment named 270 of 270 planted DLLs and never a wrong one in 822 freezes ([how](ETL.md)); real add-ons not tried yet |
+| Names who keeps a file locked | 🔧 being built in; the experiment named 149 of 180 and never a wrong one in 480 freezes ([how](ETL.md)); saving by replacing a file is not recognised |
 | Names the program that holds a file which the frozen program tries again and again | 🔧 not built in; the experiment was right 149 times, named nobody 31 times and never a wrong one (docs/ETL.md); saving by replacing is not recognised |
 | Names the network drive, printer or disk | ⬜ |
 | The 3 real complaints where our design would be wrong (driver of a backup drive, storage driver, folder watcher) | ⬜ |
