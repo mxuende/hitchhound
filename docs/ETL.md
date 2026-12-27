@@ -260,3 +260,39 @@ becomes up to 4% slower, which is about the noise of the measurement. The record
 
 Not tried: programs whose code is made while they run (.NET, Java, browsers), real shell extensions and input methods,
 protected programs. A freeze that has not ended yet has no stack of its last wait.
+
+## Who holds the file that a frozen program tries again and again? An experiment
+
+Not built in yet. `examples/locked.rs` (workflow `waits`, job `locked`). In the switches, a program that tries a locked
+file every 50 ms looks like one that only pauses. This finds the reason:
+
+1. 300 ms after the freeze began, a second small recording starts that holds file events only. The main recording is not
+   touched.
+2. After a quarter of a second it is written out. Was the frozen thread refused the same file at least three times
+   because somebody has it open (sharing violation, 0xC0000043)?
+3. Windows is asked who has that file open: by the Restart Manager, or directly through the file system
+   (`NtQueryInformationFile`, FileProcessIdsUsingFileInformation).
+4. The recording goes on for 150 ms. A program is named only if it was the single one, and if the thread was refused
+   again **after** the question.
+
+Step 4 is needed. When the real holder let go just before the question and a harmless reader still had the file open,
+the harmless reader was named in 60 of 60 tries without step 4, and never with it.
+
+Results on Server 2022, Server 2025 and Windows 11 on ARM, 10 rounds of each case; both ways of asking gave the same:
+
+| | named right | nobody named | wrong |
+|---|---|---|---|
+| one program is in the way of reading, writing or deleting (also with Chinese names, and the frozen program itself) | 149 | 1 | 0 |
+| in the way of saving by replacing the file | 0 | 30 | 0 |
+| nobody can or may be named: two programs have it open, no such file, no right to write, refused only once, another program is the one that tries, the holder has let go | - | 300 | 0 |
+
+Replacing a file is not refused as a sharing violation when it is opened, so step 2 does not see it.
+
+Cost, only during such a freeze: starting the recording 29 to 44 ms on our own thread (once 937 ms), writing it out below
+1 ms, reading it below 1 ms, asking the file system 4 to 9 ms, the Restart Manager 13 to 18 ms. Programs that open files
+without pause on every processor got 6% fewer to 5% more opens done while it ran, and 4 to 16% fewer in the 50 ms of
+switching on. No single open took longer than 1.1 ms then, and once 11 ms while it was switched off. Such programs make
+the recording grow by 4 to 8 MB in the half second.
+
+Not tried: files on network drives, locks on a part of a file, and drivers that refuse a file themselves, such as virus
+scanners.
