@@ -304,5 +304,5 @@ fn reaches(t: &Trace, s: &Stall) -> bool {
 /// A crash is counted elsewhere (`fuzz`); here it is only no answer.
 fn safe(t: &Trace, s: &Stall) -> Verdict {
     let none = Verdict { culprit: Culprit::Unknown, how: How::Unknown, sure: Sure::Unsure, chain: vec![], shares: vec![], took: 0 };
-    std::panic::catch_unwind(|| explain(t, s)).unwrap_or(none)
+    std::panic::catch_unwind(|| lagcam_core::explain(t, s)).unwrap_or(none)
 }

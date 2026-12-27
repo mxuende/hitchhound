@@ -55,7 +55,8 @@ for d in ${1//,/ }; do
     # nobody cleans up after a program that was killed in the middle of a freeze
     no-guard) swap $W/closer.rs 'if n > 0 {' 'if n < 99 {' ;;
     # who cleans up also stops the recording of the program that was started in the meantime
-    old-guard) swap $W/closer.rs 'if m.is_null() {' 'if m.is_null() || !names.is_empty() {' ;;
+    old-guard) swap $W/closer.rs 'if m.is_null() {' 'std::thread::sleep(STEP * 6);
+        if m.is_null() || !names.is_empty() {' ;;
     # the icon does not come back after Explorer was restarted
     no-icon) swap $W/tray.rs 'if msg == t => icon(hwnd, NIM_ADD)' 'if msg == t && t == 0 => icon(hwnd, NIM_ADD)' ;;
     # holes in a recording are ignored
