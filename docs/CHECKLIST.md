@@ -25,24 +25,24 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 ## 2. It notices
 | Detail | State |
 | --- | --- |
-| A window that hangs for 0.2 s or more | ✅ under normal load, from 0.4 s on for certain (0.25 and 0.3 s: 8 of 9 each); ❌ often missed when processor or memory are full |
+| A window that hangs for 0.2 s or more | ✅ under normal load, from 0.4 s on for certain (0.25 and 0.3 s: 8 of 9 each); full processors: in the six hours of the endurance test every freeze that really happened was noticed, the 25 "silent" ones had lasted 0 to 41 ms; ❌ memory full: not repeated yet |
 | A freeze 10 to 30 s after the last touch of mouse or keyboard | ❌ 5 of 18 not noticed ([run](https://github.com/mxuende/hitchhound/actions/runs/52093141060)); the program now rests after 30 s instead of 6, to be repeated |
 | Somebody comes back in the middle of a freeze after nobody was there for 40 s | ✅ noticed 40 of 40 times: 32 right, 8 "not sure", 0 wrong ([run](https://github.com/mxuende/hitchhound/actions/runs/52096858572)) |
 | Programs that start slowly | 🔧 now judged and logged, no note yet |
-| Freezes in a row, two at once, very long ones | ✅ found on three Windows systems ([run](https://github.com/mxuende/hitchhound/actions/runs/52065748664)); ❌ a first freeze of 3 s stayed without an answer twice; ❌ in a row of ten the later answers come up to 8.2 s late ([run](https://github.com/mxuende/hitchhound/actions/runs/52096817874)) |
+| Freezes in a row, two at once, very long ones | ✅ found on three Windows systems ([run](https://github.com/mxuende/hitchhound/actions/runs/52065748664)); ❌ a first freeze of 3 s stayed without an answer twice; three in a row all within 1.2 s (18 of 18 right); ❌ in a row of ten the later answers come up to 8.2 s late ([run](https://github.com/mxuende/hitchhound/actions/runs/52096817874)) |
 | A late mouse, stutter in full-screen games | ⬜ not noticed today |
 | Slow boot, slow after waking up | ⬜ 👤 |
 | Never reports a freeze that did not happen | ❌ a few in the log, none shown to the user |
-| Verdict within 2 s | ❌ 99 of 100 in one run ([run](https://github.com/mxuende/hitchhound/actions/runs/52093141060)). Two reasons for more: freezes in a row had to queue (one took 10.0 s, changed since, to be measured), and a slow disk (up to 3.4 s, [run](https://github.com/mxuende/hitchhound/actions/runs/52095192918), no cure yet). With a full memory 6 of 10 were late |
+| Verdict within 2 s | ❌ 99 of 100 in one run ([run](https://github.com/mxuende/hitchhound/actions/runs/52093141060)). Two reasons for more: freezes in a row had to queue (one took 10.0 s, changed since, to be measured), and a slow disk (up to 3.4 s, [run](https://github.com/mxuende/hitchhound/actions/runs/52095192918); saving and reading back take a quarter of the time since the recording is written in large pieces, late answers to be counted again). With a full memory 6 of 10 were late |
 
 ## 3. Nobody feels it
 | Detail | State |
 | --- | --- |
-| Under 0.1% of one core | ✅ 0.0004% to 0.0017% at rest, 0.060% while watching a fully busy computer ([run](https://github.com/mxuende/hitchhound/actions/runs/52063507348)); ⬜ measured with 3 questions a second, now there are 5 (about 0.075% by calculation) |
-| At most 10 MB, plus at most 32 MB of buffers | ✅ 1.6 MB + 24 MB (same run) |
-| No wake-ups when nobody uses the computer | ✅ 0 |
-| Slows the computer by less than 1% | ✅ two runs of 100 pairs together 0.0%, two standard errors 0.36 ([1](https://github.com/mxuende/hitchhound/actions/runs/52061707990), [2](https://github.com/mxuende/hitchhound/actions/runs/52063507348); alone the second is too wide, 0.63); a job that only hands over between threads loses 7% to 15% ([how](WINDOWS.md#4-what-it-costs)); ⬜ with 5 questions a second |
-| Writes nothing to the disk | ✅ while all is well; ❌ a look into a freeze writes a temporary file of up to 24 MB and deletes it; Windows offers no way without a file ([why](WINDOWS.md#1-the-recorder)) |
+| Under 0.1% of one core | ✅ 0.0000% at rest, 0.038% to 0.081% while watching a fully busy computer, in three runs with 5 questions a second ([newest](https://github.com/mxuende/hitchhound/actions/runs/52129628078)) |
+| At most 10 MB, plus at most 32 MB of buffers | ✅ 1.9 MB + 24 MB (same run), and 1.3 MB for the guard after the first freeze ([how](ETL.md)) |
+| No wake-ups when nobody uses the computer | ✅ 0 in 60 s, 6.5 minutes after the last input (same run); once 2, reason not found, since then the test says it |
+| Slows the computer by less than 1% | ❌ not proven: five runs gave -0.1%, 0.3%, 0.4%, 1.4% and 0.9%, together about 0.5%, give or take 0.5; longer runs are on their way. A job that only hands over between threads loses 6% to 15% ([how](WINDOWS.md#4-what-it-costs)) |
+| Writes nothing to the disk | ✅ while all is well; ❌ a look into a freeze writes a temporary file of up to 24 MB and deletes it; Windows offers no way without a file ([why](WINDOWS.md#1-the-recorder)). For about 0.1 s others wait for the disk because of it, 0.5 s before ([numbers](WINDOWS.md#what-a-look-does-to-the-disk)) |
 | The same cost after an hour and after a day | ✅ after an hour, on six machines ([run](https://github.com/mxuende/hitchhound/actions/runs/52093160493)); ⬜ after a day |
 | Battery use on laptops | 👤 |
 

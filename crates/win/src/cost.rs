@@ -222,7 +222,14 @@ pub fn slow(args: &[String]) -> Result<Vec<String>, String> {
             Ok(t)
         };
         let mut all = Vec::new();
-        for i in 0..pairs {
+        // The one that decides goes on until the error is small enough, up to three times as long. Only the error ends it,
+        // never the result: who stops when he likes the number measures nothing.
+        let decides = spin == BUSY && !plain;
+        let enough = |all: &[(f64, f64)]| all.len() >= pairs && (!decides || 2.0 * slowdown(all).1 < 0.5 || all.len() >= 3 * pairs || began.elapsed().as_secs() > 290);
+        for i in 0.. {
+            if enough(&all) {
+                break;
+            }
             let first = run(i % 2 == 1)?;
             let second = run(i % 2 == 0)?;
             all.push(if i % 2 == 0 { (first, second) } else { (second, first) });
@@ -231,8 +238,8 @@ pub fn slow(args: &[String]) -> Result<Vec<String>, String> {
         let took = began.elapsed().as_secs();
         let (t, handovers) = job(rounds, spin);
         let extra = t * mean / 100.0 / handovers as f64 * 1e9;
-        out.push(format!("{{\"job\":\"{name}\",\"pairs\":{pairs},\"seconds\":{t:.3},\"handovers_per_second\":{:.0},\"slowdown_percent\":{mean:.3},\"standard_error\":{err:.3},\"extra_ns_per_handover\":{extra:.0},\"measured_for_s\":{took}}}", handovers as f64 / t));
-        if spin == BUSY && !plain {
+        out.push(format!("{{\"job\":\"{name}\",\"pairs\":{},\"seconds\":{t:.3},\"handovers_per_second\":{:.0},\"slowdown_percent\":{mean:.3},\"standard_error\":{err:.3},\"extra_ns_per_handover\":{extra:.0},\"measured_for_s\":{took}}}", all.len(), handovers as f64 / t));
+        if decides {
             let verdict = if 2.0 * err >= 0.5 { "NOT MEASURED WELL ENOUGH" } else if mean < 1.0 { "pass" } else { "FAIL" };
             out.push(format!("C2 slowdown under 1 %, 2 x standard error under 0.5: {mean:.3} %, {:.3} {verdict}", 2.0 * err));
         }
