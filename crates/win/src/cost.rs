@@ -8,8 +8,13 @@ use std::io::{Read, Write};
 use std::mem::zeroed;
 use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Stdio};
+use std::ptr::{null, null_mut};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+use windows_sys::Win32::Storage::FileSystem::*;
+use windows_sys::Win32::System::Ioctl::{DISK_PERFORMANCE, FSCTL_SET_COMPRESSION, IOCTL_DISK_PERFORMANCE};
+use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::ProcessStatus::*;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::System::WindowsProgramming::QueryProcessCycleTime;
@@ -217,6 +222,83 @@ pub fn slow(args: &[String]) -> Result<Vec<String>, String> {
             let verdict = if 2.0 * err >= 0.5 { "NOT MEASURED WELL ENOUGH" } else if mean < 1.0 { "pass" } else { "FAIL" };
             out.push(format!("C2 slowdown under 1 %, 2 x standard error under 0.5: {mean:.3} %, {:.3} {verdict}", 2.0 * err));
         }
+    }
+    Ok(out)
+}
+
+/// Everything the system disk has written since Windows started.
+fn disk_written() -> Option<(u64, u32)> {
+    unsafe {
+        let drive = format!(r"\\.\{}", std::env::var("SystemDrive").unwrap_or("C:".into()));
+        let h = Handle(CreateFileW(wide(&drive).as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, 0, null_mut()));
+        let mut p: DISK_PERFORMANCE = zeroed();
+        let mut n = 0;
+        let ok = DeviceIoControl(h.0, IOCTL_DISK_PERFORMANCE, null(), 0, &mut p as *mut _ as *mut _, size_of::<DISK_PERFORMANCE>() as u32, &mut n, null_mut());
+        (ok != 0).then_some((p.BytesWritten as u64, p.WriteCount))
+    }
+}
+
+/// How the file of a look can be made, to find out which way keeps most of it off the disk.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    Nothing,
+    Plain,
+    /// The file is there before, marked as short-lived.
+    Temporary,
+    /// The folder is marked as compressed, the file inherits it.
+    Compressed,
+}
+
+fn prepare(way: Way, folder: &str, file: &str) {
+    unsafe {
+        match way {
+            Way::Temporary => drop(Handle(CreateFileW(wide(file).as_ptr(), GENERIC_WRITE, 0, null(), CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, null_mut()))),
+            Way::Compressed => {
+                let access = GENERIC_READ | GENERIC_WRITE;
+                let h = Handle(CreateFileW(wide(folder).as_ptr(), access, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, null_mut()));
+                let (format, mut n) = (COMPRESSION_FORMAT_DEFAULT, 0);
+                DeviceIoControl(h.0, FSCTL_SET_COMPRESSION, &format as *const _ as *const _, 2, null_mut(), 0, &mut n, null_mut());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `disk --looks N`: how much of a recording that is saved, read and deleted reaches the disk.
+pub fn disk(args: &[String]) -> Result<Vec<String>, String> {
+    let looks: u32 = option(args, "--looks").and_then(|s| s.parse().ok()).unwrap_or(5);
+    let s = Session::recorder(&names(false)[0], ring(cpus(), args))?;
+    wait(&["--load".into()], Duration::from_secs(20)); // fills the ring
+    let mut out = Vec::new();
+    for way in [Way::Nothing, Way::Plain, Way::Temporary, Way::Compressed, Way::Nothing, Way::Plain, Way::Temporary, Way::Compressed] {
+        std::thread::sleep(Duration::from_secs(3));
+        let before = disk_written().ok_or("Windows does not say what the disk has written")?;
+        let (mut bytes, mut save_ms, mut read_ms, mut attributes) = (0, 0, 0, 0);
+        for _ in 0..looks {
+            if way != Way::Nothing {
+                let folder = crate::setup::Folder::new()?;
+                let file = folder.file("look.etl");
+                prepare(way, file.rsplit_once('\\').map_or("", |x| x.0), &file);
+                let t = Instant::now();
+                bytes += s.save(&file).map_err(|e| e.text)?.bytes;
+                save_ms += t.elapsed().as_millis();
+                attributes = unsafe { GetFileAttributesW(wide(&file).as_ptr()) };
+                let t = Instant::now();
+                let read = std::fs::read(&file).map_err(|e| e.to_string())?;
+                read_ms += t.elapsed().as_millis();
+                drop(read);
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        std::thread::sleep(Duration::from_secs(3));
+        let after = disk_written().ok_or("Windows does not say what the disk has written")?;
+        let mb = |n: u64| n as f64 / 1_048_576.0;
+        out.push(format!(
+            "{{\"way\":\"{way:?}\",\"looks\":{looks},\"files_mb\":{:.1},\"disk_mb\":{:.1},\"disk_writes\":{},\"save_ms\":{save_ms},\"read_ms\":{read_ms},\"attributes\":{attributes}}}",
+            mb(bytes),
+            mb(after.0.saturating_sub(before.0)),
+            after.1.wrapping_sub(before.1)
+        ));
     }
     Ok(out)
 }

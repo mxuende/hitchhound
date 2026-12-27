@@ -31,7 +31,8 @@ record --seconds N --out x.etl        save what the memory ring holds after N se
                                       give explain the same --ring-kb
 explain x.etl [--stalls s.json]       one JSON line per stall; without stalls: what the recording holds
 cost --seconds N [--always] [--load]  what the program itself uses, with --load on a busy computer
-slowdown --pairs N                    how much the recording slows other work down";
+slowdown --pairs N                    how much the recording slows other work down
+disk --looks N                        how much of a look reaches the disk, for several ways to save it";
 
 pub fn run(args: &[String]) -> Result<Vec<String>, String> {
     // Never leave a recording behind, whatever goes wrong here. (After a kill, the next start cleans up.)
@@ -61,6 +62,7 @@ pub fn run(args: &[String]) -> Result<Vec<String>, String> {
         "record" => alone().and_then(|_m| record(rest)),
         "watch" => alone().and_then(|_m| watch(rest)),
         "check" => alone().and_then(|_m| check()),
+        "disk" => alone().and_then(|_m| cost::disk(rest)),
         "slowdown" => alone().and_then(|_m| cost::slow(rest)),
         "cost" => cost::cost(rest),
         _ => Ok(vec![format!("{PRODUCT}\n{HELP}")]),
