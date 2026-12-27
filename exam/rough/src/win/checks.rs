@@ -1002,7 +1002,7 @@ fn film(s: &mut Stage, r: &mut Report) {
         v.truth(5000);
         let Some(w) = go(s, r, name, &[]) else { continue };
         v.grow_up();
-        sleep(15_000); // no keys, no mouse
+        sleep(40_000); // no keys, no mouse, longer than the program waits before it rests
         let quiet = w.lines().iter().any(|l| l.contains("\"Quiet\""));
         let t = s.freeze(&mut v, "sleep", 1200, "", 0);
         let mut sum = Sum::default();
