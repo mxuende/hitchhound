@@ -59,3 +59,19 @@ Engine feb3f0c, Linux. 636 stalls from 503 separate incidents, 22 causes and tra
 Same stalls, other methods: busiest program right in 28.1% and an innocent named in 71.9%; our old prototype 62.1% and 37.6%.
 
 Correction made during marking: the examiner found an error in the truth rule for one cause (a flooded helper keeps working through its queue after the flood has stopped) and applied one new rule to all recordings; 13 stalls changed. Before it: 491 of 513, 9 innocents, 8 of 79 self-freezes. The verdict is the same either way.
+
+## 2026-12-27: 15 planted causes on real Windows, first full run: failed, but 9 causes are clean
+Run: https://github.com/mxuende/hitchhound/actions/runs/52030309284, engine 2d8fdd9, 5 machines, only our program
+
+| Pass line | Result | |
+| --- | --- | --- |
+| A1 a named cause is right, at least 99% | 90 of 110 | **failed** |
+| A2 innocent programs named, 0 | 0 | passed |
+| A3 no answer, at most 20% | 11 of 121, 7 of them not noticed at all | passed |
+| A4 own fault said so, never somebody else | 20 of 20 | passed |
+| A5 verdict within 2 s | middle 0.8 s, longest 2.5 s | **failed** |
+| at least 10 usable cases per cause | not for hog, high-burst, child-swarm, memory: our own test did not cause a freeze often enough | **failed** |
+| False alarms | 0 | passed |
+
+10 of 10 right: named lock, locked file, hung window, chain of 2, chain of 3, own work, own waiting, slow network. Flooded disk: 9 of 10, one "not sure".
+All 20 wrong answers are of two kinds: a file held open by another program (10 of 10: "it did it to itself") and a flooded helper (10 of 10: the helper was named instead of the one flooding it).
