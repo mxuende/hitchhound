@@ -1,0 +1,271 @@
+//! What an independent observer can say about a silent window, without the program under test:
+//! * the watcher: asks the window in front all the time, from a thread nobody can hold up;
+//! * the sampler: Windows' own table of all threads ten times a second while a window is silent (did the frozen thread run,
+//!   want to run, or wait? who used the processors?) and Windows' own wait chains (who has what it waits for?).
+use super::sys::*;
+use crate::judge::Evidence;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicIsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use windows_sys::Wdk::System::SystemInformation::NtQuerySystemInformation;
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::System::Diagnostics::Debug::*;
+use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+#[derive(Clone, Debug)]
+pub struct Gap {
+    pub w: Window,
+    pub from: i64,
+    pub to: i64,
+    /// Since when nobody had touched mouse or keyboard when the silence began.
+    pub input_ago_ms: u32,
+    pub name: String,
+    /// Age of the program when the silence began.
+    pub age_ms: u64,
+    pub evidence: Evidence,
+}
+
+struct Shared {
+    /// Since when the current question is open, 0 = none; and who was asked.
+    open: AtomicI64,
+    asked: AtomicIsize,
+    gaps: Mutex<Vec<Gap>>,
+    seen: Mutex<HashMap<i64, Evidence>>,
+    /// The watcher itself was not woken in time: from, to.
+    late: Mutex<Vec<(i64, i64)>>,
+    stop: AtomicBool,
+}
+pub struct Watch(Arc<Shared>);
+
+impl Watch {
+    pub fn new() -> Watch {
+        let s = Arc::new(Shared { open: 0.into(), asked: 0.into(), gaps: Mutex::new(vec![]), seen: Mutex::new(HashMap::new()), late: Mutex::new(vec![]), stop: false.into() });
+        let t = s.clone();
+        std::thread::spawn(move || watcher(&t));
+        let t = s.clone();
+        std::thread::spawn(move || sampler(&t));
+        Watch(s)
+    }
+    /// Milliseconds the window in front has been silent now.
+    pub fn silent(&self) -> f64 {
+        match self.0.open.load(Relaxed) {
+            0 => 0.0,
+            t => ms(qpc() - t),
+        }
+    }
+    pub fn stop(&self) -> (Vec<Gap>, Vec<(i64, i64)>) {
+        self.0.stop.store(true, Relaxed);
+        sleep(700);
+        let mut g = self.0.gaps.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let seen = self.0.seen.lock().unwrap_or_else(|e| e.into_inner());
+        for x in &mut g {
+            if let Some(e) = seen.get(&x.from) {
+                x.evidence = e.clone();
+            }
+        }
+        (g, self.0.late.lock().unwrap_or_else(|e| e.into_inner()).clone())
+    }
+}
+
+fn watcher(s: &Shared) {
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+    let mut last = qpc();
+    while !s.stop.load(Relaxed) {
+        sleep(15);
+        let now = qpc();
+        if ms(now - last) > 150.0 {
+            s.late.lock().unwrap_or_else(|e| e.into_inner()).push((last, now));
+        }
+        let w = front();
+        if w.tid == 0 {
+            last = qpc();
+            continue;
+        }
+        let ago = input_ago();
+        let from = qpc();
+        s.asked.store(w.hwnd, Relaxed);
+        s.open.store(from, Relaxed);
+        let mut r = 0;
+        unsafe { SendMessageTimeoutW(w.hwnd as HWND, WM_NULL, 0, 0, SMTO_NORMAL, 90_000, &mut r) };
+        s.open.store(0, Relaxed);
+        let to = qpc();
+        last = to;
+        if ms(to - from) >= 100.0 {
+            s.gaps.lock().unwrap_or_else(|e| e.into_inner()).push(Gap { w, from, to, input_ago_ms: ago, name: name_of(w.pid), age_ms: age_of(w.pid).saturating_sub(ms(qpc() - from) as u64), evidence: Evidence::default() });
+        }
+    }
+}
+
+// ---- the table of all threads ------------------------------------------------------------
+
+#[derive(Default)]
+struct Table {
+    at: i64,
+    /// pid -> name, processor time in 100 ns, bytes read and written.
+    programs: HashMap<u32, (String, i64, i64)>,
+    /// The thread we ask for: processor time in 100 ns, state, reason of the wait.
+    thread: Option<(i64, u32, u32)>,
+}
+
+fn table(buffer: &mut Vec<u64>, tid: u32) -> Option<Table> {
+    let mut need = 0;
+    for _ in 0..4 {
+        let r = unsafe { NtQuerySystemInformation(5, buffer.as_mut_ptr().cast(), (buffer.len() * 8) as u32, &mut need) };
+        if r == 0 {
+            break;
+        }
+        buffer.resize(need as usize / 8 + 32_768, 0);
+    }
+    let bytes: &[u8] = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast(), buffer.len() * 8) };
+    let u32_at = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let i64_at = |at: usize| bytes.get(at..at + 8).map(|b| i64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]));
+    let base = bytes.as_ptr() as usize;
+    let mut t = Table { at: qpc(), ..Table::default() };
+    let mut p = 0;
+    loop {
+        let (next, threads) = (u32_at(p)? as usize, u32_at(p + 4)? as usize);
+        let pid = i64_at(p + 0x50)? as u32;
+        let (len, name_at) = (u32_at(p + 0x38)? as usize & 0xFFFF, (i64_at(p + 0x40)? as usize).wrapping_sub(base));
+        let name = bytes.get(name_at..name_at.wrapping_add(len)).map(|b| String::from_utf16_lossy(&b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>())).unwrap_or_default();
+        t.programs.insert(pid, (name.to_lowercase(), i64_at(p + 0x28)? + i64_at(p + 0x30)?, i64_at(p + 0xE8)? + i64_at(p + 0xF0)?));
+        for i in 0..threads {
+            let q = p + 0x100 + i * 0x50;
+            if i64_at(q + 0x30)? as u32 == tid {
+                t.thread = Some((i64_at(q)? + i64_at(q + 8)?, u32_at(q + 0x44)?, u32_at(q + 0x48)?));
+            }
+        }
+        if next == 0 {
+            return Some(t);
+        }
+        p += next;
+    }
+}
+
+const REASONS: &[&str] = &[
+    "executive", "free page", "page in", "pool", "sleep", "suspended", "user request", "executive", "free page", "page in", "pool", "sleep", "suspended", "user request", "event pair", "queue",
+    "lpc receive", "lpc reply", "virtual memory", "page out", "rendezvous", "keyed event", "terminated", "process swap", "cpu rate", "callout stack", "kernel", "resource", "push lock", "mutex", "quantum end",
+    "dispatch", "preempted", "yield", "fast mutex", "guarded mutex", "rundown", "alert by thread", "deferred preempt", "physical fault", "io ring",
+];
+
+/// Other programs, COM, critical sections, network.
+const EVERYTHING: u32 = 15;
+
+/// Windows' own answer to "who has what this thread waits for": text, and the program at the end.
+fn wait_chain(session: *const core::ffi::c_void, tid: u32) -> (String, Option<String>) {
+    let mut n = WCT_MAX_NODE_COUNT;
+    let mut nodes: [WAITCHAIN_NODE_INFO; WCT_MAX_NODE_COUNT as usize] = unsafe { std::mem::zeroed() };
+    let mut cycle = 0;
+    let ok = unsafe { GetThreadWaitChain(session, 0, EVERYTHING, tid, &mut n, nodes.as_mut_ptr(), &mut cycle) };
+    if ok == 0 {
+        return (format!("no chain ({})", unsafe { GetLastError() }), None);
+    }
+    let mut words = vec![];
+    let mut end = None;
+    for x in nodes.iter().take(n as usize) {
+        if x.ObjectType == WctThreadType {
+            let t = unsafe { x.Anonymous.ThreadObject };
+            let name = if t.ProcessId == 0 { "?".into() } else { name_of(t.ProcessId) };
+            words.push(format!("{name}:{}{}", t.ThreadId, if x.ObjectStatus == WctStatusBlocked { "" } else { " runs" }));
+            end = (t.ProcessId != 0).then_some(name);
+        } else {
+            let kind = ["", "critical section", "sendmessage", "mutex", "alpc", "com", "thread wait", "process wait", "thread", "com activation", "unknown", "socket", "smb"].get(x.ObjectType as usize).copied().unwrap_or("?");
+            words.push(kind.to_string());
+        }
+    }
+    (words.join(" > "), if words.len() > 1 { end } else { None })
+}
+
+fn sampler(s: &Shared) {
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+    let session = unsafe { OpenThreadWaitChainSession(0, None) };
+    let mut buffer = vec![0u64; 262_144];
+    let mut before = table(&mut buffer, 0);
+    let mut quiet = 0;
+    while !s.stop.load(Relaxed) {
+        sleep(50);
+        let from = s.open.load(Relaxed);
+        if from == 0 || ms(qpc() - from) < 90.0 {
+            quiet += 1;
+            if quiet % 12 == 0 {
+                before = table(&mut buffer, owner(s.asked.load(Relaxed) as HWND).tid);
+            }
+            continue;
+        }
+        // Silent for 90 ms: look every 100 ms, later every 500 ms, until it answers.
+        let w = owner(s.asked.load(Relaxed) as HWND);
+        let (mut samples, mut chain, mut states): (Vec<Table>, (String, Option<String>), HashMap<String, usize>) = (vec![], Default::default(), HashMap::new());
+        while s.open.load(Relaxed) == from {
+            if let Some(t) = table(&mut buffer, w.tid) {
+                if let Some((_, state, reason)) = t.thread {
+                    let word = match state {
+                        2 => "running",
+                        1 | 3 | 7 => "ready",
+                        _ => REASONS.get(reason as usize).copied().unwrap_or("wait"),
+                    };
+                    *states.entry(word.into()).or_default() += 1;
+                }
+                samples.push(t);
+                if samples.len() > 2 {
+                    samples.remove(1); // the first and the newest are enough
+                }
+            }
+            if chain.1.is_none() {
+                let c = wait_chain(session, w.tid);
+                if c.1.is_some() || chain.0.is_empty() {
+                    chain = c;
+                }
+            }
+            sleep(if ms(qpc() - from) < 2_000.0 { 90 } else { 480 });
+            if s.stop.load(Relaxed) {
+                break;
+            }
+        }
+        let Some(after) = table(&mut buffer, w.tid) else { continue };
+        // The last table before the silence is at most 0.6 s older than its beginning.
+        let first = before.as_ref().filter(|b| b.at <= from && b.thread.is_some() && b.programs.contains_key(&w.pid)).or(samples.first());
+        let mut e = Evidence { blocker: chain.1.clone(), ..Evidence::default() };
+        if let Some(b) = first {
+            let time = ms(after.at - b.at).max(1.0);
+            let ran = match (after.thread, b.thread) {
+                (Some(a), Some(b)) => (a.0 - b.0) as f64 / 10_000.0,
+                _ => 0.0,
+            };
+            e.ran = (ran / ms(after.at - from).max(1.0)).min(1.0);
+            let n = states.values().sum::<usize>().max(1) as f64;
+            // Processor time is exact, the rest is divided as the samples saw it.
+            let (ready, waited) = (states.get("ready").copied().unwrap_or(0) as f64 / n, states.iter().filter(|(k, _)| !matches!(k.as_str(), "ready" | "running")).map(|x| *x.1).sum::<usize>() as f64 / n);
+            let rest = (1.0 - e.ran).max(0.0);
+            let both = (ready + waited).max(0.001);
+            (e.ready, e.waited) = (rest * ready / both, rest * waited / both);
+            let mut busy: HashMap<&str, (f64, i64)> = HashMap::new();
+            for (pid, (name, cpu, io)) in &after.programs {
+                let old = b.programs.get(pid);
+                if *pid != 0 {
+                    let x = busy.entry(name).or_default();
+                    x.0 += (cpu - old.map_or(0, |o| o.1)) as f64 / 10_000.0;
+                    x.1 += io - old.map_or(0, |o| o.2);
+                }
+            }
+            let mut disk: Vec<_> = busy.iter().map(|(n, x)| (n.to_string(), x.1)).collect();
+            disk.sort_by_key(|d| -d.1);
+            let mut list: Vec<(String, f64)> = busy.into_iter().map(|(n, x)| (n.to_string(), x.0)).filter(|x| x.1 >= 10.0).collect();
+            list.sort_by(|a, b| b.1.total_cmp(&a.1));
+            list.truncate(6);
+            let mut st: Vec<_> = states.iter().collect();
+            st.sort_by_key(|x| std::cmp::Reverse(x.1));
+            e.text = format!(
+                "states {}; over {time:.0} ms: cpu {}; disk {}; chain {}",
+                st.iter().take(3).map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(" "),
+                list.iter().take(5).map(|(n, t)| format!("{n} {t:.0}")).collect::<Vec<_>>().join(" "),
+                disk.iter().take(3).filter(|d| d.1 > 1 << 20).map(|(n, b)| format!("{n} {} MB", b >> 20)).collect::<Vec<_>>().join(" "),
+                chain.0
+            );
+            e.busy = list;
+        }
+        s.seen.lock().unwrap_or_else(|e| e.into_inner()).insert(from, e);
+        before = Some(after);
+        quiet = 0;
+    }
+    unsafe { CloseThreadWaitChainSession(session) };
+}

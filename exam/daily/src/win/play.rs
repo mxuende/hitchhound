@@ -1,0 +1,579 @@
+//! The person: opens programs, types, reads, looks out of the window, comes back. Programs stay open all day, as they do.
+use super::crew::Crew;
+use super::evidence::Watch;
+use super::sys::*;
+use super::{view, web};
+use crate::day::{self, Person, Plant};
+use crate::judge::Truth;
+use crate::rng::Rng;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::Mutex;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+/// 0 = no, 1 = film, 2 = presentation fill the screen.
+pub static FULL: AtomicU32 = AtomicU32::new(0);
+pub static DOING: Mutex<String> = Mutex::new(String::new());
+
+/// A freeze we caused: whose window (none = whatever is in front) and in which time.
+pub struct Planted {
+    pub truth: Truth,
+    pub pid: Option<u32>,
+    pub from: i64,
+    pub to: i64,
+}
+
+pub struct Player {
+    pub person: Person,
+    pub r: Rng,
+    pub dir: PathBuf,
+    pub crew: Crew,
+    pub job: Job,
+    /// Work in the background, started now and then.
+    pub side: Job,
+    windows: HashMap<String, (Window, i64)>,
+    pub planted: Vec<Planted>,
+    pub diary: Vec<(i64, String)>,
+    pub trouble: Vec<String>,
+    office: Option<String>,
+    n: u64,
+}
+
+pub fn say(s: &str) {
+    println!("  # {}", s.replace(['\r', '\n'], " ").chars().take(300).collect::<String>());
+}
+
+const EDGE: &str = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
+const CHROME: &str = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+const ZIP: &str = r#""C:\Program Files\7-Zip\7z.exe""#;
+const SAYINGS: &[&str] = &[
+    "Dear all, thank you for the quick answer. ", "We should talk about this on Monday. ", "The numbers in the table are not final yet. ", "Please find the list below. ", "I will be a little late today. ",
+    "Buy milk, bread and coffee. ", "This chapter is about the history of the town. ", "Remember to call the dentist. ", "fn main() { println!(\"hello\"); }\n", "Best regards\n",
+];
+
+impl Player {
+    pub fn new(person: Person, seed: u64, dir: &Path, crew: Crew, job: Job) -> Player {
+        let office = [r"C:\Program Files\LibreOffice\program\soffice.exe"].into_iter().find(|p| Path::new(p).exists()).map(str::to_string);
+        Player { person, r: Rng::new(seed, "person"), dir: dir.into(), crew, job, side: Job::new(), windows: HashMap::new(), planted: vec![], diary: vec![], trouble: vec![], office, n: 0 }
+    }
+    fn path(&self, f: &str) -> String {
+        self.dir.join(f).display().to_string()
+    }
+    fn browser(&self) -> (&'static str, &'static str) {
+        if matches!(self.person, Person::Office | Person::Parent) { (EDGE, "msedge.exe") } else { (CHROME, "chrome.exe") }
+    }
+
+    // ---- hands and eyes ----------------------------------------------------------------
+
+    /// Reads, thinks, looks around: some movement of the mouse, sometimes none for a while.
+    pub fn think(&mut self, a: u64, b: u64) {
+        let until = qpc() + self.r.skewed(a, b) as i64 * freq() / 1000;
+        while qpc() < until {
+            if self.r.chance(30) {
+                nudge(self.r.range(0, 60) as i32 - 30, self.r.range(0, 40) as i32 - 20);
+            }
+            let left = ms((until - qpc()).max(0)) as u64 + 1;
+            sleep(self.r.range(150, 900).min(left) as u32);
+        }
+    }
+    fn write(&mut self, sentences: u64) {
+        for _ in 0..sentences {
+            let s = *self.r.pick(SAYINGS);
+            human_typing(s, &mut self.r);
+            self.think(200, 1500);
+        }
+    }
+    fn look_around(&mut self, w: &Window, turns: u64) {
+        for _ in 0..turns {
+            let (x, y) = (self.r.range(25, 70) as f64 / 100.0, self.r.range(35, 75) as f64 / 100.0);
+            point_at(w, x, y);
+            for _ in 0..self.r.range(1, 6) {
+                wheel(if self.r.chance(80) { -1 } else { 1 });
+                sleep(self.r.range(30, 160) as u32);
+            }
+            self.think(500, 5_000);
+        }
+    }
+
+    // ---- windows -------------------------------------------------------------------------
+
+    /// The window called `key`: brought to the front, or opened if it is not there (any more).
+    fn window(&mut self, key: &str, line: &str, exe: &str, class: &str) -> Option<Window> {
+        if let Some((w, _)) = self.windows.get(key).filter(|(w, _)| alive(w)) {
+            let w = *w;
+            to_front(&w);
+            self.think(200, 900);
+            return Some(w);
+        }
+        step(&format!("opening {key}"), 120);
+        let before = windows();
+        match start(line, &self.dir, 0) {
+            Ok(c) => self.job.take(&c),
+            Err(e) => {
+                self.trouble.push(e);
+                return None;
+            }
+        }
+        let Some(w) = new_window(&before, |w| class_of(w.hwnd as _).starts_with(class) && name_of(w.pid) == exe, 45) else {
+            self.trouble.push(format!("{key}: no window of {exe} appeared"));
+            return None;
+        };
+        to_front(&w);
+        self.windows.insert(key.into(), (w, qpc()));
+        self.think(800, 3_000);
+        Some(w)
+    }
+    fn shut(&mut self, key: &str) {
+        if let Some((w, _)) = self.windows.remove(key) {
+            close(&w);
+            sleep(700);
+        }
+    }
+    /// Uses the window until it is `seconds` old: our program leaves out programs that are still starting.
+    fn until_old(&mut self, key: &str, seconds: f64) {
+        while self.windows.get(key).is_some_and(|(_, t)| ms(qpc() - t) < seconds * 1000.0) {
+            self.think(400, 1500);
+        }
+    }
+    fn browse(&mut self, key: &str, urls: &[String]) -> Option<Window> {
+        let (path, exe) = self.browser();
+        let profile = self.path("browser");
+        let line = format!("\"{path}\" --no-first-run --no-default-browser-check --disable-sync --autoplay-policy=no-user-gesture-required --user-data-dir={profile} --new-window {}", urls.join(" "));
+        self.window(key, &line, exe, "Chrome_WidgetWin_1")
+    }
+    fn url(&mut self, kind: &str) -> String {
+        format!("http://127.0.0.1:{}/{kind}/{}", web::PORT, self.r.range(1, 60))
+    }
+    fn tabs(&mut self) -> Option<Window> {
+        let many: Vec<String> = ["mail", "news", "article", "sheet", "news", "article", "news", "sheet", "article", "news", "mail", "article"].iter().map(|k| self.url(k)).collect();
+        let n = if self.person == Person::Office { 12 } else { 7 };
+        self.browse("tabs", &many[..n])
+    }
+    /// Types an address into the browser that is in front.
+    fn go_to(&mut self, url: &str) {
+        press(&[VK_CONTROL, b'L' as u16]);
+        sleep(300);
+        for c in url.chars() {
+            typing(&c.to_string());
+        }
+        sleep(200);
+        press(&[VK_RETURN]);
+        self.think(800, 3_000);
+    }
+    pub fn book(&mut self) -> Option<Window> {
+        let name = self.crew.book.clone();
+        let c = &self.crew;
+        let (d, net) = (self.dir.display().to_string(), "192.0.2.#");
+        let works = [
+            "cpu|40".to_string(),
+            format!(r"read|{d}\records.bin|12|64"),
+            format!(r"save|{d}\book.sav|200"),
+            format!(r"told|{d}\told.txt"),
+            format!("lock|{}", c.lock(1)),
+            format!(r"insist|{d}\shared.dat"),
+            format!("ask|{}", c.pipe("helper")),
+            format!("ask|{}", c.pipe("relay")),
+            format!("tell|{}", c.title()),
+            "rest|0".into(),
+            format!("ask|{}", c.pipe("single")),
+            format!(r"look|\\{net}\files\letter.txt"),
+            format!("fetch|{net}|2500"),
+            format!(r"insist|{d}\report.bin"),
+        ];
+        let line = format!("\"{}\" view {name} {}", self.crew.exe(&name), works.iter().map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(" "));
+        let exe = format!("{}.exe", name.to_lowercase());
+        self.window("book", &line, &exe, view::CLASS)
+    }
+    fn notes(&mut self) -> Option<Window> {
+        let f = self.path("notes.txt");
+        self.window("notes", &format!("notepad.exe {f}"), "notepad.exe", "Notepad")
+    }
+
+    /// Something that works in the background while the person does other things.
+    fn aside(&mut self, line: &str, dir: Option<&Path>) {
+        let d = dir.map(Path::to_path_buf).unwrap_or(self.dir.clone());
+        match start(line, &d, NORMAL) {
+            Ok(c) => self.side.take(&c),
+            Err(e) => self.trouble.push(e),
+        }
+    }
+
+    // ---- activities ------------------------------------------------------------------------
+
+    pub fn activity(&mut self, name: &'static str) {
+        self.n += 1;
+        self.diary.push((qpc(), name.into()));
+        *DOING.lock().unwrap_or_else(|e| e.into_inner()) = name.into();
+        step(name, 420);
+        let zip_dir = self.path(&format!("out{}", self.n));
+        match name {
+            "tabs" => {
+                let Some(w) = self.tabs() else { return };
+                for _ in 0..self.r.range(3, 7) {
+                    press(&[VK_CONTROL, VK_TAB]);
+                    self.think(400, 2_500);
+                    let turns = self.r.range(1, 2);
+                    self.look_around(&w, turns);
+                }
+            }
+            "mail" => {
+                let Some(w) = self.tabs() else { return };
+                let u = self.url("mail");
+                self.go_to(&u);
+                self.look_around(&w, 2);
+                point_at(&w, 0.25, 0.27);
+                click();
+                self.write(4);
+            }
+            "read" => {
+                if self.tabs().is_none() {
+                    return;
+                }
+                let u = self.url("article");
+                self.go_to(&u);
+                for _ in 0..self.r.range(2, 4) {
+                    sleep(self.r.range(4_000, 14_000) as u32);
+                    press(&[VK_NEXT]);
+                }
+            }
+            "video" | "video-full" => {
+                let u = format!("http://127.0.0.1:{}/film/1", web::PORT);
+                let Some(w) = self.browse("film", &[u]) else { return };
+                point_at(&w, 0.5, 0.6);
+                if name == "video-full" {
+                    press(&[VK_F11]);
+                    FULL.store(1, Relaxed);
+                }
+                sleep(self.r.range(15_000, 45_000) as u32);
+                nudge(5, 3);
+                sleep(self.r.range(2_000, 12_000) as u32);
+                if name == "video-full" {
+                    to_front(&w);
+                    press(&[VK_F11]);
+                    FULL.store(0, Relaxed);
+                    sleep(1_000);
+                }
+            }
+            "presentation" => {
+                let u = format!("http://127.0.0.1:{}/slides/1", web::PORT);
+                let Some(w) = self.browse("slides", &[u]) else { return };
+                press(&[VK_F11]);
+                FULL.store(2, Relaxed);
+                for _ in 0..self.r.range(8, 14) {
+                    sleep(self.r.range(1_500, 6_000) as u32);
+                    press(&[VK_NEXT]);
+                }
+                to_front(&w);
+                press(&[VK_F11]);
+                FULL.store(0, Relaxed);
+                sleep(1_000);
+                self.shut("slides");
+            }
+            "download" => {
+                if self.tabs().is_none() {
+                    return;
+                }
+                let u = format!("http://127.0.0.1:{}/dl/{}/{}/film{}", web::PORT, self.r.range(80, 350), self.r.range(8, 60), self.n);
+                self.go_to(&u);
+                self.think(3_000, 8_000);
+            }
+            "unpack" => {
+                self.aside(&format!("{ZIP} x -y -o{zip_dir} {}", self.path("many.7z")), None);
+                self.think(1_000, 3_000);
+                self.folder(&zip_dir);
+            }
+            "zip-documents" => {
+                let threads = self.r.range(1, 4);
+                self.aside(&format!("{ZIP} a -mx5 -mmt{threads} {zip_dir}.7z {}", self.path("many")), None);
+                self.activity_quietly("notes");
+            }
+            "writer" | "sheet" => {
+                let Some(office) = self.office.clone() else { return self.activity_quietly("notes") };
+                let f = self.path(if name == "writer" { "letter.odt" } else { "table.csv" });
+                let Some(w) = self.window(name, &format!("\"{office}\" --norestore --nologo --nofirststartwizard {f}"), "soffice.bin", "SALFRAME") else { return };
+                if name == "writer" {
+                    self.look_around(&w, 1);
+                    press(&[VK_CONTROL, VK_END]);
+                    self.write(4);
+                    press(&[VK_CONTROL, b'S' as u16]);
+                    self.think(1_000, 3_000);
+                } else {
+                    for _ in 0..self.r.range(8, 20) {
+                        press(&[*self.r.pick(&[VK_DOWN, VK_RIGHT, VK_NEXT, VK_UP])]);
+                        let n = self.r.range(1, 9999).to_string();
+                        human_typing(&n, &mut self.r);
+                        press(&[VK_RETURN]);
+                        self.think(200, 1_800);
+                    }
+                }
+            }
+            "notes" | "edit-code" => {
+                let code = self.path(r"src\crates\core\src\blame.rs");
+                let w = if name == "notes" { self.notes() } else { self.window("code", &format!("notepad.exe {code}"), "notepad.exe", "Notepad") };
+                let Some(w) = w else { return };
+                if self.r.chance(50) {
+                    self.look_around(&w, 2);
+                }
+                let n = self.r.range(2, 6);
+                self.write(n);
+                press(&[VK_CONTROL, b'S' as u16]);
+                self.think(500, 3_000);
+            }
+            "folders" => {
+                let p = *self.r.pick(&[r"C:\Windows\System32", r"C:\Program Files", r"C:\Users", r"C:\Windows\WinSxS", ""]);
+                let p = if p.is_empty() { self.path("many") } else { p.into() };
+                self.folder(&p);
+            }
+            "picture" => {
+                let f = self.path("photo.bmp");
+                let Some(w) = self.window("picture", &format!("mspaint.exe {f}"), "mspaint.exe", "MSPaintApp") else { return };
+                self.look_around(&w, 4);
+                self.shut("picture");
+            }
+            "task-manager" => {
+                if self.window("task-manager", "taskmgr.exe", "taskmgr.exe", "TaskManagerWindow").is_some() {
+                    for _ in 0..8 {
+                        press(&[VK_DOWN]);
+                        self.think(300, 2_500);
+                    }
+                    self.shut("task-manager");
+                }
+            }
+            "build" => {
+                let t = self.path("target");
+                let _ = std::fs::remove_dir_all(&t);
+                self.aside(&format!("cargo.exe build --release --offline --manifest-path crates\\linux\\Cargo.toml --target-dir {t}"), Some(&self.dir.join("src").clone()));
+                self.activity_quietly("edit-code");
+            }
+            "go-build" => {
+                self.aside("go.exe build -a std", Some(&self.dir.join("src").clone()));
+                self.activity_quietly("tabs");
+            }
+            "git" => {
+                self.aside(&format!("git.exe clone -q --no-local {} {zip_dir}", self.path("src")), None);
+                self.aside("git.exe log --stat --oneline -n 200", Some(&self.dir.join("src").clone()));
+                self.activity_quietly("edit-code");
+            }
+            "history" => {
+                let Some(w) = self.window("history", "\"C:\\Program Files\\Git\\cmd\\gitk.exe\" --all", "wish.exe", "TkTopLevel") else { return };
+                self.look_around(&w, 4);
+                self.shut("history");
+            }
+            "shell" => {
+                if self.window("shell", "conhost.exe powershell.exe -NoProfile", "conhost.exe", "ConsoleWindowClass").is_none() {
+                    return;
+                }
+                for c in ["Get-ChildItem C:\\Windows\\System32 | Select-Object -First 400\n", "Get-Process | Sort-Object CPU | Format-Table Name, CPU\n", "git --version\n"] {
+                    human_typing(c, &mut self.r);
+                    self.think(1_500, 5_000);
+                }
+            }
+            "small-app" => {
+                if self.book().is_none() {
+                    return;
+                }
+                self.until_old("book", 11.0);
+                for _ in 0..self.r.range(4, 9) {
+                    // Everything it can do; today nobody is in the way.
+                    press(&[VK_F1 + *self.r.pick(&[0, 0, 1, 1, 2, 4, 5, 6, 7, 8, 10])]);
+                    self.think(300, 1_500);
+                    self.write(1);
+                }
+            }
+            "coffee" => {
+                // Nobody there. Once a day long enough for the program to stop watching.
+                let long = self.r.chance(25);
+                sleep(if long { 325_000 } else { self.r.range(25_000, 90_000) } as u32);
+                nudge(20, 10);
+            }
+            x => self.trouble.push(format!("no activity {x}")),
+        }
+    }
+    fn activity_quietly(&mut self, name: &'static str) {
+        self.activity(name);
+    }
+    fn folder(&mut self, path: &str) {
+        let key = format!("folder {}", self.n);
+        if self.window(&key, &format!("explorer.exe {path}"), "explorer.exe", "CabinetWClass").is_some() {
+            for _ in 0..self.r.range(6, 16) {
+                press(&[*self.r.pick(&[VK_DOWN, VK_DOWN, VK_NEXT, VK_UP, VK_END, VK_F5])]);
+                self.think(150, 1_800);
+            }
+            self.shut(&key);
+        }
+    }
+
+    // ---- known freezes -----------------------------------------------------------------------
+
+    /// Lets it happen. `watch` tells when the window answers again.
+    pub fn trouble(&mut self, p: &Plant, watch: &Watch) {
+        self.diary.push((qpc(), format!("trouble: {}", p.kind)));
+        *DOING.lock().unwrap_or_else(|e| e.into_inner()) = p.kind.into();
+        step(p.kind, 300);
+        let at = |t: i64, ms: u64| t + ms as i64 * freq() / 1000;
+        let strong = *self.r.pick(&["one", "two", "three"]);
+        if !day::needs_window(p.kind) {
+            // Comes over whatever the person does next.
+            let from = at(qpc(), self.r.range(1_500, 9_000));
+            let to = at(from, p.hold_ms);
+            let child = self.crew.child();
+            self.crew.order(strong, p.kind, from, to, true, &child);
+            let right: &[&str] = if p.kind == "swarm" { &[strong, "child"] } else { &[strong] };
+            let truth = self.crew.truth(p.kind, right, &["csrss.exe", "conhost.exe"]);
+            self.planted.push(Planted { truth, pid: None, from, to: at(to, 400) });
+            return;
+        }
+        if matches!(p.kind, "notepad-wrap" | "paint-invert" | "share-gone") {
+            return self.real_trouble(p, watch);
+        }
+        if p.kind == "memory" {
+            let from = at(qpc(), 1_200);
+            let to = at(from, 45_000);
+            self.crew.order(strong, "memory", from, to, true, "150");
+            let truth = self.crew.truth(p.kind, &[strong, "+memory"], &["system", "memcompression"]);
+            self.planted.push(Planted { truth, pid: None, from, to: at(to, 3_000) });
+            for a in ["tabs", "notes"] {
+                self.activity(a);
+            }
+            return;
+        }
+        let Some(w) = self.book() else { return };
+        self.until_old("book", 11.0);
+        self.write(1);
+        let told = self.path("told.txt");
+        let from = at(qpc(), 1_300);
+        let to = at(from, p.hold_ms + 60);
+        let locks = [self.crew.lock(1), self.crew.lock(2)];
+        let (key, truth) = match p.kind {
+            "own-work" | "own-wait" => {
+                let _ = std::fs::write(&told, format!("{} {}", if p.kind == "own-work" { "cpu" } else { "rest" }, p.hold_ms));
+                (3, self.crew.truth(p.kind, &["itself"], &[]))
+            }
+            "lock" => {
+                self.crew.order(strong, "lock", from, to, p.busy, &locks[0]);
+                (4, self.crew.truth(p.kind, &[strong], &[]))
+            }
+            "file" => {
+                let f = self.path("shared.dat");
+                self.crew.order(strong, "file", from, to, p.busy, &f);
+                (5, self.crew.truth(p.kind, &[strong], &[]))
+            }
+            "slow-answer" => {
+                self.crew.order("helper", "slow", from, to, p.busy, "");
+                (6, self.crew.truth(p.kind, &["helper"], &[]))
+            }
+            "chain" => {
+                self.crew.order(strong, "lock", from, to, p.busy, &locks[1]);
+                (7, self.crew.truth(p.kind, &[strong], &["relay"]))
+            }
+            "neighbour" => {
+                self.crew.order("neighbour", "slow", from, to, p.busy, "");
+                (8, self.crew.truth(p.kind, &["neighbour"], &[]))
+            }
+            "helper-flood" => {
+                let pipe = self.crew.pipe("single");
+                self.crew.order(strong, "flood", from, to, true, &pipe);
+                (10, self.crew.truth(p.kind, &[strong], &["single"]))
+            }
+            "net-dead" => (if self.r.chance(50) { 11 } else { 12 }, self.crew.truth(p.kind, &["network"], &["system", "svchost.exe"])),
+            "disk-flood" => {
+                let f = self.path("flood.bin");
+                self.crew.order(strong, "disk", from, at(to, 600), true, &f);
+                (1, self.crew.truth(p.kind, &[strong], &["system"]))
+            }
+            "busy-file" => {
+                let _ = std::fs::remove_file(self.path("backup.7z"));
+                self.aside(&format!("{ZIP} a -mx1 -mmt4 {} {}", self.path("backup.7z"), self.path("report.bin")), None);
+                (13, self.crew.truth(p.kind, &["7z.exe"], &[]))
+            }
+            x => return self.trouble.push(format!("no trouble {x}")),
+        };
+        let press_at = at(from, if matches!(p.kind, "disk-flood" | "helper-flood") { 250 } else { 60 });
+        while qpc() < press_at {
+            sleep(5);
+        }
+        if front().hwnd != w.hwnd {
+            to_front(&w);
+        }
+        let from = qpc();
+        press(&[VK_F1 + key]);
+        self.awaits(watch);
+        self.planted.push(Planted { truth, pid: Some(w.pid), from, to: qpc() });
+        let _ = std::fs::write(&told, "cpu 5");
+        self.think(400, 2_000);
+        if self.r.chance(60) {
+            self.write(1); // back to work at once: a note now would be in the way
+        }
+    }
+
+    /// Waits as a person would: moves the mouse impatiently until the window answers again.
+    fn awaits(&mut self, watch: &Watch) {
+        let start = qpc();
+        let mut calm = qpc();
+        while ms(qpc() - calm) < 600.0 && ms(qpc() - start) < 90_000.0 || ms(qpc() - start) < 900.0 {
+            if watch.silent() > 60.0 {
+                calm = qpc();
+            }
+            if self.r.chance(15) {
+                nudge(self.r.range(0, 30) as i32 - 15, self.r.range(0, 30) as i32 - 15);
+            }
+            sleep(50);
+        }
+    }
+
+    fn real_trouble(&mut self, p: &Plant, watch: &Watch) {
+        let (key, line, exe, class) = match p.kind {
+            "notepad-wrap" => ("huge", format!("notepad.exe {}", self.path("huge.txt")), "notepad.exe", "Notepad"),
+            "paint-invert" => ("big picture", format!("mspaint.exe {}", self.path("big.bmp")), "mspaint.exe", "MSPaintApp"),
+            _ => ("notes", format!("notepad.exe {}", self.path("notes.txt")), "notepad.exe", "Notepad"),
+        };
+        let Some(w) = self.window(key, &line, exe, class) else { return };
+        self.until_old(key, 12.0);
+        to_front(&w);
+        let mut from = qpc();
+        let truth = match p.kind {
+            "notepad-wrap" => {
+                unsafe { PostMessageW(w.hwnd as _, WM_COMMAND, 32, 0) };
+                self.crew.truth(p.kind, &["itself"], &[])
+            }
+            "paint-invert" => {
+                press(&[VK_CONTROL, VK_SHIFT, b'I' as u16]);
+                self.crew.truth(p.kind, &["itself"], &[])
+            }
+            _ => {
+                press(&[VK_CONTROL, b'O' as u16]);
+                sleep(2_500);
+                typing(&format!(r"\\192.0.2.{}\files\letter.txt", self.r.range(20, 220)));
+                sleep(300);
+                from = qpc();
+                press(&[VK_RETURN]);
+                self.crew.truth(p.kind, &["network"], &["system", "svchost.exe"])
+            }
+        };
+        self.awaits(watch);
+        self.planted.push(Planted { truth, pid: Some(w.pid), from, to: qpc() });
+        if p.kind == "share-gone" {
+            for _ in 0..3 {
+                press(&[VK_ESCAPE]);
+                sleep(400);
+            }
+        } else {
+            self.shut(key);
+            // "Do you want to save?" - no.
+            sleep(500);
+            press(&[VK_MENU, b'N' as u16]);
+            sleep(500);
+            if alive(&w) {
+                self.end(&w);
+            }
+        }
+    }
+    fn end(&mut self, w: &Window) {
+        use windows_sys::Win32::System::Threading::*;
+        if let Some(h) = Handle::new(unsafe { OpenProcess(PROCESS_TERMINATE, 0, w.pid) }) {
+            unsafe { TerminateProcess(h.0, 0) };
+        }
+    }
+}

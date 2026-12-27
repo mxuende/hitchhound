@@ -1,0 +1,313 @@
+//! Who is right? No Windows in here, so that the rules can be tested anywhere.
+//! Two independent lists are laid side by side: the silences our own watcher saw, and what the program said.
+use crate::json::Json;
+use crate::logic::{Limits, Notes};
+use lagcam_core::model::{Culprit, How, Link, Sure, Verdict};
+use lagcam_face::{note_for, words, Hiccup, Lang};
+
+/// A person feels a window that does not answer from here on.
+pub const FREEZE_MS: f64 = 200.0;
+
+/// A freeze we planted, and who may be named for it. Small letters; `itself`, `network`, `memory`, `disk` are kinds.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Truth {
+    pub kind: String,
+    pub right: Vec<String>,
+    /// Programs that only pass the delay on. Naming them is wrong; listed to be recognised.
+    pub through: Vec<String>,
+}
+
+/// What an independent look at the frozen thread says (sampler and Windows' own wait chains, not our program).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Evidence {
+    /// Shares of the silence, 0 to 1: the frozen thread ran, wanted to run, waited.
+    pub ran: f64,
+    pub ready: f64,
+    pub waited: f64,
+    /// The programs that used the processors meanwhile, in milliseconds, busiest first.
+    pub busy: Vec<(String, f64)>,
+    /// Program at the end of Windows' own wait chain, the frozen program itself included.
+    pub blocker: Option<String>,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Silence {
+    pub pid: i64,
+    pub name: String,
+    /// Milliseconds since the start of the day.
+    pub from: f64,
+    pub to: f64,
+    pub doing: String,
+    /// Somebody used mouse or keyboard not long ago.
+    pub present: bool,
+    /// The program had been started less than 10 s before.
+    pub starting: bool,
+    pub truth: Option<Truth>,
+    pub evidence: Evidence,
+}
+impl Silence {
+    pub fn ms(&self) -> f64 {
+        self.to - self.from
+    }
+}
+
+/// One verdict of our program.
+#[derive(Clone, Debug)]
+pub struct Said {
+    pub pid: i64,
+    pub desktop: bool,
+    pub from: f64,
+    pub to: f64,
+    pub after_ms: f64,
+    pub by: String,
+    pub hiccup: Hiccup,
+}
+impl Said {
+    /// Small letters: a file name, or the kind of culprit.
+    pub fn who(&self) -> String {
+        match &self.hiccup.verdict.culprit {
+            Culprit::Program { name, .. } => name.to_lowercase(),
+            Culprit::Itself => "itself".into(),
+            Culprit::Driver { module } => format!("driver {}", module.to_lowercase()),
+            Culprit::SlowDisk { .. } => "disk".into(),
+            Culprit::Memory { biggest: Some(b) } if !b.is_empty() => format!("memory {}", b.to_lowercase()),
+            Culprit::Memory { .. } => "memory".into(),
+            Culprit::Network => "network".into(),
+            Culprit::System => "system".into(),
+            Culprit::Unknown => "unknown".into(),
+        }
+    }
+    pub fn quiet(&self) -> bool {
+        words::sure(&self.hiccup) == Sure::Unsure
+    }
+    pub fn chain(&self) -> String {
+        self.hiccup.verdict.chain.iter().map(|l| format!("{} <- {} ({:?} {:.0})", l.who, l.on, l.how, l.took as f64 / 1e6)).collect::<Vec<_>>().join("; ")
+    }
+    pub fn shares(&self) -> String {
+        let one = |c: &Culprit| match c {
+            Culprit::Program { name, .. } => name.clone(),
+            c => format!("{c:?}").to_lowercase(),
+        };
+        self.hiccup.verdict.shares.iter().take(4).map(|(c, t)| format!("{} {:.0}", one(c), *t as f64 / 1e6)).collect::<Vec<_>>().join(", ")
+    }
+}
+
+fn how(s: &str) -> How {
+    use How::*;
+    [TookProcessor, FloodedDisk, HeldLock, KeptHelperBusy, SlowAnswer, AteMemory, DriverHeldCpu, OwnWork, OwnWait].into_iter().find(|h| format!("{h:?}") == s).unwrap_or(Unknown)
+}
+fn culprit(kind: &str, name: &str, pid: i64) -> Culprit {
+    match kind {
+        "program" => Culprit::Program { name: name.into(), pid: pid as u32 },
+        "itself" => Culprit::Itself,
+        "driver" => Culprit::Driver { module: name.into() },
+        "slow_disk" => Culprit::SlowDisk { dev: 0 },
+        "memory" => Culprit::Memory { biggest: (!name.is_empty()).then(|| name.into()) },
+        "network" => Culprit::Network,
+        "system" => Culprit::System,
+        _ => Culprit::Unknown,
+    }
+}
+
+/// Reads one `"t":"stall"` line of the program's log. `clock` turns its counter into milliseconds of the day.
+pub fn said(j: &Json, clock: impl Fn(i64) -> f64) -> Said {
+    let ns = |x: &Json, k: &str| (x.get(k).num() * 1e6) as u64;
+    let verdict = Verdict {
+        culprit: culprit(j.get("culprit").str(), j.get("name").str(), j.get("pid").int()),
+        how: how(j.get("how").str()),
+        sure: match j.get("sure").str() {
+            "Certain" => Sure::Certain,
+            "Likely" => Sure::Likely,
+            _ => Sure::Unsure,
+        },
+        chain: j.get("chain").arr().iter().map(|l| Link { who: l.get("who").str().into(), on: l.get("on").str().into(), how: how(l.get("how").str()), took: ns(l, "took_ms") }).collect(),
+        shares: j.get("shares").arr().iter().map(|s| (culprit(s.get("kind").str(), s.get("name").str(), 0), ns(s, "ms"))).collect(),
+        took: ns(j, "took_ms"),
+    };
+    let to = clock(j.get("to_qpc").int());
+    Said {
+        pid: j.get("victim").get("pid").int(),
+        desktop: j.get("desktop").bool(),
+        from: clock(j.get("from_qpc").int()),
+        to,
+        after_ms: j.get("verdict_after_ms").num(),
+        by: j.get("by").str().into(),
+        hiccup: Hiccup { at: (to / 1000.0) as i64, victim: if j.get("desktop").bool() { String::new() } else { j.get("victim").get("name").str().into() }, verdict, complete: j.get("complete").bool() },
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Mark {
+    Right,
+    Unsure,
+    /// Nobody was named although the freeze was felt.
+    Missed,
+    /// The right trouble, but without the program behind it ("too little memory").
+    Half,
+    /// Another kind of cause than the true one, but no program accused.
+    WrongKind,
+    /// A program that had nothing to do with it, or only passed it on. The worst that can happen.
+    Innocent,
+    /// Natural freeze: the independent evidence says the same.
+    Agrees,
+    /// Natural freeze: the evidence says something else, or says nothing.
+    Unexplained,
+}
+
+fn is_one_of(who: &str, list: &[String], victim: &str) -> bool {
+    list.iter().any(|x| x == who || x == "itself" && who == victim || who == "itself" && x == victim || who.strip_prefix("memory ").is_some_and(|m| m == x))
+}
+fn names_a_program(who: &str) -> bool {
+    who == "itself" || who.ends_with(".exe") || who.starts_with("memory ") || !matches!(who, "network" | "memory" | "disk" | "system" | "unknown") && !who.starts_with("driver ")
+}
+
+/// One verdict about a planted freeze.
+pub fn mark(t: &Truth, s: &Said, victim: &str) -> Mark {
+    let who = s.who();
+    if s.quiet() {
+        Mark::Unsure
+    } else if is_one_of(&who, &t.right, victim) {
+        Mark::Right
+    } else if is_one_of(&who, &t.through, victim) {
+        Mark::Innocent
+    } else if t.right.iter().any(|r| r == &format!("+{who}")) {
+        Mark::Half
+    } else if names_a_program(&who) {
+        Mark::Innocent
+    } else {
+        Mark::WrongKind
+    }
+}
+
+/// What the evidence alone says about a natural freeze. Empty = it cannot say.
+pub fn guess(e: &Evidence, victim: &str) -> Vec<String> {
+    let total: f64 = e.busy.iter().map(|b| b.1).sum();
+    if e.ran >= 0.7 {
+        return vec!["itself".into()];
+    }
+    if e.ready >= 0.6 {
+        // The one that had the processors; two similar ones are no answer.
+        return match e.busy.iter().find(|b| b.0 != victim) {
+            Some(b) if b.1 >= 0.6 * total => vec![b.0.clone()],
+            _ => vec![],
+        };
+    }
+    match &e.blocker {
+        Some(b) if e.waited >= 0.6 => vec![if b == victim { "itself".into() } else { b.clone() }],
+        _ => vec![],
+    }
+}
+
+pub fn natural(e: &Evidence, s: &Said, victim: &str) -> Mark {
+    if s.quiet() {
+        return Mark::Unsure;
+    }
+    let g = guess(e, victim);
+    if !g.is_empty() && is_one_of(&s.who(), &g, victim) { Mark::Agrees } else { Mark::Unexplained }
+}
+
+/// Verdicts about this silence: the same time, and the same program or everybody.
+pub fn about<'a>(x: &Silence, all: &'a [Said]) -> Vec<(usize, &'a Said)> {
+    all.iter().enumerate().filter(|(_, s)| s.from < x.to + 20.0 && s.to > x.from - 20.0 && (s.pid == x.pid || s.desktop)).collect()
+}
+
+/// The verdict that counts: every one would be told, so a bad one counts even beside a good one.
+pub fn worst(x: &Silence, all: &[Said]) -> (Mark, Option<usize>) {
+    let one = |s: &Said| match &x.truth {
+        Some(t) => mark(t, s, &x.name),
+        None => natural(&x.evidence, s, &x.name),
+    };
+    about(x, all).into_iter().map(|(i, s)| (one(s), Some(i))).max_by_key(|(m, _)| match m {
+        Mark::Innocent => 9,
+        Mark::WrongKind => 8,
+        Mark::Unexplained => 7,
+        Mark::Half => 6,
+        Mark::Right | Mark::Agrees => 5,
+        _ => 1,
+    }).unwrap_or((Mark::Missed, None))
+}
+
+/// Which verdicts would have become notes on a whole day, by the program's own rules. A day of `minutes` stands for
+/// `hours`: only the counting of looks per hour is stretched, the freezes keep their length.
+pub fn notes(all: &[Said], minutes: f64, hours: f64) -> Vec<bool> {
+    let stretch = hours * 60.0 / minutes.max(1.0);
+    let (mut limits, mut notes) = (Limits::default(), Notes::default());
+    let mut shown = vec![false; all.len()];
+    let mut order: Vec<usize> = (0..all.len()).collect();
+    order.sort_by(|a, b| (all[*a].to + all[*a].after_ms).total_cmp(&(all[*b].to + all[*b].after_ms)));
+    for i in order {
+        let s = &all[i];
+        if limits.allow((s.to * stretch) as u64 + 100_000, (s.to - s.from) as u64).is_ok() {
+            shown[i] = notes.allow(1, &words::mute_key(&s.hiccup), &s.hiccup.verdict);
+        }
+    }
+    shown
+}
+
+/// The words on the screen.
+pub fn words_of(s: &Said, lang: Lang) -> String {
+    let n = note_for(&s.hiccup, lang, &[]);
+    format!("{} | {}", n.title, n.body).replace('\n', " ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn line(culprit: &str, name: &str, sure: &str, from: i64, to: i64) -> Said {
+        let t = format!(
+            r#"{{"t":"stall","victim":{{"name":"Cashbook.exe","pid":7,"tid":8}},"desktop":false,"from_qpc":{from},"to_qpc":{to},"by":"win32k","culprit":"{culprit}","name":"{name}","pid":9,"how":"HeldLock","sure":"{sure}","chain":[{{"who":"Cashbook.exe","on":"{name}","how":"HeldLock","took_ms":600.0}}],"shares":[{{"kind":"{culprit}","name":"{name}","ms":600.0}}],"took_ms":{}.0,"complete":true,"verdict_after_ms":900}}"#,
+            to - from
+        );
+        said(&Json::parse(&t).unwrap(), |q| q as f64)
+    }
+    fn silence(truth: Option<Truth>) -> Silence {
+        Silence { pid: 7, name: "cashbook.exe".into(), from: 1000.0, to: 1600.0, present: true, truth, ..Silence::default() }
+    }
+    fn planted(right: &str, through: &str) -> Option<Truth> {
+        Some(Truth { kind: "lock".into(), right: vec![right.into()], through: vec![through.into()] })
+    }
+
+    #[test]
+    fn every_kind_of_answer_gets_its_mark() {
+        let x = silence(planted("syncagent.exe", "helper.exe"));
+        let m = |c, n, s| worst(&x, &[line(c, n, s, 990, 1600)]).0;
+        assert_eq!(m("program", "SyncAgent.exe", "Certain"), Mark::Right);
+        assert_eq!(m("program", "SyncAgent.exe", "Unsure"), Mark::Unsure);
+        assert_eq!(m("program", "helper.exe", "Likely"), Mark::Innocent);
+        assert_eq!(m("program", "msedge.exe", "Likely"), Mark::Innocent);
+        assert_eq!(m("itself", "", "Certain"), Mark::Innocent);
+        assert_eq!(m("network", "", "Certain"), Mark::WrongKind);
+        assert_eq!(worst(&x, &[]).0, Mark::Missed);
+        // Somebody else's freeze and another moment do not count.
+        assert_eq!(worst(&x, &[line("program", "syncagent.exe", "Certain", 3000, 3600)]).0, Mark::Missed);
+        // A wrong one beside a right one is wrong.
+        assert_eq!(worst(&x, &[line("program", "syncagent.exe", "Certain", 990, 1600), line("network", "", "Likely", 990, 1600)]).0, Mark::WrongKind);
+        let own = silence(planted("itself", ""));
+        assert_eq!(worst(&own, &[line("program", "cashbook.exe", "Certain", 990, 1600)]).0, Mark::Right);
+        assert_eq!(worst(&own, &[line("program", "syncagent.exe", "Certain", 990, 1600)]).0, Mark::Innocent);
+    }
+
+    #[test]
+    fn natural_freezes_need_evidence() {
+        let mut x = silence(None);
+        let own = [line("itself", "", "Certain", 990, 1600)];
+        assert_eq!(worst(&x, &own).0, Mark::Unexplained);
+        x.evidence.ran = 0.9;
+        assert_eq!(worst(&x, &own).0, Mark::Agrees);
+        assert_eq!(worst(&x, &[line("program", "msedge.exe", "Certain", 990, 1600)]).0, Mark::Unexplained);
+        x.evidence = Evidence { ready: 0.8, busy: vec![("cashbook.exe".into(), 10.0), ("7z.exe".into(), 900.0), ("a.exe".into(), 300.0)], ..Evidence::default() };
+        assert_eq!(worst(&x, &[line("program", "7z.exe", "Certain", 990, 1600)]).0, Mark::Agrees);
+        x.evidence.busy[2].1 = 890.0;
+        assert_eq!(worst(&x, &[line("program", "7z.exe", "Certain", 990, 1600)]).0, Mark::Unexplained);
+    }
+
+    #[test]
+    fn notes_follow_the_programs_own_rules() {
+        let mut all = vec![line("program", "a.exe", "Certain", 0, 600), line("program", "a.exe", "Certain", 100_000, 100_600), line("program", "b.exe", "Unsure", 200_000, 200_600)];
+        all.push(line("program", "b.exe", "Certain", 300_000, 300_300));
+        all.push(line("program", "b.exe", "Certain", 400_000, 400_900));
+        assert_eq!(notes(&all, 45.0, 8.0), [true, false, false, false, true]);
+        assert!(words_of(&all[0], Lang::En).to_lowercase().contains("cashbook"));
+    }
+}
