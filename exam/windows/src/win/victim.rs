@@ -146,6 +146,8 @@ fn play(o: &Orders, start: i64, mut act: Action, w: HWND, screen: &mut Screen) {
             (begin, begin + ticks(f64::from(s.hold_ms)))
         })
         .collect();
+    // From when to when the culprit means to be at it.
+    let windows: Vec<(i64, i64)> = moments.iter().map(|(begin, end)| (begin - ticks(f64::from(2 * LEAD_MS)), *end)).collect();
     let mut next = 0;
     let mut acted: Option<usize> = None;
     pump();
@@ -154,12 +156,17 @@ fn play(o: &Orders, start: i64, mut act: Action, w: HWND, screen: &mut Screen) {
     loop {
         pump();
         let now = qpc();
-        if acted.is_some() || ms(now - alive) >= STALL_MS {
+        // The culprit may already strike before the victim gets to its own part, so every long
+        // silence while the culprit is at it belongs to that planned stall.
+        let while_held = || windows.iter().position(|(from, to)| now > *from && alive < *to);
+        let long = ms(now - alive) >= STALL_MS;
+        if acted.is_some() || long {
+            let planned = acted.or_else(while_held);
             let front = unsafe { GetForegroundWindow() } == w;
             println!(
                 "{}",
                 Json::obj([
-                    ("planned", acted.map_or(Json::Null, |i| i.into())),
+                    ("planned", planned.map_or(Json::Null, |i| i.into())),
                     ("from_qpc", alive.into()),
                     ("to_qpc", now.into()),
                     ("ms", ms(now - alive).into()),

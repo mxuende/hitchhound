@@ -16,9 +16,9 @@ All of them get their orders once at the start. Nobody is prompted during a free
 
 | Cause | What happens | Right answer |
 |---|---|---|
-| hog | 4 busy threads per processor | the culprit |
+| hog | 4 busy threads per processor, priority just above normal | the culprit |
 | high-burst | one high-priority thread per processor | the culprit |
-| child-swarm | many short-lived child programs | the parent or the child program |
+| child-swarm | many short-lived child programs, priority just above normal | the parent or the child program |
 | disk-flood | 16 threads writing 1 MB pieces past the cache; the victim reads | the culprit |
 | mutex | holds a named lock, also while asleep | the culprit |
 | file-lock | holds a lock on part of a file | the culprit |
@@ -27,12 +27,12 @@ All of them get their orders once at the start. Nobody is prompted during a free
 | hung-window | the victim sends a message to a window that does not answer | the culprit |
 | chain-2 | lock holder waits for the culprit | the culprit (holder = middleman) |
 | chain-3 | lock holder waits for a second program, that one for the culprit | the culprit (others = middlemen) |
-| memory | takes all free memory | the culprit |
+| memory | takes all free memory and uses all of it again during the freeze | the culprit |
 | slow-net | a server on this computer answers late | the server's name, or "network" |
 | own-work | the victim calculates | the victim itself |
 | own-wait | the victim waits for its own second thread | the victim itself |
 
-**Proof that the culprit is the cause.** Every seed and cause is also played with a culprit that does nothing. If the victim still freezes for 100 ms or more, that round is void for everybody. A planted freeze that stays under 100 ms in some contestant's run is void for that contestant. Both numbers are printed.
+**Proof that the culprit is the cause.** Every seed and cause is also played with a culprit that does nothing. If the victim still freezes for 100 ms or more, that round is void for everybody. A planted freeze that stays under 100 ms in some contestant's run is void for that contestant. Both numbers are printed. If a planted freeze comes in pieces, the longest piece while the culprit was at work is the one that is asked about.
 
 ## The contestants
 Every contestant plays the same seeds. The order is shuffled per seed. All run as administrator.
@@ -79,3 +79,10 @@ Same noise, no planted freeze, the mouse is moved. A fixed job runs (calculation
 * Drivers, firmware, graphics, sound and whole-computer freezes. The rivals are strong there and we cannot plant such faults without a driver. docs/RIVALS.md says so.
 * GitHub's machines are virtual, with 4 processors, no graphics card and nobody sitting there. Real computers differ.
 * We wrote both the test and one contestant. Therefore rules first, seeds and raw answers published, and everybody can run `contest.yml` themselves.
+
+## Changes
+* 2026-12-27, after the first run on real Windows (only LagCam took part, 150 planted freezes, seeds 2000 to 2004). None of these changes was made because of an answer:
+  * hog and child-swarm ran at normal priority. The window froze for only 77 to 117 ms, because Windows lets the window in front pass. Both now run just above normal.
+  * high-burst did freeze the window (440 to 1200 ms), but before the victim reached its planned moment, so the freeze was booked as unplanned. Every long silence while the culprit is at work now belongs to the planned freeze.
+  * memory: the culprit used all its memory without a pause and the whole computer stood still for up to 93 s. It now does so only around the planned moments.
+  * A lone Alt key, pressed to bring the window to the front, opened the window's menu and stopped it (5 s, until the menu was closed from outside). The window now comes to the front without it.

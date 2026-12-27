@@ -69,7 +69,7 @@ impl Cause {
 
     pub fn text(self) -> &'static str {
         match self {
-            Cause::Hog => "another program keeps every processor busy at normal priority",
+            Cause::Hog => "another program keeps every processor busy, at a priority just above normal",
             Cause::HighBurst => "another program bursts at high priority on every processor",
             Cause::ChildSwarm => "another program starts a flood of short-lived programs",
             Cause::DiskFlood => "another program floods the disk while the victim reads a file",

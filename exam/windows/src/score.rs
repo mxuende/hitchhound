@@ -204,7 +204,8 @@ pub fn score(j: &Json, files: &[String]) -> Result<Round, String> {
     };
     let planned = j.get("stalls").int().clamp(0, 1000) as usize;
     let list = silences.clone();
-    let of = move |i: usize| list.iter().find(|s| s.planned == Some(i)).copied();
+    // One planned stall can come in pieces; the longest is the one that is asked about.
+    let of = move |i: usize| longest(&list, i);
     let (answers, false_alarms) = match family {
         Family::Lagcam => lagcam(&scene, files, planned, &of),
         Family::Stut => stuttometer(&scene, files, planned, &of),
@@ -448,6 +449,10 @@ fn wtfis(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
     ((0..planned).map(answer).collect(), log.iter().filter(alarm).count())
 }
 
+fn longest(silences: &[Silence], i: usize) -> Option<Silence> {
+    silences.iter().filter(|s| s.planned == Some(i)).max_by(|a, b| a.ms.total_cmp(&b.ms)).copied()
+}
+
 impl Round {
     /// Did the victim freeze at planned moment `i`?
     pub fn froze(&self, i: usize) -> bool {
@@ -460,7 +465,7 @@ impl Round {
             cause: self.cause,
             contestant: self.contestant.clone(),
             stall: i,
-            ms: self.silences.iter().find(|s| s.planned == Some(i)).map_or(0.0, |s| s.ms),
+            ms: longest(&self.silences, i).map_or(0.0, |s| s.ms),
             top: (proven && self.froze(i)).then_some(self.answers[i].top),
             anywhere: self.answers[i].anywhere,
             said: self.answers[i].said.clone(),
@@ -525,6 +530,11 @@ mod tests {
         let skip = r#"{"t":"skip","why":"too young","from_qpc":100000,"to_qpc":110000}"#;
         let r = score(&round("mutex", "lagcam"), &[skip.into()]).unwrap().rows(true).remove(0);
         assert_eq!((r.result(), r.said.as_str()), ("not noticed", "skip: too young"));
+        // In pieces: the short click after the long silence is not the one that is asked about.
+        let mut j = round("mutex", "lagcam").to_string();
+        j = j.replace("\"silences\":[", "\"silences\":[{\"planned\":0,\"from_qpc\":120000,\"to_qpc\":120600,\"ms\":60.0},");
+        let r = score(&Json::parse(&j).unwrap(), &[line("program", "culpriba.exe", 20, "Likely")]).unwrap().rows(true).remove(0);
+        assert_eq!((r.result(), r.ms), ("right", 999.5));
         // The answer to another freeze, or about another window, does not count for this one.
         let l = line("program", "culpriba.exe", 20, "Certain");
         assert_eq!(ask("mutex", l.replace("100000", "80000").replace("110000", "90000")).0, Nothing);

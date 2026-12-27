@@ -135,6 +135,7 @@ fn case(plan: &Plan, dir: &Path) {
                 ("result", w.result().into()),
                 ("score", w.top.map_or("no stall", |t| t.text()).into()),
                 ("anywhere", w.anywhere.into()),
+                ("after_ms", w.after_ms.map_or(Json::Null, |x| x.into())),
                 ("said", w.said.as_str().into()),
             ]);
             println!("{line}");

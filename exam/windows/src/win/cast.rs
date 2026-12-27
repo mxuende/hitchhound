@@ -10,7 +10,8 @@ use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex};
-use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS};
+use std::os::windows::process::CommandExt;
+use windows_sys::Win32::System::Threading::{ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS};
 
 /// What every member of the cast is told on its first input line.
 #[derive(Clone)]
@@ -186,9 +187,8 @@ fn culprit(o: Orders) -> Result<Play, String> {
     Ok(match o.plan.cause {
         Cause::Hog | Cause::HighBurst => {
             let high = o.plan.cause == Cause::HighBurst;
-            if high {
-                process_class(HIGH_PRIORITY_CLASS);
-            }
+            // At normal priority Windows lets the window in front pass, and nothing freezes.
+            process_class(if high { HIGH_PRIORITY_CLASS } else { ABOVE_NORMAL_PRIORITY_CLASS });
             from_start(move |start| {
                 o.at_each_stall(start, 0, |end| {
                     if !o.silent {
@@ -200,6 +200,7 @@ fn culprit(o: Orders) -> Result<Play, String> {
         }
         Cause::ChildSwarm => {
             let exe = format!("{}\\{}.exe", o.dir, o.plan.exe(Role::Child));
+            process_class(ABOVE_NORMAL_PRIORITY_CLASS);
             from_start(move |start| {
                 o.at_each_stall(start, 0, |end| {
                     let starter = |_| {
@@ -207,7 +208,11 @@ fn culprit(o: Orders) -> Result<Play, String> {
                         std::thread::spawn(move || {
                             let mut pids = Vec::new();
                             while qpc() < end {
-                                let child = std::process::Command::new(&exe).arg("25").stdin(std::process::Stdio::null()).spawn();
+                                let child = std::process::Command::new(&exe)
+                                    .arg("25")
+                                    .stdin(std::process::Stdio::null())
+                                    .creation_flags(ABOVE_NORMAL_PRIORITY_CLASS)
+                                    .spawn();
                                 if let Ok(mut c) = child {
                                     pids.push(Json::from(i64::from(c.id())));
                                     let _ = c.wait();
@@ -330,20 +335,22 @@ fn culprit(o: Orders) -> Result<Play, String> {
             });
             Box::new(|_| ())
         }
-        Cause::Memory => from_start(move |_| {
+        Cause::Memory => from_start(move |start| {
             if !o.silent {
-                eat_memory(o.memory_cap_mb);
+                let greedy = |s: &Planned| (start + ticks(f64::from(s.at_ms)) - ticks(500.0), start + ticks(f64::from(s.at_ms + s.hold_ms)));
+                eat_memory(o.memory_cap_mb, o.plan.stalls.iter().map(greedy).collect());
             }
         }),
         Cause::OwnWork | Cause::OwnWait => return Err("the victim has nobody else to blame here".into()),
     })
 }
 
-/// Takes all free memory but a little and keeps every page in use.
-fn eat_memory(cap_mb: u64) {
+/// Takes all free memory but a little. In the given times it uses every page of it again; if it
+/// did so all the time, the whole computer would stand still for a minute (first run: 93 s).
+fn eat_memory(cap_mb: u64, greedy: Vec<(i64, i64)>) {
     let eaten = Arc::new(AtomicU64::new(0));
     for _ in 0..processors() {
-        let eaten = eaten.clone();
+        let (eaten, greedy) = (eaten.clone(), greedy.clone());
         std::thread::spawn(move || {
             let mut mine: Vec<Block> = Vec::new();
             loop {
@@ -360,6 +367,9 @@ fn eat_memory(cap_mb: u64) {
                     mine.push(b);
                 } else {
                     for b in &mut mine {
+                        if !greedy.iter().any(|(from, to)| (*from..*to).contains(&qpc())) {
+                            break;
+                        }
                         b.bytes().iter_mut().step_by(4096).for_each(|x| *x = x.wrapping_add(1));
                     }
                     sleep_ms(20);
