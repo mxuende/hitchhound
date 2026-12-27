@@ -22,7 +22,7 @@ env:
 jobs:
   cost:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,11 +42,16 @@ jobs:
         timeout-minutes: 4
         working-directory: cost
         run: timeout 150 ./lagcam.exe cost --seconds 60 --always --load || echo "ended with $?"
+      - name: How much of a saved recording reaches the disk
+        if: always()
+        timeout-minutes: 5
+        working-directory: cost
+        run: timeout 240 ./lagcam.exe disk --looks 5 || echo "ended with $?"
       - name: How much it slows other work
         if: always()
-        timeout-minutes: 6
+        timeout-minutes: 10
         working-directory: cost
-        run: timeout 300 ./lagcam.exe slowdown --pairs 200 || echo "ended with $?"
+        run: timeout 480 ./lagcam.exe slowdown --pairs 100 || echo "ended with $?"
       - name: How far back the memory reaches at the highest load
         if: always()
         timeout-minutes: 4
