@@ -221,7 +221,13 @@ jobs:
         timeout-minutes: 5
         run: ./closer.exe files 'theirs\locked.exe' $ROUNDS 2>&1 | cut -c1-700
 
+      # No pipe here: whatever is still alive at the end would keep it open, and `cut` would swallow the lines until then.
       - name: What stays when we are killed
         if: "!cancelled()"
-        timeout-minutes: 5
-        run: ./closer.exe killed 'theirs\stacks.exe' 'C:\planted' 2>&1 | cut -c1-400
+        timeout-minutes: 4
+        run: timeout 200 ./closer.exe killed 'theirs\stacks.exe' 'C:\planted'
+
+      - name: Very many switches
+        if: "!cancelled()"
+        timeout-minutes: 4
+        run: timeout 200 ./closer.exe scenes 'theirs\stacks.exe' 'C:\planted' 1 --switching 2>&1 | cut -c1-500

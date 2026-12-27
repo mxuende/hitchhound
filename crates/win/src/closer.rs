@@ -322,12 +322,18 @@ fn is_ours(p: &Handle) -> bool {
 
 fn stacks(s: &Shared, pid: Pid, tid: Tid, began: Instant) -> Result<(), String> {
     let Some(p) = open_process(pid, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ).filter(|p| !is_ours(p)) else { return Ok(()) };
-    let before = Load::now();
+    let mut start = Load::now();
     s.protect()?;
-    std::thread::sleep(SETTLE);
-    let start = Load::now();
-    if start.too_much(&before) {
-        return Err("too much is going on".into());
+    // A burst passes, a computer that is that busy all the time stays so.
+    for i in 1.. {
+        std::thread::sleep(SETTLE);
+        let before = std::mem::replace(&mut start, Load::now());
+        if !start.too_much(&before) {
+            break;
+        }
+        if i == 10 || s.rest(began, Duration::ZERO) {
+            return Err("too much is going on".into());
+        }
     }
     s.note(began, "quiet enough");
     let on = On::new(&s.names[RECORDER])?;
@@ -338,13 +344,16 @@ fn stacks(s: &Shared, pid: Pid, tid: Tid, began: Instant) -> Result<(), String> 
         l.inside = Inside { pid, tid, at: qpc(), loaded: first, calls: vec![] };
         l.exe = file_of(&p);
     });
-    let (mut last, mut now) = (start, start);
+    let mut seen = vec![start];
+    let mut now = start;
     while !s.rest(began, STEP) {
         now = Load::now();
-        if now.since(&start) > MOST || now.too_much(&last) {
+        // Measured over a quarter of a second.
+        if now.since(&start) > MOST || seen.len() >= 5 && now.too_much(&seen[seen.len() - 5]) {
+            s.note(began, "too much is going on");
             break;
         }
-        last = now;
+        seen.push(now);
     }
     std::thread::sleep(SETTLE);
     s.note(began, &format!("about {} stacks", now.since(&start)));
@@ -520,28 +529,36 @@ fn beside(etl: &str) -> String {
 pub fn fill(r: &mut Recording, bytes: &[u8], etl: &str) -> String {
     let Ok(text) = std::fs::read_to_string(beside(etl)) else { return String::new() };
     let mut notes = String::new();
-    let windows = crate::setup::folder(CSIDL_WINDOWS);
+    let mut programs: Vec<(Inside, &str)> = vec![];
     for look in text.split("look\t").skip(1) {
         let mut lines = look.lines().map(|l| l.splitn(5, '\t').collect::<Vec<_>>());
         let num = |s: &str| s.parse::<u64>().unwrap_or(0);
         let Some([pid, tid, at, exe]) = lines.next().and_then(|l| <[&str; 4]>::try_from(l).ok()) else { continue };
-        let mut inside = Inside { pid: num(pid) as Pid, tid: num(tid) as Tid, at: num(at), ..Default::default() };
+        let (pid, tid) = (num(pid) as Pid, num(tid) as Tid);
+        // Several looks at the same program are one.
+        let i = programs.iter().position(|p| p.0.pid == pid && p.1 == exe).unwrap_or_else(|| {
+            programs.push((Inside { pid, tid, at: num(at), ..Default::default() }, exe));
+            programs.len() - 1
+        });
         for l in lines {
             match l[..] {
-                ["note", text] => notes += text,
-                ["file", from, to, file] => inside.loaded.push(Loaded { from: num(from), to: num(to), file: file.into() }),
+                ["note", text] => notes += &format!("{pid}: {text}. "),
+                ["file", from, to, file] => programs[i].0.loaded.push(Loaded { from: num(from), to: num(to), file: file.into() }),
                 ["held", from, to, holder, file] => {
                     let (from, to) = (r.ns(num(from)), r.ns(num(to)));
                     r.trace.strings.push(file.into());
-                    let refused = Refused { tid: r.thread_at(inside.tid, to), from, to, file: r.trace.strings.len() as u32 - 1, holder: r.process_at(num(holder) as Pid, to) };
+                    let refused = Refused { tid: r.thread_at(tid, to), from, to, file: r.trace.strings.len() as u32 - 1, holder: r.process_at(num(holder) as Pid, to) };
                     r.trace.refused.push(refused);
                 }
                 _ => {}
             }
         }
+    }
+    let windows = crate::setup::folder(CSIDL_WINDOWS);
+    for (mut inside, exe) in programs {
         inside.calls = calls(&inside.loaded);
         let n = r.add_stacks(bytes, &inside, &mut |f| whose(f, exe, &windows, &mut facts)).unwrap_or(0);
-        notes += &format!("; {n} stacks of {pid}. ");
+        notes += &format!("{n} stacks of {}. ", inside.pid);
     }
     notes
 }

@@ -1,6 +1,6 @@
 //! Tests `src/closer.rs` on real Windows (administrator) with causes we know. See docs/ETL.md.
 //!
-//! closer scenes <stacks.exe> <folder of the planted DLLs> <rounds> [--load]
+//! closer scenes <stacks.exe> <folder of the planted DLLs> <rounds> [--load | --switching]
 //! closer files <locked.exe> <rounds>
 //! closer killed <stacks.exe> <folder of the planted DLLs>     what stays when we are killed; what the guard costs
 #![allow(dead_code)]
@@ -60,7 +60,9 @@ mod real {
     use std::io::{BufRead, BufReader, Lines, Write};
     use std::process::{Child, ChildStdout, Command, Stdio};
     use std::time::{Duration, Instant};
-    use windows_sys::Win32::System::Threading::CreateMutexW;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
+    use windows_sys::Win32::System::ProcessStatus::*;
+    use windows_sys::Win32::System::Threading::*;
     use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, SendMessageTimeoutW, SMTO_NORMAL};
 
     const ONE: &str = "Local\\Hitchhound closer example";
@@ -220,9 +222,24 @@ mod real {
         names().map(|n| etw::stats(&n))
     }
 
-    fn scenes(exe: &str, folder: &str, rounds: usize, busy: bool) {
-        if busy {
-            (0..cpus()).for_each(|_| drop(std::thread::spawn(|| loop { std::hint::black_box(qpc()); })));
+    /// Two threads that wake each other without end, on every processor.
+    fn switching() {
+        for _ in 0..cpus() {
+            let (a, b) = (std::sync::Arc::new(new_event()), std::sync::Arc::new(new_event()));
+            for (mine, other) in [(a.clone(), b.clone()), (b, a)] {
+                std::thread::spawn(move || loop {
+                    unsafe { SignalObjectAndWait(other.0, mine.0, 1000, 0) };
+                });
+            }
+        }
+    }
+
+    fn scenes(exe: &str, folder: &str, rounds: usize, load: &str) {
+        let busy = !load.is_empty();
+        match load {
+            "--load" => (0..cpus()).for_each(|_| drop(std::thread::spawn(|| loop { std::hint::black_box(qpc()); }))),
+            "--switching" => switching(),
+            _ => {}
         }
         std::fs::write("locked.txt", "x").unwrap();
         use std::os::windows::fs::OpenOptionsExt;
@@ -352,17 +369,19 @@ mod real {
                 let to = qpc();
                 std::thread::sleep(Duration::from_millis(50));
                 let (r, note, _, _) = save(&rec, &c, &mut took);
-                let named = r.trace.refused.last().map(|x| x.holder);
+                // An earlier freeze may still be in it.
+                let last = r.trace.refused.iter().rfind(|x| x.to >= r.ns(from));
+                let named = last.map(|x| x.holder);
                 n[match (named, right) {
                     (Some(p), Some(k)) if pids[k] == p => 0,
                     (None, None) => 0,
                     (None, _) => 1,
                     _ => 2,
                 }] += 1;
-                if let Some(x) = r.trace.refused.last() {
+                if let Some(x) = last {
                     part += (x.to - x.from) as f64 / (r.ns(to) - r.ns(from)) as f64;
                 }
-                said = format!("{:?} {note}", r.trace.refused.last().map(|x| &r.trace.strings[x.file as usize]));
+                said = format!("{:?} {note}", last.map(|x| &r.trace.strings[x.file as usize]));
                 for h in held {
                     all[h.0].ask("drop");
                 }
@@ -386,46 +405,102 @@ mod real {
         println!("{}", v.child.id());
         std::thread::sleep(Duration::from_secs(60));
     }
-    fn powershell(what: &str) -> String {
-        let o = Command::new("powershell").args(["-NoProfile", "-Command", what]).output().unwrap();
-        String::from_utf8_lossy(&o.stdout).trim().replace("\r\n", " | ")
+    /// Number and parent of every process with this file name.
+    fn processes(name: &str) -> Vec<(u32, u32)> {
+        let mut out = vec![];
+        unsafe {
+            let all = Handle(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+            let mut e: PROCESSENTRY32W = std::mem::zeroed();
+            e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut more = Process32FirstW(all.0, &mut e);
+            while more != 0 {
+                let n = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
+                if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case(name) {
+                    out.push((e.th32ProcessID, e.th32ParentProcessID));
+                }
+                more = Process32NextW(all.0, &mut e);
+            }
+        }
+        out
     }
+    fn memory(pid: u32) -> String {
+        let Some(p) = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ) else { return "gone".into() };
+        unsafe {
+            let mut m: PROCESS_MEMORY_COUNTERS_EX = std::mem::zeroed();
+            K32GetProcessMemoryInfo(p.0, &mut m as *mut _ as *mut _, std::mem::size_of_val(&m) as u32);
+            format!("private {} KB, in memory {} KB", m.PrivateUsage >> 10, m.WorkingSetSize >> 10)
+        }
+    }
+
+    /// Who dies: only the one that records, only the guard, or both at once?
     fn killed(exe: &str, folder: &str) {
+        let start = Instant::now();
+        let say = |what: String| println!("{:>6} ms  {what}", start.elapsed().as_millis());
         let me = std::env::current_exe().unwrap();
-        let name = me.file_stem().unwrap().to_string_lossy().into_owned();
+        let name = me.file_name().unwrap().to_string_lossy().into_owned();
         let left = || stats().iter().flatten().count();
-        for (what, wait) in [("in the middle of a closer look", 700), ("while the closer look begins", 60), ("after it", 6000)] {
+        let until = |done: &dyn Fn() -> bool, ms: u64| {
+            let t = Instant::now();
+            while !done() && t.elapsed() < Duration::from_millis(ms) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            t.elapsed().as_millis()
+        };
+        let mut bad = 0;
+        for (what, wait) in [("in the middle of a closer look", 700), ("while the closer look begins", 60), ("just when it begins", 5), ("after it", 6000)] {
             for round in 0..5 {
-                let mut h = Command::new(&me).args(["hold", exe, folder]).stdout(Stdio::piped()).spawn().unwrap();
+                let mut h = Command::new(&me).args(["hold", exe, folder]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
                 let mut lines = BufReader::new(h.stdout.take().unwrap()).lines();
-                let victim = lines.next().unwrap().unwrap();
+                let victim: u32 = lines.next().and_then(|l| l.ok()?.parse().ok()).unwrap_or(0);
                 std::thread::sleep(Duration::from_millis(wait));
-                if round == 0 && wait == 6000 {
-                    let guard: u32 = powershell(&format!("(Get-CimInstance Win32_Process -Filter 'ParentProcessId={} AND Name=\"{name}.exe\"').ProcessId", h.id())).parse().unwrap_or(0);
-                    let of = |pid: u32| powershell(&format!("Get-Process -Id {pid} | % {{ \"private $($_.PrivateMemorySize64/1KB) KB, in memory $($_.WorkingSet64/1KB) KB, handles $($_.HandleCount), threads $($_.Threads.Count)\" }}"));
-                    let before = tables::switches(guard);
+                let guard = || processes(&name).into_iter().find(|p| p.1 == h.id()).map(|p| p.0);
+                let pid = guard();
+                if let (0, 6000, Some(g)) = (round, wait, pid) {
+                    let before = tables::switches(g);
                     std::thread::sleep(Duration::from_secs(10));
-                    println!("the guard: {}; its threads ran {:?} times, 10 s later {:?}\nthe recording one: {}", of(guard), before, tables::switches(guard), of(h.id()));
+                    say(format!("the guard: {}; its threads ran {before:?} times, 10 s later {:?}. The recording one: {}", memory(g), tables::switches(g), memory(h.id())));
                 }
                 let before = left();
                 h.kill().unwrap();
-                let t = Instant::now();
-                while left() > 0 && t.elapsed() < Duration::from_secs(5) {
-                    std::thread::sleep(Duration::from_millis(5));
+                let sessions = until(&|| left() == 0, 5000);
+                let gone = until(&|| processes(&name).len() == 1, 5000);
+                let ok = left() == 0 && processes(&name).len() == 1;
+                bad += !ok as u32;
+                say(format!("killed {what}: guard {}, {before} sessions before, {} after {sessions} ms; our processes {}, {gone} ms later{}", pid.is_some(), left(), processes(&name).len(), if ok { "" } else { "  BAD" }));
+                if victim != 0 {
+                    let _ = Command::new("taskkill").args(["/f", "/pid", &victim.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
                 }
-                let (ms, after) = (t.elapsed().as_millis(), left());
-                let mut processes = String::new();
-                while t.elapsed() < Duration::from_secs(8) {
-                    processes = powershell(&format!("(Get-Process -Name '{name}' | Measure-Object).Count"));
-                    if processes == "1" {
-                        break;
-                    }
-                }
-                println!("killed {what}: {before} sessions before, {after} after {ms} ms; our processes {processes}, seen after {} ms", t.elapsed().as_millis());
-                let _ = Command::new("taskkill").args(["/f", "/pid", &victim]).output();
                 names().iter().for_each(|n| drop(etw::stop(n)));
             }
         }
+        // The guard alone is killed: the next look brings a new one. A normal end: nothing stays, and at once.
+        let _one = Handle(unsafe { CreateMutexW(std::ptr::null(), 1, wide(ONE).as_ptr()) });
+        let rec = recorder();
+        let c = Closer::new(names(), ONE);
+        let v = Victim::new(exe, folder);
+        let ours = || processes(&name).into_iter().filter(|p| p.1 == std::process::id()).map(|p| p.0).collect::<Vec<_>>();
+        for round in 0..3 {
+            unsafe { PostMessageW(v.window as _, 0x8001, 7, 900) };
+            c.look(v.child.id(), v.tid);
+            std::thread::sleep(Duration::from_millis(500));
+            let now = ours();
+            c.over();
+            std::thread::sleep(Duration::from_millis(700));
+            if round < 2 {
+                now.iter().for_each(|p| drop(Command::new("taskkill").args(["/f", "/pid", &p.to_string()]).stdout(Stdio::null()).status()));
+            }
+            bad += (now.len() != 1) as u32;
+            say(format!("look {round}: guards {now:?}, sessions {:?}", stats().map(|s| s.is_some())));
+        }
+        let t = Instant::now();
+        drop(c);
+        let took = t.elapsed().as_millis();
+        bad += (!ours().is_empty() || stats().map(|s| s.is_some()) != [true, false, false]) as u32;
+        say(format!("normal end: {took} ms, guards {:?}, sessions {:?}", ours(), stats().map(|s| s.is_some())));
+        drop(rec);
+        drop(v);
+        say(format!("{bad} times something was not as it should be"));
+        std::process::exit((bad > 0) as i32);
     }
 
     pub fn main() {
@@ -433,7 +508,7 @@ mod real {
         let a = |i: usize| args.get(i).map(String::as_str).unwrap_or("");
         match a(0) {
             "guard" => drop(closer::guard(&args[1..])),
-            "scenes" => scenes(a(1), a(2), a(3).parse().unwrap_or(5), a(4) == "--load"),
+            "scenes" => scenes(a(1), a(2), a(3).parse().unwrap_or(5), a(4)),
             "files" => files(a(1), a(2).parse().unwrap_or(5)),
             "hold" => hold(a(1), a(2)),
             "killed" => killed(a(1), a(2)),
