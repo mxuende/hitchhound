@@ -197,12 +197,12 @@ unsafe fn talk(mut w: Window, note: &Note, work: Rect, keys: bool, before: u32) 
     w.choice.get().or((!hwnd.is_null()).then_some(Choice::Closed))
 }
 
-/// Why a note nobody asked for would not come up now, in plain words for a log. `None`: it would.
-pub fn obstacle() -> Option<String> {
+/// Why a note would not come up now, in plain words for a log. `None`: it would. `asked`: as in `Note`.
+pub fn obstacle(asked: bool) -> Option<String> {
     unsafe {
         let old = SetThreadDpiAwarenessContext(-4isize as Handle);
         let front = GetForegroundWindow();
-        let r = screen(front).map_or(Some("no screen".into()), |m| in_the_way(front, &m, false));
+        let r = screen(front).map_or(Some("no screen".into()), |m| in_the_way(front, &m, asked));
         SetThreadDpiAwarenessContext(old);
         r
     }
@@ -287,7 +287,8 @@ unsafe fn layout(hwnd: Handle, w: &Window, dpi: u32) {
             InvalidateRect(part, null(), 1);
         }
     };
-    let cross = px(32.0);
+    // Grows with the letters as the other buttons do: who needs large letters needs a large cross to see and to hit.
+    let cross = px(12.0 + 20.0 * w.scale);
     let mut y = px(12.0);
     let (_, h) = measure(FROM, inner - cross);
     put(FROM, pad, y, inner - cross, h);
@@ -410,9 +411,10 @@ unsafe fn button(w: &Window, d: &DrawItem) {
     let (old_brush, old_pen) = (SelectObject(d.dc, brush), SelectObject(d.dc, pen));
     RoundRect(d.dc, r.left, r.top, r.right, r.bottom, px(8), px(8));
     if d.id as usize == CLOSE {
-        let cross = CreatePen(0, px(1).max(1), text);
+        let size = |n: i32| (px(n) as f32 * w.scale).round() as i32;
+        let cross = CreatePen(0, size(1), text);
         SelectObject(d.dc, cross);
-        let (x, y, n) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2, px(5));
+        let (x, y, n) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2, size(5));
         MoveToEx(d.dc, x - n, y - n, null_mut());
         LineTo(d.dc, x + n + 1, y + n + 1);
         MoveToEx(d.dc, x + n, y - n, null_mut());

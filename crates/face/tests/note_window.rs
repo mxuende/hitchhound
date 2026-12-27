@@ -149,7 +149,7 @@ fn up(n: Note) -> (JoinHandle<Choice>, Handle) {
             ms(60);
             return (t, h);
         }
-        assert!(Instant::now() < until && !t.is_finished(), "no note came up, in the way: {:?}", note::obstacle());
+        assert!(Instant::now() < until && !t.is_finished(), "no note came up, in the way: {:?}", note::obstacle(true));
         ms(5);
     }
 }
@@ -269,16 +269,22 @@ fn the_note_can_be_read() {
         Note { asked: true, ..note_for(&Hiccup { at: 0, victim: victim.into(), verdict, complete: true }, lang, &[]) }
     };
     let itself = |lang, victim| real(lang, victim, "", Sure::Certain, How::OwnWork);
-    let cases = [("itself-zh-light", itself(Lang::Zh, "修图软件.exe"), 1, 100), ("itself-en-dark", itself(Lang::En, "Photo Editor.exe"), 0, 100), ("itself-explorer-zh", itself(Lang::Zh, "explorer.exe"), 1, 100), ("itself-word-zh", itself(Lang::Zh, "WINWORD.EXE"), 1, 100), ("disk-zh", real(Lang::Zh, "聊天软件.exe", "网盘.exe", Sure::Likely, How::FloodedDisk), 1, 100), ("zh-light", example(), 1, 100), ("zh-dark", example(), 0, 100), ("en-light", english.clone(), 1, 100), ("en-dark", english, 0, 100), ("hello-zh-light", hello(Lang::Zh, 3), 1, 100), ("hello-en-dark", hello(Lang::En, 3), 0, 100), ("long-zh-dark", long.clone(), 0, 100), ("long-zh-large-light", long, 1, 200)];
+    // Last: the scale of the screen, told to the note as Windows tells it when the scale changes. 0: as it is.
+    let cases = [("itself-zh-light", itself(Lang::Zh, "修图软件.exe"), 1, 100, 0), ("itself-en-dark", itself(Lang::En, "Photo Editor.exe"), 0, 100, 0), ("itself-explorer-zh", itself(Lang::Zh, "explorer.exe"), 1, 100, 0), ("itself-word-zh", itself(Lang::Zh, "WINWORD.EXE"), 1, 100, 0), ("disk-zh", real(Lang::Zh, "聊天软件.exe", "网盘.exe", Sure::Likely, How::FloodedDisk), 1, 100, 0), ("zh-light", example(), 1, 100, 0), ("zh-dark", example(), 0, 100, 0), ("en-light", english.clone(), 1, 100, 0), ("en-dark", english, 0, 100, 0), ("hello-zh-light", hello(Lang::Zh, 3), 1, 100, 0), ("hello-en-dark", hello(Lang::En, 3), 0, 100, 0), ("long-zh-dark", long.clone(), 0, 100, 0), ("long-zh-large-light", long, 1, 200, 0), ("letters-150", example(), 1, 150, 0), ("letters-200", example(), 1, 200, 0), ("screen-150", example(), 1, 100, 144), ("screen-200", example(), 1, 100, 192)];
     let mut bad = vec![];
-    for (name, n, theme, letters) in cases {
+    for (name, n, theme, letters, screen) in cases {
         setting(themes, "AppsUseLightTheme", theme);
         setting(access, "TextScaleFactor", letters);
         let (t, h) = up(n);
+        let real = unsafe { GetDpiForWindow(h) };
+        let dpi = if screen > 0 { screen } else { real };
+        if screen > 0 {
+            unsafe { SendMessageW(h, 0x2e0, (dpi | dpi << 16) as usize, 0) };
+        }
         ms(300);
         let r = rect(h);
         let p = Picture::take(r);
-        let mut said = format!("{name}: {}x{} at {} dpi", p.w, p.h, unsafe { GetDpiForWindow(h) });
+        let mut said = format!("{name}: {}x{} at {} dpi", p.w, p.h, dpi);
         // The ground: right of the program's name, where nothing is written.
         let ground = p.at(p.w / 2, 24);
         said += &format!(", ground {ground:?}");
@@ -293,7 +299,22 @@ fn the_note_can_be_read() {
             let base = inside.at(inside.w / 2, 3);
             let best = (0..inside.w * inside.h).map(|i| contrast(base, inside.at(i % inside.w, i / inside.w))).fold(0.0, f64::max);
             let is_button = unsafe { GetDlgItem(h, ACTION) == part || GetDlgItem(h, MUTE) == part };
-            let is_cross = unsafe { GetDlgItem(h, CLOSE) } == part;
+            if b[0] < r[0] || b[1] < r[1] || b[2] > r[2] || b[3] > r[3] {
+                bad.push(format!("{name}: '{words}' sticks out of the note"));
+            }
+            if unsafe { GetDlgItem(h, CLOSE) } == part {
+                // As large as the letters and the screen ask for: the part that takes the click, and the drawn cross.
+                let drawn = |x: i32, y: i32| contrast(base, inside.at(x, y)) > 3.0;
+                let columns: Vec<i32> = (0..inside.w).filter(|x| (0..inside.h).any(|y| drawn(*x, y))).collect();
+                let (side, cross) = (b[2] - b[0], columns.last().zip(columns.first()).map_or(0, |(a, b)| a - b + 1));
+                let (want, want_drawn) = ((12.0 + 0.2 * letters as f32) * dpi as f32 / 96.0, 0.1 * letters as f32 * real as f32 / 96.0);
+                said += &format!("\n  {words}: cross takes clicks on {side}x{} (wanted {want:.0}), drawn {cross} wide (wanted at least {want_drawn:.0}), contrast {best:.1}", b[3] - b[1]);
+                if (side as f32) < want - 1.0 || (cross as f32) < want_drawn || best < 4.5 {
+                    bad.push(format!("{name}: the cross is too small or too pale"));
+                }
+                part = unsafe { GetWindow(part, 2) };
+                continue;
+            }
             let (mut need, mut face) = ([0, 0, b[2] - b[0], 0], [0u16; 64]);
             unsafe {
                 let dc = GetDC(part);
@@ -313,11 +334,11 @@ fn the_note_can_be_read() {
                 ReleaseDC(part, dc);
             }
             let lines = (b[3] - b[1]) / whole[3].max(1);
-            if !is_cross && lines * (b[2] - b[0]) < whole[2] {
+            if lines * (b[2] - b[0]) < whole[2] {
                 bad.push(format!("{name}: '{words}' is {} long, but has only {lines} lines of {}", whole[2], b[2] - b[0]));
             }
             let face = String::from_utf16_lossy(&face).trim_end_matches('\0').to_string();
-            let fits = is_cross || need[2] <= b[2] - b[0] && need[3] <= b[3] - b[1];
+            let fits = need[2] <= b[2] - b[0] && need[3] <= b[3] - b[1];
             said += &format!("\n  {} box {}x{} letters {}x{} contrast {best:.1} {face}", words.chars().take(10).collect::<String>(), b[2] - b[0], b[3] - b[1], need[2], need[3]);
             if !fits {
                 bad.push(format!("{name}: '{words}' does not fit"));
@@ -332,8 +353,16 @@ fn the_note_can_be_read() {
         if let Ok(folder) = std::env::var("NOTE_PICTURES") {
             Picture::take([r[0] - 24, r[1] - 24, r[2] + 12, r[3] + 12]).save(&format!("{folder}/{name}.bmp")).unwrap_or_else(|e| bad.push(format!("{name}: no picture in {folder}: {e}")));
         }
+        // A click on the very corner of the cross's box closes it.
+        let c = rect(unsafe { GetDlgItem(h, CLOSE) });
+        press([c[0] + 2, c[3] - 4, c[0] + 4, c[3] - 2]);
+        ms(200);
+        let by_click = t.is_finished();
         note::close();
-        t.join().unwrap();
+        if t.join().unwrap() != Choice::Closed || !by_click {
+            bad.push(format!("{name}: a click on the corner of the cross does not close the note"));
+        }
+        away();
     }
     setting(themes, "AppsUseLightTheme", 1);
     setting(access, "TextScaleFactor", 100);
@@ -363,12 +392,12 @@ fn the_note_behaves() {
         assert!(p[0] >= r[0] && p[1] >= r[1] && p[2] <= r[2] && p[3] <= r[3] && p[2] - p[0] > 20, "{name} at {p:?} sticks out of {r:?}");
     }
     // Unasked, it stays quiet in the first hour of a new Windows. (Test machines are always new.)
-    println!("in the way of an unasked note: {:?}", note::obstacle());
+    println!("in the way of an unasked note: {:?}", note::obstacle(false));
     // One at a time, and any thread can close it.
     assert_eq!(note::show(&example(), Lang::Zh), Choice::NotShown);
     note::close();
     assert_eq!(t.join().unwrap(), Choice::Closed);
-    if note::obstacle().is_some_and(|o| o.contains("first hour")) {
+    if note::obstacle(false).is_some_and(|o| o.contains("first hour")) {
         assert_eq!(note::show(&Note { asked: false, ..example() }, Lang::Zh), Choice::NotShown);
     }
     println!("comes up quietly: ok, {}x{}, {} from the right and {} from the bottom of the free screen", r[2] - r[0], r[3] - r[1], work[2] - r[2], work[3] - r[3]);
@@ -438,5 +467,5 @@ fn the_note_behaves() {
     assert!(front.has_the_keyboard());
     assert_eq!(note::show(&example(), Lang::Zh), Choice::NotShown);
     // The same note came up 60 times a moment ago, so the full-screen window is what keeps it away.
-    println!("full screen: ok, it stays away; reported: {}", note::obstacle().unwrap());
+    println!("full screen: ok, it stays away because of {}", note::obstacle(true).unwrap());
 }
