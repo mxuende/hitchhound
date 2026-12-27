@@ -215,7 +215,7 @@ For real files the time depends on how many events the reader uses, not on the s
 
 ## Which DLL inside a frozen program holds it up? An experiment
 
-Not built in yet. `examples/stacks.rs` (workflow `waits`, job `stacks`) plants DLLs in a program with a window and lets
+Built in since, see [the closer look](#the-closer-look-as-it-is-built-in). `examples/stacks.rs` (workflow `waits`, job `stacks`) plants DLLs in a program with a window and lets
 it freeze for 1.2 seconds. Once a freeze has lasted 300 ms, extra recording is switched on, and off again when the
 window answers.
 
@@ -267,7 +267,7 @@ protected programs. A freeze that has not ended yet has no stack of its last wai
 
 ## Who holds the file that a frozen program tries again and again? An experiment
 
-Not built in yet. `examples/locked.rs` (workflow `waits`, job `locked`). In the switches, a program that tries a locked
+Built in since, see [the closer look](#the-closer-look-as-it-is-built-in). `examples/locked.rs` (workflow `waits`, job `locked`). In the switches, a program that tries a locked
 file every 50 ms looks like one that only pauses. This finds the reason:
 
 1. 300 ms after the freeze began, a second small recording starts that holds file events only. The main recording is not
@@ -300,3 +300,62 @@ the recording grow by 4 to 8 MB in the half second.
 
 Not tried: files on network drives, locks on a part of a file, and drivers that refuse a file themselves, such as virus
 scanners.
+
+## The closer look, as it is built in
+
+`crates/win/src/closer.rs`. When the window in front has not answered for 300 ms, a thread of our own does both
+experiments from above at once:
+
+1. a small recording of file events only starts (32 MB at most),
+2. the list of files in the frozen program's memory is read, about 1 ms,
+3. if there are few enough switches, every switch and 1000 samples a second come with their stack.
+
+Nothing waits for it: starting it takes the caller 0.2 ms, ending it 0.03 ms. When the freeze is over, the verdict waits
+up to 300 ms for what is still under way, usually 0.5 ms. We never pause a thread of another program, and never look at our own.
+
+**Limits.** No stacks above 20 000 a second, off after 15 000 stacks, off after 5 seconds. On a computer
+that switches without end it tries for about 0.3 seconds and then leaves it.
+
+**Nothing stays behind.** A recording belongs to Windows, not to the program that started it. So a second small process
+of ours (1.1 to 1.5 MB, asleep, never woken up in 10 seconds of watching) waits until the first one is gone, ends the
+recordings and removes the temporary files, which hold names of the user's files. Killed 140 times on three kinds of
+Windows, before, during and after a look: all recordings were gone within 0.11 seconds; the second process and the
+temporary folder within 1 second (the folder was checked 40 times).
+
+**What the reader makes of it** (`add_stacks`, `refusals`): every address becomes a file, and every file belongs to
+the program, to Windows or to others. What is not clear cuts the stack off at that place: runtimes (.NET, Java, Python and so on),
+graphics drivers, other products of the same maker, files without a known owner. A stack counts as whole only if it reaches the
+very beginning of the thread.
+
+**A DLL that only passes calls on must never be named.** Protection software, sandboxes and overlays put a DLL into other
+programs, between the program and Windows. Whatever the program waits for then looks like the waiting of that DLL. So a file
+of others is marked `Everywhere`, and never blamed, if one of these is true:
+
+- a program that has nothing to do with the frozen one has it loaded too,
+- a table of addresses in the program, through which it calls Windows, leads into this file,
+- the code of any of Windows' own files in System32 was changed inside this program,
+- nobody could look: the program is closed, access was refused, or 150 ms were over.
+
+Asking takes 2 to 35 ms, only after a freeze, and only if such a file was on a stack at all. Stacks are also cut where Windows'
+own drawing (dxgi, d3d and so on) begins, because overlays stand right in front of it. Real add-ons still get
+through: on Windows 11 and Server 2022 all 133 questions about planted ones ended with "only here".
+
+Measured with the closer look alone, on Server 2022, Server 2025 and Windows 11 on ARM (`examples/closer.rs`, workflow
+`waits`, job `closer`):
+
+| | right | not sure | wrong |
+|---|---|---|---|
+| whose code it is, quiet computer, 17 cases | 136 | 17 | 0 |
+| the same, every processor busy | 99 | 54 | 0 |
+| who holds the file, 7 cases | 63 | 0 | 0 |
+| the first, with very many switches: it must stay off | 0 | 119 | 0 |
+
+Known limits:
+
+- One single wait of more than 5 seconds gets no stack: it would come with the end of the wait, and we have stopped by then.
+- On a busy computer, computing often stays "not sure": the closer look comes too late to have seen most of it.
+- On a computer whose protection software changes Windows' code in every program, no add-on is ever named.
+- A DLL in between that only one program has, and that neither changes code nor the table of addresses, would not be recognised.
+- Saving by replacing a file is not recognised, because Windows does not refuse the opening there.
+- Freezes below about half a second get no closer look.
+- Only the window in front is asked, so only that one gets a closer look.
