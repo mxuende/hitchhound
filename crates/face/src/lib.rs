@@ -1,6 +1,9 @@
 //! Everything the user sees: words, advice, the page and the small note.
 //! Pure functions from a `Verdict` to text, except `note`, which is the one Windows window.
 pub mod advice;
+mod lang;
+#[cfg(test)]
+mod lang_file;
 pub mod names;
 #[cfg(windows)]
 pub mod note;
@@ -9,34 +12,12 @@ mod store;
 pub mod when;
 pub mod words;
 
+pub use lang::Lang;
+
 use lagcam_core::model::Verdict;
 
 /// The product name lives here and nowhere else.
 pub const PRODUCT: &str = "Hitchhound";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Lang {
-    Zh,
-    En,
-}
-
-impl Lang {
-    /// From `GetUserDefaultUILanguage()`: Chinese systems get Chinese, everybody else English.
-    pub fn from_windows(langid: u16) -> Lang {
-        if langid & 0x3ff == 0x04 {
-            Lang::Zh
-        } else {
-            Lang::En
-        }
-    }
-
-    pub(crate) fn pick<T>(self, zh: T, en: T) -> T {
-        match self {
-            Lang::Zh => zh,
-            Lang::En => en,
-        }
-    }
-}
 
 /// One freeze, as kept in the history.
 #[derive(Clone, Debug, PartialEq)]
@@ -124,13 +105,13 @@ pub fn note_for(h: &Hiccup, lang: Lang, can_do: &[Act]) -> Note {
     let able = |a: &Act| can_do.iter().any(|c| std::mem::discriminant(c) == std::mem::discriminant(a));
     // Only the best tip gets a button; otherwise the page explains.
     let done = tips.first().and_then(|t| t.act).filter(able).map(|a| (advice::act_label(&a, lang).to_string(), Some(a)));
-    let read = || (lang.pick("怎么办", "What can I do?").to_string(), None);
+    let read = || (lang::text(lang, "note.advice").to_string(), None);
     Note {
         title: words::headline_now(h, lang),
         body: words::explain(h, lang),
         action: done.or_else(|| (!tips.is_empty()).then(read)),
         mute: words::mute_label(h, lang).to_string(),
-        close: lang.pick("关闭", "Close").to_string(),
+        close: lang::text(lang, "note.close").to_string(),
         asked: false,
     }
 }
@@ -138,14 +119,11 @@ pub fn note_for(h: &Hiccup, lang: Lang, can_do: &[Act]) -> Note {
 /// The first thing a new user sees, once, right after installing. `OpenAdvice` leads to an example on the page.
 pub fn hello(lang: Lang, notes_per_day: usize) -> Note {
     Note {
-        title: lang.pick("好了，开始替你留意了", "All set, we are watching now").into(),
-        body: match lang {
-            Lang::Zh => format!("软件卡住时，有把握说出是谁干的，就在这里告诉你，一天最多 {notes_per_day} 次。其他时候不出声。鼠标迟钝、游戏掉帧、开机慢，现在还发现不了。记录只留在这台电脑上。"),
-            Lang::En => format!("When a program freezes and we can say who did it, a note here tells you, at most {notes_per_day} times a day. A slow mouse, game stutter and a slow start go unnoticed for now. Nothing leaves this computer."),
-        },
-        action: Some((lang.pick("看个例子", "Show me an example").into(), None)),
+        title: lang::text(lang, "hello.title").into(),
+        body: lang::count(lang, "hello.text", notes_per_day as u64 * 10, &[]),
+        action: Some((lang::text(lang, "hello.example").into(), None)),
         mute: String::new(),
-        close: lang.pick("关闭", "Close").into(),
+        close: lang::text(lang, "note.close").into(),
         asked: true,
     }
 }

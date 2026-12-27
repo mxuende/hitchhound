@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
+use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Shell::*;
@@ -34,15 +34,27 @@ const HISTORY: usize = 2;
 const PAUSE: usize = 3;
 const UNMUTE: usize = 4;
 const AUTOSTART: usize = 5;
-const ZH: usize = 6;
-const EN: usize = 7;
-const QUIT: usize = 8;
+const QUIT: usize = 6;
+/// The language of Windows; the ones after it are the languages in the order of `Lang::all`.
+const LANGUAGE: usize = 100;
 
 pub fn data_folder() -> PathBuf {
     PathBuf::from(setup::folder(CSIDL_LOCAL_APPDATA)).join(PRODUCT)
 }
 
+/// The first of the user's display languages that we speak.
+fn language_of_windows() -> Lang {
+    let (mut n, mut len, mut text) = (0, 512, [0u16; 512]);
+    if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut n, text.as_mut_ptr(), &mut len) } == 0 {
+        return Lang::En;
+    }
+    let names = String::from_utf16_lossy(&text[..(len as usize).min(text.len())]);
+    Lang::for_windows(names.split('\0').filter(|n| !n.is_empty()))
+}
+
 struct Settings {
+    /// Only if the user chose one in the menu.
+    chosen: Option<Lang>,
     lang: Lang,
     autostart: bool,
     muted: Vec<String>,
@@ -51,11 +63,10 @@ struct Settings {
 
 impl Settings {
     fn load() -> Settings {
-        let mut s = Settings { lang: Lang::from_windows(unsafe { GetUserDefaultUILanguage() }), autostart: true, muted: vec![], notes: Notes::default() };
+        let mut s = Settings { chosen: None, lang: language_of_windows(), autostart: true, muted: vec![], notes: Notes::default() };
         for line in std::fs::read_to_string(data_folder().join("settings.txt")).unwrap_or_default().lines() {
             match line.split_once('=') {
-                Some(("lang", "zh")) => s.lang = Lang::Zh,
-                Some(("lang", "en")) => s.lang = Lang::En,
+                Some(("lang", v)) => s.choose(Lang::find(v)),
                 Some(("autostart", v)) => s.autostart = v != "0",
                 Some(("mute", v)) => s.muted.push(v.into()),
                 Some(("day", v)) => s.notes.day = v.parse().unwrap_or(0),
@@ -66,8 +77,15 @@ impl Settings {
         s
     }
 
+    /// `None`: whatever Windows speaks.
+    fn choose(&mut self, lang: Option<Lang>) {
+        self.chosen = lang;
+        self.lang = lang.unwrap_or_else(language_of_windows);
+    }
+
     fn save(&self) {
-        let mut t = format!("lang={}\nautostart={}\nday={}\n", if self.lang == Lang::Zh { "zh" } else { "en" }, self.autostart as u8, self.notes.day);
+        let mut t = format!("autostart={}\nday={}\n", self.autostart as u8, self.notes.day);
+        self.chosen.iter().for_each(|l| t += &format!("lang={}\n", l.code()));
         self.muted.iter().for_each(|m| t += &format!("mute={m}\n"));
         self.notes.shown.iter().for_each(|m| t += &format!("shown={m}\n"));
         let _ = std::fs::create_dir_all(data_folder());
@@ -140,7 +158,7 @@ fn icon(hwnd: HWND, what: NOTIFY_ICON_MESSAGE) {
 }
 
 fn menu(hwnd: HWND) {
-    let Some((lang, paused, last, muted, autostart)) = with(|a| (a.settings.lang, a.hub.paused(), a.last.is_some(), !a.settings.muted.is_empty(), a.settings.autostart)) else { return };
+    let Some((lang, chosen, paused, last, muted, autostart)) = with(|a| (a.settings.lang, a.settings.chosen, a.hub.paused(), a.last.is_some(), !a.settings.muted.is_empty(), a.settings.autostart)) else { return };
     let w = words::menu(lang);
     unsafe {
         let m = CreatePopupMenu();
@@ -155,8 +173,11 @@ fn menu(hwnd: HWND) {
             add(m, 0, UNMUTE, w.unmute_all);
         }
         add(m, tick(autostart), AUTOSTART, w.start_with_windows);
-        add(l, tick(lang == Lang::Zh), ZH, "中文");
-        add(l, tick(lang == Lang::En), EN, "English");
+        add(l, tick(chosen.is_none()), LANGUAGE, w.same_as_windows);
+        AppendMenuW(l, MF_SEPARATOR, 0, null());
+        for (i, one) in Lang::all().enumerate() {
+            add(l, tick(chosen == Some(one)), LANGUAGE + 1 + i, one.name());
+        }
         add(m, MF_POPUP, l as usize, w.language);
         AppendMenuW(m, MF_SEPARATOR, 0, null());
         add(m, 0, QUIT, w.quit);
@@ -192,8 +213,8 @@ fn command(hwnd: HWND, id: usize) {
                 Err(e) => say(&e),
             }
         }
-        ZH | EN => {
-            change(|s| s.lang = if id == ZH { Lang::Zh } else { Lang::En });
+        LANGUAGE.. => {
+            change(|s| s.choose(id.checked_sub(LANGUAGE + 1).and_then(|i| Lang::all().nth(i))));
             icon(hwnd, NIM_MODIFY);
         }
         QUIT => unsafe {

@@ -1,4 +1,5 @@
 //! Friendly names for programs and drivers.
+use crate::lang::{part, text};
 use crate::Lang;
 
 /// Which advice fits a program.
@@ -24,155 +25,155 @@ pub enum Kind {
 }
 use Kind::*;
 
-/// (file name in lower case without ".exe", Chinese, English, kind)
-const PROGRAMS: &[(&str, &str, &str, Kind)] = &[
+/// (file name in lower case without ".exe", its "name." in the language files, kind)
+const PROGRAMS: &[(&str, &str, Kind)] = &[
     // Windows itself
-    ("system", "Windows 系统", "Windows", Windows),
-    ("registry", "Windows 系统", "Windows", Windows),
-    ("memory compression", "Windows 系统", "Windows", Windows),
-    ("ntoskrnl", "Windows 系统", "Windows", Windows),
-    ("csrss", "Windows 系统", "Windows", Windows),
-    ("wininit", "Windows 系统", "Windows", Windows),
-    ("winlogon", "Windows 登录", "Windows sign-in", Windows),
-    ("services", "Windows 系统", "Windows", Windows),
-    ("lsass", "Windows 登录", "Windows sign-in", Windows),
-    ("smss", "Windows 系统", "Windows", Windows),
-    ("svchost", "Windows 后台服务", "a Windows background service", Windows),
-    ("dwm", "Windows 桌面显示", "the Windows desktop", Windows),
-    ("explorer", "文件资源管理器", "File Explorer", Windows),
-    ("audiodg", "Windows 声音", "Windows sound", Windows),
-    ("ctfmon", "Windows 输入法", "Windows text input", Windows),
-    ("textinputhost", "Windows 输入法", "Windows text input", Windows),
-    ("chsime", "微软拼音", "Microsoft Pinyin", Windows),
-    ("shellexperiencehost", "Windows 开始菜单", "the Windows Start menu", Windows),
-    ("startmenuexperiencehost", "Windows 开始菜单", "the Windows Start menu", Windows),
-    ("searchhost", "Windows 搜索框", "the Windows search box", Windows),
-    ("runtimebroker", "Windows 系统", "Windows", Windows),
-    ("wmiprvse", "Windows 后台服务", "a Windows background service", Windows),
-    ("spoolsv", "Windows 打印", "Windows printing", Windows),
-    ("taskmgr", "任务管理器", "Task Manager", Windows),
-    ("werfault", "Windows 错误报告", "Windows error reporting", Windows),
-    ("compattelrunner", "Windows 兼容性检查", "the Windows compatibility check", Windows),
-    ("vssvc", "Windows 系统还原", "Windows restore points", Windows),
-    ("defrag", "Windows 硬盘整理", "the Windows drive optimizer", Defrag),
-    ("dfrgui", "Windows 硬盘整理", "the Windows drive optimizer", Defrag),
-    ("msmpeng", "Windows 安全中心的扫描", "the Windows Security scan", Defender),
-    ("mpdefendercoreservice", "Windows 安全中心的扫描", "the Windows Security scan", Defender),
-    ("nissrv", "Windows 安全中心", "Windows Security", Windows),
-    ("searchindexer", "Windows 搜索", "Windows Search", Search),
-    ("searchprotocolhost", "Windows 搜索", "Windows Search", Search),
-    ("searchfilterhost", "Windows 搜索", "Windows Search", Search),
-    ("tiworker", "Windows 更新", "Windows Update", Update),
-    ("trustedinstaller", "Windows 更新", "Windows Update", Update),
-    ("wuauclt", "Windows 更新", "Windows Update", Update),
-    ("usoclient", "Windows 更新", "Windows Update", Update),
-    ("mousocoreworker", "Windows 更新", "Windows Update", Update),
-    ("setuphost", "Windows 更新", "Windows Update", Update),
-    ("vmmem", "Windows 里的 Linux 或虚拟机", "Linux or a virtual machine", Wsl),
-    ("vmmemwsl", "Windows 里的 Linux", "Linux on Windows", Wsl),
-    ("vmwp", "虚拟机", "a virtual machine", Other),
+    ("system", "windows", Windows),
+    ("registry", "windows", Windows),
+    ("memory compression", "windows", Windows),
+    ("ntoskrnl", "windows", Windows),
+    ("csrss", "windows", Windows),
+    ("wininit", "windows", Windows),
+    ("winlogon", "windows_sign_in", Windows),
+    ("services", "windows", Windows),
+    ("lsass", "windows_sign_in", Windows),
+    ("smss", "windows", Windows),
+    ("svchost", "windows_background_service", Windows),
+    ("dwm", "windows_desktop", Windows),
+    ("explorer", "file_explorer", Windows),
+    ("audiodg", "windows_sound", Windows),
+    ("ctfmon", "windows_text_input", Windows),
+    ("textinputhost", "windows_text_input", Windows),
+    ("chsime", "microsoft_pinyin", Windows),
+    ("shellexperiencehost", "windows_start_menu", Windows),
+    ("startmenuexperiencehost", "windows_start_menu", Windows),
+    ("searchhost", "windows_search_box", Windows),
+    ("runtimebroker", "windows", Windows),
+    ("wmiprvse", "windows_background_service", Windows),
+    ("spoolsv", "windows_printing", Windows),
+    ("taskmgr", "task_manager", Windows),
+    ("werfault", "windows_error_reporting", Windows),
+    ("compattelrunner", "windows_compatibility_check", Windows),
+    ("vssvc", "windows_restore_points", Windows),
+    ("defrag", "windows_drive_optimizer", Defrag),
+    ("dfrgui", "windows_drive_optimizer", Defrag),
+    ("msmpeng", "windows_security_scan", Defender),
+    ("mpdefendercoreservice", "windows_security_scan", Defender),
+    ("nissrv", "windows_security", Windows),
+    ("searchindexer", "windows_search", Search),
+    ("searchprotocolhost", "windows_search", Search),
+    ("searchfilterhost", "windows_search", Search),
+    ("tiworker", "windows_update", Update),
+    ("trustedinstaller", "windows_update", Update),
+    ("wuauclt", "windows_update", Update),
+    ("usoclient", "windows_update", Update),
+    ("mousocoreworker", "windows_update", Update),
+    ("setuphost", "windows_update", Update),
+    ("vmmem", "linux_or_a_virtual_machine", Wsl),
+    ("vmmemwsl", "linux_on_windows", Wsl),
+    ("vmwp", "virtual_machine", Other),
     // Syncing
-    ("onedrive", "OneDrive", "OneDrive", OneDrive),
-    ("onedrive.sync.service", "OneDrive", "OneDrive", OneDrive),
-    ("filecoauth", "OneDrive", "OneDrive", OneDrive),
-    ("dropbox", "Dropbox", "Dropbox", Dropbox),
-    ("googledrivefs", "Google 云端硬盘", "Google Drive", GoogleDrive),
-    ("baidunetdisk", "百度网盘", "Baidu Netdisk", Other),
-    ("baidunetdiskhost", "百度网盘", "Baidu Netdisk", Other),
-    ("adrive", "阿里云盘", "Aliyun Drive", Other),
-    ("nutstore", "坚果云", "Nutstore", Other),
-    ("nutstoreclient", "坚果云", "Nutstore", Other),
-    ("iclouddrive", "iCloud 云盘", "iCloud Drive", Other),
-    ("thunder", "迅雷", "Xunlei", Other),
+    ("onedrive", "onedrive", OneDrive),
+    ("onedrive.sync.service", "onedrive", OneDrive),
+    ("filecoauth", "onedrive", OneDrive),
+    ("dropbox", "dropbox", Dropbox),
+    ("googledrivefs", "google_drive", GoogleDrive),
+    ("baidunetdisk", "baidu_netdisk", Other),
+    ("baidunetdiskhost", "baidu_netdisk", Other),
+    ("adrive", "aliyun_drive", Other),
+    ("nutstore", "nutstore", Other),
+    ("nutstoreclient", "nutstore", Other),
+    ("iclouddrive", "icloud_drive", Other),
+    ("thunder", "xunlei", Other),
     // Chat and meetings
-    ("wechat", "微信", "WeChat", Other),
-    ("weixin", "微信", "WeChat", Other),
-    ("wechatappex", "微信", "WeChat", Other),
-    ("wechatocr", "微信", "WeChat", Other),
-    ("wxwork", "企业微信", "WeCom", Other),
-    ("qq", "QQ", "QQ", Other),
-    ("tim", "TIM", "TIM", Other),
-    ("dingtalk", "钉钉", "DingTalk", Other),
-    ("feishu", "飞书", "Feishu", Other),
-    ("lark", "Lark", "Lark", Other),
-    ("wemeetapp", "腾讯会议", "Tencent Meeting", Other),
-    ("zoom", "Zoom", "Zoom", Other),
-    ("teams", "Teams", "Teams", Other),
-    ("ms-teams", "Teams", "Teams", Other),
-    ("slack", "Slack", "Slack", Other),
-    ("discord", "Discord", "Discord", Other),
-    ("telegram", "Telegram", "Telegram", Other),
-    ("whatsapp", "WhatsApp", "WhatsApp", Other),
+    ("wechat", "wechat", Other),
+    ("weixin", "wechat", Other),
+    ("wechatappex", "wechat", Other),
+    ("wechatocr", "wechat", Other),
+    ("wxwork", "wecom", Other),
+    ("qq", "qq", Other),
+    ("tim", "tim", Other),
+    ("dingtalk", "dingtalk", Other),
+    ("feishu", "feishu", Other),
+    ("lark", "lark", Other),
+    ("wemeetapp", "tencent_meeting", Other),
+    ("zoom", "zoom", Other),
+    ("teams", "teams", Other),
+    ("ms-teams", "teams", Other),
+    ("slack", "slack", Other),
+    ("discord", "discord", Other),
+    ("telegram", "telegram", Other),
+    ("whatsapp", "whatsapp", Other),
     // Typing
-    ("sogoucloud", "搜狗输入法", "Sogou Input", Other),
-    ("sogouimebroker", "搜狗输入法", "Sogou Input", Other),
-    ("sgtool", "搜狗输入法", "Sogou Input", Other),
-    ("qqpinyin", "QQ 拼音", "QQ Pinyin", Other),
-    ("baidupinyin", "百度输入法", "Baidu Input", Other),
-    ("iflyinput", "讯飞输入法", "iFlytek Input", Other),
+    ("sogoucloud", "sogou_input", Other),
+    ("sogouimebroker", "sogou_input", Other),
+    ("sgtool", "sogou_input", Other),
+    ("qqpinyin", "qq_pinyin", Other),
+    ("baidupinyin", "baidu_input", Other),
+    ("iflyinput", "iflytek_input", Other),
     // Browsers
-    ("chrome", "Chrome", "Chrome", Chrome),
-    ("msedge", "Edge", "Edge", Edge),
-    ("msedgewebview2", "Edge 网页组件", "the Edge web component", Edge),
-    ("firefox", "Firefox", "Firefox", Other),
-    ("brave", "Brave", "Brave", Other),
-    ("opera", "Opera", "Opera", Other),
-    ("360se", "360 浏览器", "360 Browser", Other),
-    ("360chrome", "360 极速浏览器", "360 Speed Browser", Other),
-    ("qqbrowser", "QQ 浏览器", "QQ Browser", Other),
+    ("chrome", "chrome", Chrome),
+    ("msedge", "edge", Edge),
+    ("msedgewebview2", "edge_web_component", Edge),
+    ("firefox", "firefox", Other),
+    ("brave", "brave", Other),
+    ("opera", "opera", Other),
+    ("360se", "360_browser", Other),
+    ("360chrome", "360_speed_browser", Other),
+    ("qqbrowser", "qq_browser", Other),
     // Work
-    ("winword", "Word", "Word", Other),
-    ("excel", "Excel", "Excel", Other),
-    ("powerpnt", "PowerPoint", "PowerPoint", Other),
-    ("outlook", "Outlook", "Outlook", Other),
-    ("olk", "Outlook", "Outlook", Other),
-    ("onenote", "OneNote", "OneNote", Other),
-    ("wps", "WPS", "WPS Office", Other),
-    ("wpscloudsvr", "WPS 云服务", "WPS Cloud", Other),
-    ("et", "WPS 表格", "WPS Spreadsheets", Other),
-    ("wpp", "WPS 演示", "WPS Presentation", Other),
-    ("acrobat", "Acrobat", "Acrobat", Other),
-    ("photoshop", "Photoshop", "Photoshop", Other),
-    ("creative cloud", "Adobe Creative Cloud", "Adobe Creative Cloud", Other),
-    ("ccxprocess", "Adobe Creative Cloud", "Adobe Creative Cloud", Other),
-    ("adobeipcbroker", "Adobe Creative Cloud", "Adobe Creative Cloud", Other),
-    ("code", "VS Code", "VS Code", Other),
-    ("devenv", "Visual Studio", "Visual Studio", Other),
-    ("notepad", "记事本", "Notepad", Other),
-    ("7zfm", "7-Zip", "7-Zip", Other),
-    ("7zg", "7-Zip", "7-Zip", Other),
-    ("winrar", "WinRAR", "WinRAR", Other),
-    ("bandizip", "Bandizip", "Bandizip", Other),
-    ("docker desktop", "Docker", "Docker", Other),
-    ("com.docker.backend", "Docker", "Docker", Other),
+    ("winword", "word", Other),
+    ("excel", "excel", Other),
+    ("powerpnt", "powerpoint", Other),
+    ("outlook", "outlook", Other),
+    ("olk", "outlook", Other),
+    ("onenote", "onenote", Other),
+    ("wps", "wps_office", Other),
+    ("wpscloudsvr", "wps_cloud", Other),
+    ("et", "wps_spreadsheets", Other),
+    ("wpp", "wps_presentation", Other),
+    ("acrobat", "acrobat", Other),
+    ("photoshop", "photoshop", Other),
+    ("creative cloud", "adobe_creative_cloud", Other),
+    ("ccxprocess", "adobe_creative_cloud", Other),
+    ("adobeipcbroker", "adobe_creative_cloud", Other),
+    ("code", "vs_code", Other),
+    ("devenv", "visual_studio", Other),
+    ("notepad", "notepad", Other),
+    ("7zfm", "7_zip", Other),
+    ("7zg", "7_zip", Other),
+    ("winrar", "winrar", Other),
+    ("bandizip", "bandizip", Other),
+    ("docker desktop", "docker", Other),
+    ("com.docker.backend", "docker", Other),
     // Games, music, video
-    ("steam", "Steam", "Steam", Steam),
-    ("steamwebhelper", "Steam", "Steam", Steam),
-    ("steamservice", "Steam", "Steam", Steam),
-    ("epicgameslauncher", "Epic 游戏平台", "the Epic Games Launcher", Other),
-    ("wegame", "WeGame", "WeGame", Other),
-    ("cloudmusic", "网易云音乐", "NetEase Cloud Music", Other),
-    ("qqmusic", "QQ 音乐", "QQ Music", Other),
-    ("spotify", "Spotify", "Spotify", Other),
-    ("obs64", "OBS", "OBS", Other),
-    ("gamebar", "Xbox 游戏栏", "Xbox Game Bar", Other),
-    ("nvcontainer", "NVIDIA 后台程序", "the NVIDIA background program", Other),
-    ("nvidia app", "NVIDIA 应用", "the NVIDIA app", Other),
+    ("steam", "steam", Steam),
+    ("steamwebhelper", "steam", Steam),
+    ("steamservice", "steam", Steam),
+    ("epicgameslauncher", "epic_games_launcher", Other),
+    ("wegame", "wegame", Other),
+    ("cloudmusic", "netease_cloud_music", Other),
+    ("qqmusic", "qq_music", Other),
+    ("spotify", "spotify", Other),
+    ("obs64", "obs", Other),
+    ("gamebar", "xbox_game_bar", Other),
+    ("nvcontainer", "nvidia_background_program", Other),
+    ("nvidia app", "nvidia_app", Other),
     // Guards and cleaners
-    ("360tray", "360 安全卫士", "360 Total Security", Guard),
-    ("360sd", "360 杀毒", "360 Antivirus", Guard),
-    ("zhudongfangyu", "360 安全卫士", "360 Total Security", Guard),
-    ("qqpctray", "腾讯电脑管家", "Tencent PC Manager", Guard),
-    ("qqpcrtp", "腾讯电脑管家", "Tencent PC Manager", Guard),
-    ("hipsdaemon", "火绒", "Huorong", Guard),
-    ("hipstray", "火绒", "Huorong", Guard),
-    ("avastsvc", "Avast", "Avast", Guard),
-    ("avgsvc", "AVG", "AVG", Guard),
-    ("nortonsvc", "Norton", "Norton", Guard),
-    ("avp", "卡巴斯基", "Kaspersky", Guard),
-    ("bdservicehost", "Bitdefender", "Bitdefender", Guard),
-    ("mcshield", "McAfee", "McAfee", Guard),
-    ("mbamservice", "Malwarebytes", "Malwarebytes", Guard),
+    ("360tray", "360_total_security", Guard),
+    ("360sd", "360_antivirus", Guard),
+    ("zhudongfangyu", "360_total_security", Guard),
+    ("qqpctray", "tencent_pc_manager", Guard),
+    ("qqpcrtp", "tencent_pc_manager", Guard),
+    ("hipsdaemon", "huorong", Guard),
+    ("hipstray", "huorong", Guard),
+    ("avastsvc", "avast", Guard),
+    ("avgsvc", "avg", Guard),
+    ("nortonsvc", "norton", Guard),
+    ("avp", "kaspersky", Guard),
+    ("bdservicehost", "bitdefender", Guard),
+    ("mcshield", "mcafee", Guard),
+    ("mbamservice", "malwarebytes", Guard),
 ];
 
 /// Who makes a driver, for the advice.
@@ -186,34 +187,34 @@ pub enum Maker {
     Other,
 }
 
-/// (start of the file name in lower case, Chinese, English, maker)
-const DRIVERS: &[(&str, &str, &str, Maker)] = &[
-    ("nvlddmkm", "NVIDIA 显卡驱动", "the NVIDIA graphics driver", Maker::Nvidia),
-    ("nvhda", "NVIDIA 声音驱动", "the NVIDIA sound driver", Maker::Nvidia),
-    ("amdkmdag", "AMD 显卡驱动", "the AMD graphics driver", Maker::Amd),
-    ("atikmdag", "AMD 显卡驱动", "the AMD graphics driver", Maker::Amd),
-    ("igdkmd", "Intel 显卡驱动", "the Intel graphics driver", Maker::IntelGraphics),
-    ("netwtw", "Intel 无线网卡驱动", "the Intel Wi-Fi driver", Maker::IntelWifi),
-    ("rtwlan", "Realtek 无线网卡驱动", "the Realtek Wi-Fi driver", Maker::Other),
-    ("rt640", "Realtek 网卡驱动", "the Realtek network driver", Maker::Other),
-    ("rt68", "Realtek 网卡驱动", "the Realtek network driver", Maker::Other),
-    ("rtkvhd", "Realtek 声卡驱动", "the Realtek sound driver", Maker::Other),
-    ("hdaudbus", "声卡驱动", "the sound driver", Maker::Other),
-    ("bthport", "蓝牙驱动", "the Bluetooth driver", Maker::Other),
-    ("ibtusb", "Intel 蓝牙驱动", "the Intel Bluetooth driver", Maker::Other),
-    ("usbxhci", "USB 接口驱动", "the USB driver", Maker::Other),
-    ("stornvme", "硬盘驱动", "the disk driver", Maker::Other),
-    ("storport", "硬盘驱动", "the disk driver", Maker::Other),
-    ("storahci", "硬盘驱动", "the disk driver", Maker::Other),
-    ("iastor", "Intel 硬盘驱动", "the Intel disk driver", Maker::Other),
-    ("ndis", "网络驱动", "the network driver", Maker::Other),
-    ("tcpip", "Windows 网络部分", "Windows networking", Maker::Windows),
-    ("dxgkrnl", "Windows 显示部分", "Windows graphics", Maker::Windows),
-    ("dxgmms", "Windows 显示部分", "Windows graphics", Maker::Windows),
-    ("win32k", "Windows 显示部分", "Windows graphics", Maker::Windows),
-    ("ntoskrnl", "Windows 系统", "Windows", Maker::Windows),
-    ("hal.", "Windows 系统", "Windows", Maker::Windows),
-    ("acpi", "主板电源驱动", "the power management driver", Maker::Other),
+/// (start of the file name in lower case, its "name." in the language files, maker)
+const DRIVERS: &[(&str, &str, Maker)] = &[
+    ("nvlddmkm", "nvidia_graphics_driver", Maker::Nvidia),
+    ("nvhda", "nvidia_sound_driver", Maker::Nvidia),
+    ("amdkmdag", "amd_graphics_driver", Maker::Amd),
+    ("atikmdag", "amd_graphics_driver", Maker::Amd),
+    ("igdkmd", "intel_graphics_driver", Maker::IntelGraphics),
+    ("netwtw", "intel_wi_fi_driver", Maker::IntelWifi),
+    ("rtwlan", "realtek_wi_fi_driver", Maker::Other),
+    ("rt640", "realtek_network_driver", Maker::Other),
+    ("rt68", "realtek_network_driver", Maker::Other),
+    ("rtkvhd", "realtek_sound_driver", Maker::Other),
+    ("hdaudbus", "sound_driver", Maker::Other),
+    ("bthport", "bluetooth_driver", Maker::Other),
+    ("ibtusb", "intel_bluetooth_driver", Maker::Other),
+    ("usbxhci", "usb_driver", Maker::Other),
+    ("stornvme", "disk_driver", Maker::Other),
+    ("storport", "disk_driver", Maker::Other),
+    ("storahci", "disk_driver", Maker::Other),
+    ("iastor", "intel_disk_driver", Maker::Other),
+    ("ndis", "network_driver", Maker::Other),
+    ("tcpip", "windows_networking", Maker::Windows),
+    ("dxgkrnl", "windows_graphics", Maker::Windows),
+    ("dxgmms", "windows_graphics", Maker::Windows),
+    ("win32k", "windows_graphics", Maker::Windows),
+    ("ntoskrnl", "windows", Maker::Windows),
+    ("hal.", "windows", Maker::Windows),
+    ("acpi", "power_management_driver", Maker::Other),
 ];
 
 /// The last part of a path, without anything that could disturb the text around it.
@@ -238,7 +239,7 @@ pub fn key(raw: &str) -> String {
 
 pub fn kind(raw: &str) -> Kind {
     let k = key(raw);
-    PROGRAMS.iter().find(|p| p.0 == k).map_or(Other, |p| p.3)
+    PROGRAMS.iter().find(|p| p.0 == k).map_or(Other, |p| p.2)
 }
 
 /// Is the program in our table? If not, its name comes from the user's computer and may be private.
@@ -251,31 +252,33 @@ pub fn known(raw: &str) -> bool {
 pub fn program(raw: &str, lang: Lang) -> String {
     let k = key(raw);
     if let Some(p) = PROGRAMS.iter().find(|p| p.0 == k) {
-        return lang.pick(p.1, p.2).to_string();
+        return text(lang, &format!("name.{}", p.1)).to_string();
     }
     let file = clean(raw);
     match without_exe(&file) {
-        "" => lang.pick("一个不知名的程序", "a program without a name").to_string(),
+        "" => text(lang, "name.no_name").to_string(),
         name => shorten(name, 24),
     }
 }
 
 pub fn maker(module: &str) -> Maker {
     let k = clean(module).to_lowercase();
-    DRIVERS.iter().find(|d| k.starts_with(d.0)).map_or(Maker::Other, |d| d.3)
+    DRIVERS.iter().find(|d| k.starts_with(d.0)).map_or(Maker::Other, |d| d.2)
 }
 
 /// What to call a part of another program that was loaded into the frozen one ("menu.dll").
 pub fn add_on(module: &str, lang: Lang) -> String {
     let file = shorten(&clean(module), 24);
-    match (file.is_empty(), file.to_lowercase().ends_with(".ime"), lang) {
-        (true, _, Lang::Zh) => "一个插件".into(),
-        (true, _, Lang::En) => "an add-on".into(),
-        (_, true, Lang::Zh) => format!("输入法 {file}"),
-        (_, true, Lang::En) => format!("the input method {file}"),
-        (_, _, Lang::Zh) => format!("插件 {file}"),
-        (_, _, Lang::En) => format!("the add-on {file}"),
+    match (file.is_empty(), file.to_lowercase().ends_with(".ime")) {
+        (true, _) => text(lang, "name.add_on_no_name").into(),
+        (_, true) => with_file("name.input_method", &file, lang),
+        _ => with_file("name.add_on", &file, lang),
     }
+}
+
+/// The file name stays as it is, even where the language puts spaces between scripts.
+fn with_file(key: &str, file: &str, lang: Lang) -> String {
+    part(lang, key, &[("file", "\u{1}")]).replace('\u{1}', file)
 }
 
 /// What to call a driver, by its file name ("nvlddmkm.sys").
@@ -283,24 +286,22 @@ pub fn driver(module: &str, lang: Lang) -> String {
     let file = clean(module);
     let k = file.to_lowercase();
     if let Some(d) = DRIVERS.iter().find(|d| k.starts_with(d.0)) {
-        return lang.pick(d.1, d.2).to_string();
+        return text(lang, &format!("name.{}", d.1)).to_string();
     }
-    match (file.is_empty(), lang) {
-        (true, Lang::Zh) => "一个硬件驱动".into(),
-        (true, Lang::En) => "a hardware driver".into(),
-        (false, Lang::Zh) => format!("硬件驱动 {}", shorten(&file, 24)),
-        (false, Lang::En) => format!("the driver {}", shorten(&file, 24)),
+    match file.is_empty() {
+        true => text(lang, "name.driver_no_name").into(),
+        false => with_file("name.driver", &shorten(&file, 24), lang),
     }
 }
 
 /// The name of anything that appears in a `Link`: a program, a driver file or one of the engine's plain words.
 pub fn anyone(raw: &str, lang: Lang) -> String {
     match raw {
-        "disk" => lang.pick("硬盘", "the disk").into(),
-        "network" => lang.pick("网络", "the network").into(),
-        "memory" => lang.pick("内存", "the memory").into(),
-        "system" => lang.pick("Windows 自己", "Windows itself").into(),
-        "unknown" | "" => lang.pick("一样没查清的东西", "something we could not see").into(),
+        "disk" => text(lang, "name.disk").into(),
+        "network" => text(lang, "name.network").into(),
+        "memory" => text(lang, "name.memory").into(),
+        "system" => text(lang, "name.windows_itself").into(),
+        "unknown" | "" => text(lang, "name.not_seen").into(),
         _ if clean(raw).to_lowercase().ends_with(".sys") => driver(raw, lang),
         _ => program(raw, lang),
     }
@@ -333,6 +334,17 @@ pub fn shorten(s: &str, max: usize) -> String {
     let mut tail = take(s.chars().rev(), room - room * 2 / 3);
     tail.reverse();
     head.into_iter().chain(['…']).chain(tail).collect()
+}
+
+/// For the tests: every program and driver we have a name for.
+#[cfg(test)]
+pub(crate) fn every() -> Vec<&'static str> {
+    PROGRAMS.iter().map(|p| p.0).collect()
+}
+
+#[cfg(test)]
+pub(crate) fn every_driver() -> Vec<&'static str> {
+    DRIVERS.iter().map(|d| d.0).collect()
 }
 
 #[cfg(test)]
@@ -370,7 +382,6 @@ mod tests {
     fn the_table_is_sound() {
         for (i, p) in PROGRAMS.iter().enumerate() {
             assert_eq!(p.0, p.0.to_lowercase());
-            assert!(!p.1.is_empty() && !p.2.is_empty() && width(p.1) <= 32 && width(p.2) <= 32, "{}", p.0);
             assert!(!PROGRAMS[..i].iter().any(|q| q.0 == p.0), "twice: {}", p.0);
         }
     }

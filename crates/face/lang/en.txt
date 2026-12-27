@@ -1,0 +1,570 @@
+# Everything Hitchhound says, in English. This is the original: all other languages are translations of this file.
+# How to add a language: docs/TRANSLATING.md
+#
+# One line, one text:   key = text
+# Translate what stands to the right of the "=". Leave the key alone.
+# Words in braces, such as {program}, are filled in by the program. Keep all of them; put them where your language wants them.
+# \n starts a new line. Lines that begin with # are notes for you, the program does not read them.
+
+
+# ------------------------------------------------------------ About the language
+
+# What its speakers call it. This stands in the menu.
+language = English
+# Names of related languages that should get this one too, as Windows writes them, with spaces between them.
+also_for = en-US en-GB
+
+# How the language counts. Texts with a number {n} may have extra lines for some numbers:
+#   none      no extra lines (Chinese, Japanese, Korean)
+#   one       .one is for exactly 1 (English, German, Spanish). It may leave out the number: "once".
+#   zero-one  .one is for everything below 2 (French, Brazilian Portuguese)
+#   slavic    .one is for 1, 21, 31..., .few for 2, 3, 4, 22..., .many for 5 to 20, 25... (Russian, Ukrainian)
+# Whatever has no extra line uses the plain one, and so do numbers such as 1.5.
+plural = one
+# The sign in 1.5
+decimal = .
+# Is there a space between two sentences?
+sentence_gap = yes
+# Shall the program put a space between Chinese characters and Latin letters?
+script_gap = no
+
+
+# ------------------------------------------------------------ Time
+
+time.under = less than 0.1 seconds
+time.seconds = {n} seconds
+time.seconds.one = {n} second
+time.minutes = {n} min
+time.minutes_seconds = {n} min {seconds} s
+time.hours_minutes = {n} h {minutes} min
+# The same, short, for lists.
+time.short.under = under 0.1 s
+time.short.seconds = {n} s
+
+day.today = Today
+day.yesterday = Yesterday
+day.date = {day} {month}
+day.date_with_year = {day} {month} {year}
+month.1 = January
+month.2 = February
+month.3 = March
+month.4 = April
+month.5 = May
+month.6 = June
+month.7 = July
+month.8 = August
+month.9 = September
+month.10 = October
+month.11 = November
+month.12 = December
+# Short names, Monday first.
+weekday.1 = Mon
+weekday.2 = Tue
+weekday.3 = Wed
+weekday.4 = Thu
+weekday.5 = Fri
+weekday.6 = Sat
+weekday.7 = Sun
+
+
+# ------------------------------------------------------------ The note at the bottom right, and the top of the page
+
+# {program} is the one that froze: a program such as "WeChat", or "the whole computer".
+headline.now = {program} just froze for {time}
+# For a page that is opened later: "Yesterday at 14:32, WeChat froze for 1.2 seconds"
+headline.later = {day} at {clock}, {program} froze for {time}
+
+# Below the headline. {story} is one of the texts further down.
+# "Not sure" must stay "not sure" in every language: do not make it sound more certain than here.
+verdict.sure = Not {program}'s fault: {story}.
+verdict.likely = Probably not {program}'s fault: it looks like {story}.
+# The same when there were others between the two ({story} begins with "it was waiting for").
+verdict.likely_chain = Probably not {program}'s fault: it looks like {story}.
+# The same three when the whole computer froze.
+verdict.computer.sure = {story}.
+verdict.computer.likely = It looks like {story}.
+verdict.computer.likely_chain = It looks like {story}.
+
+# When nobody can be named. {clue} is one of the clues below.
+unsure.clue = We could not tell who did it, so we name nobody. We only saw that {clue}.
+unsure.no_clue = We could not tell who did it, so we name nobody. There were no useful clues.
+# "it" is the program that froze.
+clue.processor = the processor had no time to spare
+clue.disk = the disk was very busy
+clue.in_use = it was waiting for something in use
+clue.no_answer = it was waiting for an answer from elsewhere
+clue.memory = memory was short
+clue.hardware = some hardware kept the processor busy
+clue.busy = it was busy itself
+clue.stood_still = it stood still
+
+# When the trouble was inside the frozen program. We cannot see whether the program did it or an add-on in it, so please
+# do not blame the program. {what} is one of the four below.
+inside.sure = The trouble was inside {program}: {what}. We cannot tell yet whether it was the program or an add-on in it.
+inside.likely = The trouble was probably inside {program}: {what}. We cannot tell yet whether it was the program or an add-on in it.
+inside.what.busy = it was busy and had no time for you
+inside.what.waiting = it stopped to wait for something, such as a file
+inside.what.asked_too_much = it asked a helper for too much at once and had to wait
+inside.what.stuck = it got stuck
+
+# When the whole computer froze and no program was behind it.
+nobody.sure = We saw no program causing it. We cannot tell yet whether it was Windows, a driver or the hardware.
+nobody.likely = Probably not caused by a program. We cannot tell yet whether it was Windows, a driver or the hardware.
+
+# {story}: what {culprit} did. A whole sentence, without the full stop.
+# {culprit} and {program} are names from the end of this file, or names of programs on the user's computer. Names never
+# change their form, so write sentences in which they can stay as they are.
+# In these, "it" is the program that froze.
+story.it.processor = {culprit} hogged the processor and it could not get a turn
+story.it.disk = {culprit} kept the disk busy and it had to wait in line
+story.it.in_use = {culprit} would not let go of something it needed
+story.it.helper = it was busy with work for {culprit}
+story.it.no_answer = it was waiting for {culprit} to answer
+story.it.memory = {culprit} used up the memory and it had to fetch things back from the disk
+story.it.hardware = {culprit} would not let go of the processor and everything else had to wait
+story.it.busy = {culprit} was busy with its own work and it had to wait
+story.it.waiting = {culprit} was itself waiting, so it had to wait too
+story.it.unknown = {culprit} held it up
+story.it.add_on_waiting = {culprit} stopped to wait inside it and held it up
+story.it.add_on_busy = {culprit} was busy inside it and held it up
+story.it.add_on_stuck = {culprit} got stuck inside it and held it up
+story.it.slow_disk = it was waiting for the disk, which was slow although no program was using it hard
+story.it.short_memory = memory ran short, so it had to fetch things back from the disk
+story.it.network = it was waiting for an answer from the network
+# The same, but the one who had to wait has a name, or is "everything else".
+story.other.processor = {culprit} hogged the processor and {program} could not get a turn
+story.other.disk = {culprit} kept the disk busy and {program} had to wait in line
+story.other.in_use = {culprit} would not let go of something {program} needed
+story.other.helper = {program} was busy with work for {culprit}
+story.other.no_answer = {program} was waiting for {culprit} to answer
+story.other.memory = {culprit} used up the memory and {program} had to fetch things back from the disk
+story.other.hardware = {culprit} would not let go of the processor and everything else had to wait
+story.other.busy = {culprit} was busy with its own work and {program} had to wait
+story.other.waiting = {culprit} was itself waiting, so {program} had to wait too
+story.other.unknown = {culprit} held {program} up
+story.other.add_on_waiting = {culprit} stopped to wait inside {program} and held it up
+story.other.add_on_busy = {culprit} was busy inside {program} and held it up
+story.other.add_on_stuck = {culprit} got stuck inside {program} and held it up
+story.other.slow_disk = {program} was waiting for the disk, which was slow although no program was using it hard
+story.other.short_memory = memory ran short, so {program} had to fetch things back from the disk
+story.other.network = {program} was waiting for an answer from the network
+
+# {story} when there were others in between. {rest} is a text from above, or the short one just below.
+chain.it.1 = it was waiting for {first}, and {rest}
+chain.it.2 = it was waiting for {first}, which was waiting for {second}, and {rest}
+chain.it.more = it was waiting for {first}, then {n} more in a row, and at the end {rest}
+chain.computer.1 = the computer was waiting for {first}, and {rest}
+chain.computer.2 = the computer was waiting for {first}, which was waiting for {second}, and {rest}
+chain.computer.more = the computer was waiting for {first}, then {n} more in a row, and at the end {rest}
+
+# {did} is one of the texts below: "OneDrive" + "hogged the processor". Used in {rest} and in lists.
+who_did = {culprit} {did}
+did.processor = hogged the processor
+did.disk = kept the disk busy
+did.in_use = would not let go of something
+did.helper = kept a helper busy
+did.no_answer = was slow to answer
+did.memory = used up the memory
+did.hardware = would not let go of the processor
+did.busy = was busy with its own work
+did.waiting = stopped to wait
+did.unknown = held the others up
+# The same for the program that froze: the trouble was inside it.
+did.inside.waiting = stopped to wait on the inside
+did.inside.busy = was busy on the inside
+did.inside.asked_too_much = asked a helper for too much at once
+did.inside.stuck = got stuck on the inside
+# An add-on, inside the program that froze.
+did.add_on.waiting = stopped to wait inside it
+did.add_on.busy = was busy inside it
+did.add_on.stuck = got stuck inside it
+# The whole computer, the disk, the memory, the network.
+did.computer = stopped for a moment
+did.slow_disk = was slow by itself
+did.short_memory = ran short
+did.network = was slow to answer
+
+# Added when memory was short.
+memory.grew = {program} had grown the most by then.
+
+# How sure we are.
+sureness.sure = We are sure about this
+sureness.inside = This is as far as we can see
+sureness.likely = This is likely, not certain
+sureness.unsure = We are not sure about this one
+sureness.gaps = The recording has gaps, so take this with care
+
+# The buttons of the note. Keep them short.
+note.advice = What can I do?
+note.mute = Don't show this again
+note.mute_unclear = Don't show unclear ones
+note.close = Close
+# Only for people who use the keyboard or a screen reader. Ctrl+Shift+F9 stays as it is.
+note.keyboard = Press Ctrl+Shift+F9 to enter this note.
+
+# The very first note, right after installing. {n} is 3.
+hello.title = All set, we are watching now
+hello.text = When a program freezes and we can say who did it, a note here tells you, at most {n} times a day. A slow mouse, game stutter and a slow start go unnoticed for now. Nothing leaves this computer.
+hello.example = Show me an example
+
+
+# ------------------------------------------------------------ The small icon and its menu
+
+menu.last = Who froze it just now?
+menu.history = Earlier freezes
+menu.pause = Pause
+menu.resume = Resume
+menu.unmute = Show all notes again
+menu.start_with_windows = Start with Windows
+# Keep the word "Language" next to your own, for people who ended up in the wrong language.
+menu.language = 语言 / Language
+menu.same_as_windows = Same as Windows
+menu.quit = Quit
+# What the icon says when the mouse rests on it. Together at most 90 letters.
+icon.watching = Watching for freezes
+icon.paused = Paused, nothing is recorded
+icon.nothing_yet = No freezes noticed yet
+icon.last = Last freeze: {day}, {clock}
+icon.cannot_record = Could not start recording, so we cannot tell who causes freezes
+# Shown before Windows asks for permission. "Yes" is the button Windows shows.
+start.permission = When a program freezes, this looks for who did it.\n\nWindows will now ask for permission. Please choose Yes: only an administrator can see which program is waiting for which.\n\nThe records stay on this computer, and nothing is ever sent anywhere. To remove it, go to Settings > Apps.
+
+
+# ------------------------------------------------------------ The page
+
+page.example = Example: everything on this page is made up, not a real record.
+page.footer = {product} keeps its records on this computer only. This page was written on {day} at {clock} and needs no internet.
+# Below the headline. {sureness} is one of the texts above.
+page.when = {day} at {clock}. {sureness}.
+page.none_since = None noticed since then.
+page.advice = What you can do
+page.experts = For experts
+
+# When recording is off.
+stopped.paused = You paused it, so a freeze now would stay unexplained. To go on, right-click the small icon at the bottom right and choose Resume.
+stopped.broken = The recording did not start, so a freeze now would stay unexplained. Restart the computer first. If that does not help, remove the program in Settings > Apps and install it again.
+
+# When there is nothing to tell. Never say that all is well: we may have missed something.
+quiet.paused = Not watching right now
+quiet.broken = Unable to watch right now
+quiet.new = We are watching now
+quiet.yesterday = No freezes noticed since yesterday
+quiet.days = {n} days, no freezes noticed
+quiet.new_text = You will not notice it. After a freeze, open this page to see how long it took, what we found out and what you can do.
+quiet.days_text = We started on {day} and have not noticed any program freeze. There is nothing you need to do.
+quiet.road = No freezes on record
+quiet.limits = A slow mouse, stutter in full-screen games and a slow start of the computer go unnoticed for now. When the computer is very busy, some freezes may be missed too.
+fact.when = When you hear from us
+fact.when_text = Only when we can say who did it, with a short note at the bottom right. Unclear and very short ones do not disturb you; they are listed on this page.
+fact.limits = What it does not notice
+fact.where = Where the records are
+fact.where_text = Only on this computer. It never goes online and does not look inside your files or messages.
+fact.icon = Where to find it
+fact.icon_text = The small icon at the bottom right, sometimes hidden behind the ^ arrow. Click it for this page, right-click it to pause or quit.
+sample.title = What you will see after a freeze
+sample.mark = This is a made-up example, not your computer.
+# Made-up programs. No real product, please.
+sample.chat = Chat App
+sample.keyboard = Keyboard Helper
+sample.drive = Cloud Drive
+
+# When we are not sure: what we know and what we do not.
+known.title = What we know
+known.stopped = {program} really stopped for {time}. You did not imagine it.
+known.clue = At that time, {clue}.
+open.title = What we do not know
+open.processor = Who kept the processor so busy.
+open.disk = Who kept the disk so busy.
+open.in_use = Who was using what it needed.
+open.no_answer = Whose answer it was waiting for, and why none came.
+open.memory = Who used up the memory.
+open.hardware = Which hardware it was.
+open.busy = Whether it was busy for itself or for somebody else.
+open.stood_still = What it was waiting for.
+open.unknown = Why it stopped.
+open.gap = Part of this recording is missing.
+next.title = What happens next
+next.text = There is nothing you need to do. The next freeze is examined from scratch. Without proof we would rather say so than blame the wrong program.
+
+# The drawing: one bar for each program, with its name above and one of these below. Keep them short.
+bar.stood_still = stood still
+bar.somebody = Somebody unknown
+bar.no_proof = not enough evidence to name anybody
+bar.no_turn = could not get a turn
+bar.disk_line = waited in line for the disk
+bar.waited = waited for {program}
+bar.more = {n} more in line
+bar.each = each waited for the next
+bar.froze = Froze
+bar.moved = Moved again
+bar.help = Longer bars mean longer waits. This shows who waited for whom, not the exact moments.
+bar.replay_real = Replay at real speed
+bar.replay = Replay
+# Between two bars when a screen reader reads them out.
+bar.separator = ;
+
+# The sign with the past week.
+week.none = No freezes noticed in the past week
+week.count = {n} freezes in the past week
+week.today = {n} freezes today
+week.days = {n} freezes in {days} days
+week.mostly_unknown = Most of them are still unexplained
+week.all_one_program = All by the same program
+week.one_program = {n} of them by the same program
+week.one_inside = {n} of them inside the same program
+week.one_reason = {n} of them for the same reason
+week.some_program = Some program
+week.others = Others
+week.unknown = Not known
+times = {n} times
+times.one = once
+week.dates = {from} to {to}
+week.dates_waited = {from} to {to}, {time} of waiting
+week.example = Example, {product}
+# The name of the picture file.
+week.file = freezes-this-week
+week.save = Save as a picture
+week.hint = Click a name to hide it before you share.
+week.hint_hidden = Programs we do not know are hidden. Click a name to hide or show it.
+week.hours = What time it froze
+week.hour = {hour}:00
+week.weekday = {weekday} {day}
+week.other_reason = Anything else
+
+# The list of earlier freezes.
+list.title = Earlier freezes
+list.day = {times}, {time}
+list.earlier = {n} earlier days
+list.earlier.one = {n} earlier day
+list.row = {program} {time}, {what}
+list.unclear = Not known
+list.unclear_clue = Not known, {clue}
+
+
+# ------------------------------------------------------------ What the user can do
+# Names of buttons and menus of other programs: use the words that Windows, Chrome and so on show in your language.
+
+tip.onedrive = When you need the computer, right-click the OneDrive cloud in the corner of the screen and pause syncing for 2, 8 or 24 hours. It carries on by itself afterwards.
+tip.dropbox = When you need the computer, click the Dropbox icon in the corner of the screen, point at the status bar and pause syncing for 30 minutes, an hour or until tomorrow.
+tip.google_drive = When you need the computer, click the Google Drive icon in the corner of the screen, open its settings menu and choose Pause syncing. Remember to resume it later.
+tip.virus_scan = It protects your computer, so leave it on. You can move it to another time: open Task Scheduler, go to Microsoft > Windows > Windows Defender and set the scheduled scan to an hour when you are away.
+tip.search = It is making a list of your files so you can find them later, and goes quiet when done. If it keeps doing this, open Settings > Privacy & security > Searching Windows, choose Classic or exclude big folders that change a lot.
+tip.update = It ends when the update is installed, so you can usually ignore it. If you are busy, pause updates for some days in Settings > Windows Update. Do resume them later, they close security holes.
+tip.defrag = You can change when this runs: search for "defrag" in the taskbar, open it and choose Change settings.
+tip.chrome = In Chrome, open Settings > Performance and turn on Memory Saver. Tabs you have not looked at for a while go to rest and come back with a click.
+tip.edge = In Edge, open Settings > System and performance > Performance and let tabs go to sleep. They come back with a click.
+tip.steam = If it is downloading or updating a game, you can limit the download speed in Steam under Settings > Downloads.
+tip.linux = You can limit how much memory and how many processors it may use, in the file .wslconfig in your user folder.
+tip.close = If you do not need it right now, close it and open it again when you do.
+tip.efficiency = On Windows 11 you can make it more considerate: open Task Manager, right-click it and choose Efficiency mode. If it misbehaves, restart it and all is as before.
+tip.startup = If it always starts together with Windows, switch it off in Settings > Apps > Startup. You can switch it back on at any time.
+tip.repair = If this keeps happening, update it first. If that does not help, find it in Settings > Apps > Installed apps and look for Repair under Advanced options or Modify.
+tip.add_on = Another program put it there. Update that program first. If that does not help, repair it in Settings > Apps > Installed apps, or remove it if you do not need it.
+tip.driver = A driver is a small program that makes a piece of hardware work. See if Windows Update has a newer one. If the freezes began after a driver update, open that device in Device Manager and choose Roll Back Driver.
+tip.nvidia = Install the latest graphics driver from NVIDIA's own site and choose a clean installation.
+tip.amd = Use AMD's own detection tool to install the latest driver.
+tip.intel_graphics = Install the latest graphics driver from Intel's own site.
+tip.intel_wifi = Install the latest Wi-Fi driver from Intel's own site.
+tip.disk = Once in a while is fine. If it happens often, back up what matters first. Then open Settings > System > Storage > Advanced storage settings > Disks & volumes, choose Properties of this disk and look for a warning (older disks may not show one).
+tip.full_disk = A nearly full disk is slow too. You can free up space in Settings > System > Storage.
+tip.memory = Close web pages and programs you do not need. If the computer has been on for days, a restart helps too.
+tip.network = If this happens often, unplug your router, plug it back in after a moment, and try closer to it.
+
+# Buttons.
+button.startup = Startup settings
+button.search = Search settings
+button.update = Update settings
+button.storage = Storage settings
+button.settings = Open settings
+button.slow_down = Slow it down
+button.slow_scan = Slow the scan down
+
+# Links to the makers' own pages. If you know the same page in your language, change the address too; it has to stay on
+# the maker's own site. If not, leave out the line with ".url" and say in the text that the page is in English.
+link.onedrive = Microsoft: pause OneDrive syncing
+link.onedrive.url = https://support.microsoft.com/en-us/onedrive/how-to-pause-and-resume-onedrive-sync
+link.dropbox = Dropbox: pause syncing
+link.dropbox.url = https://help.dropbox.com/sync/pause-resume
+link.google_drive = Google: pause Drive syncing
+link.google_drive.url = https://support.google.com/drive/answer/13470231?hl=en
+link.virus_scan = Microsoft: schedule a scan
+link.virus_scan.url = https://support.microsoft.com/en-us/windows/experience/schedule-a-scan-in-microsoft-defender-antivirus
+link.search = Microsoft: how search indexing works
+link.search.url = https://support.microsoft.com/en-us/windows/search-indexing-in-windows-da061c83-af6b-095c-0f7a-4dfecda4d15a
+link.update = Microsoft: pause updates
+link.update.url = https://support.microsoft.com/en-us/windows/pause-updates-in-windows-643e9ea7-3cf6-7da6-a25c-95d4f7f099fe
+link.defrag = Microsoft: optimize your drives
+link.defrag.url = https://support.microsoft.com/en-us/windows/defragment-optimize-your-data-drives-in-windows-54d4fed1-c96e-46db-b843-8c6b34bd27a4
+link.chrome = Google: Memory Saver in Chrome
+link.chrome.url = https://support.google.com/chrome/answer/12929150?hl=en
+link.edge = Microsoft: sleeping tabs in Edge
+link.edge.url = https://support.microsoft.com/en-us/edge/learn-about-performance-features-in-microsoft-edge
+link.steam = Steam: limit the download speed
+link.steam.url = https://help.steampowered.com/en/faqs/view/163C-7C89-406E-2F63
+link.linux = Microsoft: settings in .wslconfig
+link.linux.url = https://learn.microsoft.com/en-us/windows/wsl/wsl-config
+link.efficiency = Microsoft: what Efficiency mode does
+link.efficiency.url = https://devblogs.microsoft.com/performance-diagnostics/reduce-process-interference-with-task-manager-efficiency-mode/
+link.startup = Microsoft: manage startup apps
+link.startup.url = https://support.microsoft.com/en-us/windows/experience/startup-boot/configure-startup-applications-in-windows
+link.faster = Microsoft: ways to speed up your PC
+link.faster.url = https://support.microsoft.com/en-us/windows/experience/performance-optimization/tips-to-improve-pc-performance-in-windows
+link.repair = Microsoft: repair a program
+link.repair.url = https://support.microsoft.com/en-us/windows/apps/repair-apps-and-programs-in-windows
+link.driver = Microsoft: update a driver
+link.driver.url = https://support.microsoft.com/en-us/windows/update-drivers-through-device-manager-in-windows-ec62f46c-ff14-c91d-eead-d7126dc1f7b6
+link.nvidia = NVIDIA: make a clean installation
+link.nvidia.url = https://nvidia.custhelp.com/app/answers/detail/a_id/10/~/nvidia-app-driver-installation-failed.-how-do-i-manually-clean-install-the
+link.amd = AMD: the driver detection tool
+link.amd.url = https://www.amd.com/en/resources/support-articles/faqs/GPU-Driver-Autodetect.html
+link.intel_graphics = Intel: install the graphics driver
+link.intel_graphics.url = https://www.intel.com/content/www/us/en/support/articles/000005629/graphics.html
+link.intel_wifi = Intel: install the Wi-Fi driver
+link.intel_wifi.url = https://www.intel.com/content/www/us/en/support/articles/000005478/wireless.html
+link.disk = Microsoft: what a disk warning means
+link.disk.url = https://support.microsoft.com/en-us/windows/experience/storage-filemanagement/what-to-do-about-a-critical-warning-for-a-storage-device
+link.wifi = Microsoft: fix Wi-Fi problems
+link.wifi.url = https://support.microsoft.com/en-us/windows/experience/connectivity-networking/fix-wi-fi-connection-issues-in-windows
+
+
+# ------------------------------------------------------------ Names
+# These stand in the middle of a sentence. The program makes the first letter big where a sentence begins.
+
+name.whole_computer = the whole computer
+name.everything_else = everything else
+name.disk = the disk
+name.network = the network
+name.memory = the memory
+name.windows_itself = Windows itself
+name.not_seen = something we could not see
+name.no_name = a program without a name
+name.add_on = the add-on {file}
+name.add_on_no_name = an add-on
+name.input_method = the input method {file}
+name.driver = the driver {file}
+name.driver_no_name = a hardware driver
+# In lists of who did it.
+suspect.inside = Inside {program}
+suspect.disk = The disk itself
+suspect.memory = Too little memory
+suspect.network = The network
+
+# Parts of Windows, and programs. Leave out the ones that have the same name in your language.
+name.windows = Windows
+name.windows_sign_in = Windows sign-in
+name.windows_background_service = a Windows background service
+name.windows_desktop = the Windows desktop
+name.file_explorer = File Explorer
+name.windows_sound = Windows sound
+name.windows_text_input = Windows text input
+name.microsoft_pinyin = Microsoft Pinyin
+name.windows_start_menu = the Windows Start menu
+name.windows_search_box = the Windows search box
+name.windows_printing = Windows printing
+name.task_manager = Task Manager
+name.windows_error_reporting = Windows error reporting
+name.windows_compatibility_check = the Windows compatibility check
+name.windows_restore_points = Windows restore points
+name.windows_drive_optimizer = the Windows drive optimizer
+name.windows_security_scan = the Windows Security scan
+name.windows_security = Windows Security
+name.windows_search = Windows Search
+name.windows_update = Windows Update
+name.linux_or_a_virtual_machine = Linux or a virtual machine
+name.linux_on_windows = Linux on Windows
+name.virtual_machine = a virtual machine
+name.onedrive = OneDrive
+name.dropbox = Dropbox
+name.google_drive = Google Drive
+name.baidu_netdisk = Baidu Netdisk
+name.aliyun_drive = Aliyun Drive
+name.nutstore = Nutstore
+name.icloud_drive = iCloud Drive
+name.xunlei = Xunlei
+name.wechat = WeChat
+name.wecom = WeCom
+name.qq = QQ
+name.tim = TIM
+name.dingtalk = DingTalk
+name.feishu = Feishu
+name.lark = Lark
+name.tencent_meeting = Tencent Meeting
+name.zoom = Zoom
+name.teams = Teams
+name.slack = Slack
+name.discord = Discord
+name.telegram = Telegram
+name.whatsapp = WhatsApp
+name.sogou_input = Sogou Input
+name.qq_pinyin = QQ Pinyin
+name.baidu_input = Baidu Input
+name.iflytek_input = iFlytek Input
+name.chrome = Chrome
+name.edge = Edge
+name.edge_web_component = the Edge web component
+name.firefox = Firefox
+name.brave = Brave
+name.opera = Opera
+name.360_browser = 360 Browser
+name.360_speed_browser = 360 Speed Browser
+name.qq_browser = QQ Browser
+name.word = Word
+name.excel = Excel
+name.powerpoint = PowerPoint
+name.outlook = Outlook
+name.onenote = OneNote
+name.wps_office = WPS Office
+name.wps_cloud = WPS Cloud
+name.wps_spreadsheets = WPS Spreadsheets
+name.wps_presentation = WPS Presentation
+name.acrobat = Acrobat
+name.photoshop = Photoshop
+name.adobe_creative_cloud = Adobe Creative Cloud
+name.vs_code = VS Code
+name.visual_studio = Visual Studio
+name.notepad = Notepad
+name.7_zip = 7-Zip
+name.winrar = WinRAR
+name.bandizip = Bandizip
+name.docker = Docker
+name.steam = Steam
+name.epic_games_launcher = the Epic Games Launcher
+name.wegame = WeGame
+name.netease_cloud_music = NetEase Cloud Music
+name.qq_music = QQ Music
+name.spotify = Spotify
+name.obs = OBS
+name.xbox_game_bar = Xbox Game Bar
+name.nvidia_background_program = the NVIDIA background program
+name.nvidia_app = the NVIDIA app
+name.360_total_security = 360 Total Security
+name.360_antivirus = 360 Antivirus
+name.tencent_pc_manager = Tencent PC Manager
+name.huorong = Huorong
+name.avast = Avast
+name.avg = AVG
+name.norton = Norton
+name.kaspersky = Kaspersky
+name.bitdefender = Bitdefender
+name.mcafee = McAfee
+name.malwarebytes = Malwarebytes
+
+# Drivers: small programs that make hardware work.
+name.nvidia_graphics_driver = the NVIDIA graphics driver
+name.nvidia_sound_driver = the NVIDIA sound driver
+name.amd_graphics_driver = the AMD graphics driver
+name.intel_graphics_driver = the Intel graphics driver
+name.intel_wi_fi_driver = the Intel Wi-Fi driver
+name.realtek_wi_fi_driver = the Realtek Wi-Fi driver
+name.realtek_network_driver = the Realtek network driver
+name.realtek_sound_driver = the Realtek sound driver
+name.sound_driver = the sound driver
+name.bluetooth_driver = the Bluetooth driver
+name.intel_bluetooth_driver = the Intel Bluetooth driver
+name.usb_driver = the USB driver
+name.disk_driver = the disk driver
+name.intel_disk_driver = the Intel disk driver
+name.network_driver = the network driver
+name.windows_networking = Windows networking
+name.windows_graphics = Windows graphics
+name.power_management_driver = the power management driver

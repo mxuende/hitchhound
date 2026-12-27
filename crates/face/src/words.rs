@@ -1,4 +1,5 @@
 //! One headline and one explaining sentence for every verdict. Plain words, no accusation without proof.
+use crate::lang::{begins_with, count, join, part, say, say_count, text};
 use crate::{names, when, Hiccup, Lang};
 use lagcam_core::model::{Culprit, How, Sure};
 
@@ -18,6 +19,11 @@ pub fn victim(h: &Hiccup, lang: Lang) -> Option<String> {
     (!h.victim.trim().is_empty()).then(|| names::program(&h.victim, lang))
 }
 
+/// The frozen program or "the whole computer".
+pub fn frozen(h: &Hiccup, lang: Lang) -> String {
+    victim(h, lang).unwrap_or_else(|| text(lang, "name.whole_computer").into())
+}
+
 /// It did it to itself, or another process of the same program did.
 pub fn is_itself(h: &Hiccup) -> bool {
     match &h.verdict.culprit {
@@ -31,9 +37,8 @@ pub fn is_itself(h: &Hiccup) -> bool {
 /// that can be the program or an add-on in it, and we cannot tell the two apart.
 pub fn suspect(h: &Hiccup, lang: Lang) -> Option<String> {
     let name = blamed(h, lang)?;
-    Some(match (victim(h, lang), lang) {
-        (Some(_), Lang::Zh) if is_itself(h) => format!("{name}里面"),
-        (Some(_), Lang::En) if is_itself(h) => format!("Inside {name}"),
+    Some(match victim(h, lang) {
+        Some(_) if is_itself(h) => part(lang, "suspect.inside", &[("program", &name)]),
         _ => name,
     })
 }
@@ -44,12 +49,12 @@ fn blamed(h: &Hiccup, lang: Lang) -> Option<String> {
     }
     Some(match &h.verdict.culprit {
         Culprit::Program { name, .. } => names::program(name, lang),
-        Culprit::Itself => victim(h, lang).unwrap_or_else(|| lang.pick("整个电脑", "the whole computer").into()),
+        Culprit::Itself => frozen(h, lang),
         Culprit::AddOn { module } => names::add_on(module, lang),
         Culprit::Driver { module } => names::driver(module, lang),
-        Culprit::SlowDisk { .. } => lang.pick("硬盘自己慢", "The disk itself").into(),
-        Culprit::Memory { .. } => lang.pick("内存不够用", "Too little memory").into(),
-        Culprit::Network => lang.pick("网络没回话", "The network").into(),
+        Culprit::SlowDisk { .. } => text(lang, "suspect.disk").into(),
+        Culprit::Memory { .. } => text(lang, "suspect.memory").into(),
+        Culprit::Network => text(lang, "suspect.network").into(),
         Culprit::System => names::anyone("system", lang),
         Culprit::Unknown => return None,
     })
@@ -71,42 +76,9 @@ pub fn suspect_is_program(h: &Hiccup) -> bool {
     sure(h) != Sure::Unsure && (matches!(h.verdict.culprit, Culprit::Program { .. }) || h.verdict.culprit == Culprit::Itself && !h.victim.trim().is_empty())
 }
 
-/// Puts a space between Chinese characters and Latin letters or digits, as printers do.
-pub fn spaced(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 16);
-    let mut last = ' ';
-    for c in s.chars() {
-        let han = |c: char| matches!(c as u32, 0x3400..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x3fffd);
-        let latin = |c: char| c.is_alphanumeric() && !names::is_wide(c);
-        if (han(last) && latin(c)) || (latin(last) && han(c)) {
-            out.push(' ');
-        }
-        out.push(c);
-        last = c;
-    }
-    out
-}
-
-/// "the disk ..." at the start of a sentence becomes "The disk ..."; program names keep their own spelling.
-pub fn starting(s: &str) -> String {
-    for (small, big) in [("the ", "The "), ("a ", "A "), ("it ", "It "), ("something ", "Something "), ("everything ", "Everything ")] {
-        if let Some(rest) = s.strip_prefix(small) {
-            return format!("{big}{rest}");
-        }
-    }
-    s.to_string()
-}
-
 /// "刚才微信卡了 1.2 秒"
 pub fn headline_now(h: &Hiccup, lang: Lang) -> String {
-    let t = when::took(h.verdict.took, lang);
-    let who = victim(h, lang);
-    match (lang, who) {
-        (Lang::Zh, Some(v)) => spaced(&format!("刚才{v}卡了 {t}")),
-        (Lang::Zh, None) => format!("刚才整个电脑卡了 {t}"),
-        (Lang::En, Some(v)) => format!("{} just froze for {t}", starting(&v)),
-        (Lang::En, None) => format!("The whole computer just froze for {t}"),
-    }
+    say(lang, "headline.now", &[("program", &frozen(h, lang)), ("time", &when::took(h.verdict.took, lang))])
 }
 
 /// The same for a page that may be opened later: "昨天 14:32，微信卡了 1.2 秒".
@@ -115,97 +87,68 @@ pub fn headline_at(h: &Hiccup, now: i64, lang: Lang) -> String {
         return headline_now(h, lang);
     }
     let day = when::day_said(when::day_of(h.at), when::day_of(now), lang);
-    let (t, c) = (when::took(h.verdict.took, lang), when::clock(h.at));
-    let who = victim(h, lang);
-    match (lang, who) {
-        (Lang::Zh, Some(v)) => spaced(&format!("{day} {c}，{v}卡了 {t}")),
-        (Lang::Zh, None) => format!("{day} {c}，整个电脑卡了 {t}"),
-        (Lang::En, Some(v)) => format!("{day} at {c}, {v} froze for {t}"),
-        (Lang::En, None) => format!("{day} at {c}, the whole computer froze for {t}"),
+    let (program, time) = (frozen(h, lang), when::took(h.verdict.took, lang));
+    say(lang, "headline.later", &[("day", &day), ("clock", &when::clock(h.at)), ("program", &program), ("time", &time)])
+}
+
+/// The word the language files use for a way of holding others up.
+fn way(how: How) -> &'static str {
+    match how {
+        How::TookProcessor => "processor",
+        How::FloodedDisk => "disk",
+        How::HeldLock => "in_use",
+        How::KeptHelperBusy => "helper",
+        How::SlowAnswer => "no_answer",
+        How::AteMemory => "memory",
+        How::DriverHeldCpu => "hardware",
+        How::OwnWork => "busy",
+        How::OwnWait => "waiting",
+        How::Unknown => "unknown",
+    }
+}
+
+/// The same for a part of a program: we see much less of what goes on inside.
+fn way_inside(how: How) -> &'static str {
+    match how {
+        How::OwnWait => "waiting",
+        How::OwnWork => "busy",
+        _ => "stuck",
     }
 }
 
 /// What the culprit did, without saying to whom: "占着东西没放手".
 pub fn did(how: How, lang: Lang) -> &'static str {
-    match how {
-        How::TookProcessor => lang.pick("抢走了处理器", "hogged the processor"),
-        How::FloodedDisk => lang.pick("把硬盘堵住了", "kept the disk busy"),
-        How::HeldLock => lang.pick("占着东西没放手", "would not let go of something"),
-        How::KeptHelperBusy => lang.pick("让帮手忙不过来", "kept a helper busy"),
-        How::SlowAnswer => lang.pick("迟迟没有回话", "was slow to answer"),
-        How::AteMemory => lang.pick("把内存占满了", "used up the memory"),
-        How::DriverHeldCpu => lang.pick("占着处理器不放", "would not let go of the processor"),
-        How::OwnWork => lang.pick("忙得顾不上别的", "was busy with its own work"),
-        How::OwnWait => lang.pick("停下来等", "stopped to wait"),
-        How::Unknown => lang.pick("拖住了别人", "held the others up"),
-    }
+    text(lang, &format!("did.{}", way(how)))
 }
 
 /// The same for the culprits that are not somebody doing something.
 pub fn did_by(h: &Hiccup, lang: Lang) -> &'static str {
+    let how = h.verdict.how;
     match &h.verdict.culprit {
-        Culprit::Itself if h.victim.trim().is_empty() => lang.pick("停了一下", "stopped for a moment"),
-        _ if is_itself(h) => match h.verdict.how {
-            How::OwnWait => lang.pick("里面停下来等", "stopped to wait on the inside"),
-            How::OwnWork => lang.pick("里面在忙", "was busy on the inside"),
-            How::KeptHelperBusy => lang.pick("里面派了太多活", "asked a helper for too much at once"),
-            _ => lang.pick("里面卡住了", "got stuck on the inside"),
-        },
-        Culprit::AddOn { .. } => match h.verdict.how {
-            How::OwnWait => lang.pick("在里面停下来等", "stopped to wait inside it"),
-            How::OwnWork => lang.pick("在里面忙", "was busy inside it"),
-            _ => lang.pick("在里面卡住了", "got stuck inside it"),
-        },
-        Culprit::SlowDisk { .. } => lang.pick("自己慢了半拍", "was slow by itself"),
-        Culprit::Memory { .. } => lang.pick("不够用了", "ran short"),
-        Culprit::Network => lang.pick("那头迟迟没有回话", "was slow to answer"),
-        _ => did(h.verdict.how, lang),
+        Culprit::Itself if h.victim.trim().is_empty() => text(lang, "did.computer"),
+        _ if is_itself(h) && how == How::KeptHelperBusy => text(lang, "did.inside.asked_too_much"),
+        _ if is_itself(h) => text(lang, &format!("did.inside.{}", way_inside(how))),
+        Culprit::AddOn { .. } => text(lang, &format!("did.add_on.{}", way_inside(how))),
+        Culprit::SlowDisk { .. } => text(lang, "did.slow_disk"),
+        Culprit::Memory { .. } => text(lang, "did.short_memory"),
+        Culprit::Network => text(lang, "did.network"),
+        _ => did(how, lang),
     }
 }
 
-/// `c` did `how` to `w`; a full clause without the final stop.
-fn deed(culprit: &Culprit, how: How, c: &str, w: &str, lang: Lang) -> String {
-    let zh = lang == Lang::Zh;
+/// "OneDrive" + "占着东西没放手", as a sentence of its own.
+pub fn who_did(h: &Hiccup, lang: Lang) -> Option<String> {
+    Some(say(lang, "who_did", &[("culprit", &actor(h, lang)?), ("did", did_by(h, lang))]))
+}
+
+/// Which story fits: what the culprit did to the one who had to wait.
+fn story(culprit: &Culprit, how: How) -> String {
     match culprit {
-        Culprit::AddOn { .. } if zh => return match how {
-            How::OwnWait => format!("{c}在{w}里面停下来等，把{w}拖住了"),
-            How::OwnWork => format!("{c}在{w}里面埋头忙，把{w}拖住了"),
-            _ => format!("{c}在{w}里面卡住了，把{w}也拖住了"),
-        },
-        Culprit::AddOn { .. } => return match how {
-            How::OwnWait => format!("{c} stopped to wait inside {w} and held it up"),
-            How::OwnWork => format!("{c} was busy inside {w} and held it up"),
-            _ => format!("{c} got stuck inside {w} and held it up"),
-        },
-        Culprit::SlowDisk { .. } if zh => return format!("{w}在等硬盘，硬盘自己慢了半拍，当时没有哪个软件在拼命用它"),
-        Culprit::SlowDisk { .. } => return format!("{w} was waiting for the disk, which was slow although no program was using it hard"),
-        Culprit::Memory { .. } if zh => return format!("内存不够用了，{w}的东西被挤到了硬盘上，得一点点搬回来"),
-        Culprit::Memory { .. } => return format!("memory ran short, so {w} had to fetch things back from the disk"),
-        Culprit::Network if zh => return format!("{w}在等网络那头回话，等了半天"),
-        Culprit::Network => return format!("{w} was waiting for an answer from the network"),
-        _ => {}
-    }
-    match (how, zh) {
-        (How::TookProcessor, true) => format!("{c}抢走了处理器，{w}轮不上"),
-        (How::TookProcessor, false) => format!("{c} hogged the processor and {w} could not get a turn"),
-        (How::FloodedDisk, true) => format!("{c}把硬盘堵住了，{w}只好在后面排队"),
-        (How::FloodedDisk, false) => format!("{c} kept the disk busy and {w} had to wait in line"),
-        (How::HeldLock, true) => format!("{c}占着{w}要用的东西没放手"),
-        (How::HeldLock, false) => format!("{c} would not let go of something {w} needed"),
-        (How::KeptHelperBusy, true) => format!("{w}正忙着{c}的活"),
-        (How::KeptHelperBusy, false) => format!("{w} was busy with work for {c}"),
-        (How::SlowAnswer, true) => format!("{w}在等{c}回话，等了半天"),
-        (How::SlowAnswer, false) => format!("{w} was waiting for {c} to answer"),
-        (How::AteMemory, true) => format!("{c}把内存占满了，{w}的东西被挤到了硬盘上，得一点点搬回来"),
-        (How::AteMemory, false) => format!("{c} used up the memory and {w} had to fetch things back from the disk"),
-        (How::DriverHeldCpu, true) => format!("{c}占着处理器不放，别的都得停下来等"),
-        (How::DriverHeldCpu, false) => format!("{c} would not let go of the processor and everything else had to wait"),
-        (How::OwnWork, true) => format!("{c}忙着自己的事，{w}只好干等"),
-        (How::OwnWork, false) => format!("{c} was busy with its own work and {w} had to wait"),
-        (How::OwnWait, true) => format!("{c}也停在那儿等，{w}只好跟着等"),
-        (How::OwnWait, false) => format!("{c} was itself waiting, so {w} had to wait too"),
-        (How::Unknown, true) => format!("{c}拖住了{w}"),
-        (How::Unknown, false) => format!("{c} held {w} up"),
+        Culprit::AddOn { .. } => format!("add_on_{}", way_inside(how)),
+        Culprit::SlowDisk { .. } => "slow_disk".into(),
+        Culprit::Memory { .. } => "short_memory".into(),
+        Culprit::Network => "network".into(),
+        _ => way(how).into(),
     }
 }
 
@@ -226,138 +169,95 @@ pub fn between(h: &Hiccup) -> Vec<&str> {
 
 /// What was going on, without saying who did it. `None`: no useful clue.
 pub fn seen(how: How, lang: Lang) -> Option<&'static str> {
-    Some(match how {
-        How::TookProcessor => lang.pick("当时处理器一直没空下来", "the processor had no time to spare"),
-        How::FloodedDisk => lang.pick("当时硬盘特别忙", "the disk was very busy"),
-        How::HeldLock => lang.pick("它在等别人放手", "it was waiting for something in use"),
-        How::KeptHelperBusy | How::SlowAnswer => lang.pick("它在等别处回话", "it was waiting for an answer from elsewhere"),
-        How::AteMemory => lang.pick("当时内存很紧张", "memory was short"),
-        How::DriverHeldCpu => lang.pick("当时处理器被硬件占着", "some hardware kept the processor busy"),
-        How::OwnWork => lang.pick("它自己一直在忙", "it was busy itself"),
-        How::OwnWait => lang.pick("它停着没动", "it stood still"),
+    let key = match how {
+        How::KeptHelperBusy => "no_answer",
+        How::OwnWait => "stood_still",
         How::Unknown => return None,
-    })
+        _ => way(how),
+    };
+    Some(text(lang, &format!("clue.{key}")))
 }
 
 /// The question that stayed open, to go with `seen`.
 pub fn missing(how: How, lang: Lang) -> &'static str {
-    match how {
-        How::TookProcessor => lang.pick("是谁让处理器忙成这样", "Who kept the processor so busy"),
-        How::FloodedDisk => lang.pick("是谁让硬盘忙成这样", "Who kept the disk so busy"),
-        How::HeldLock => lang.pick("它要用的东西在谁手里", "Who was using what it needed"),
-        How::KeptHelperBusy | How::SlowAnswer => lang.pick("它在等谁，对方又为什么没回话", "Whose answer it was waiting for, and why none came"),
-        How::AteMemory => lang.pick("是谁把内存用掉了", "Who used up the memory"),
-        How::DriverHeldCpu => lang.pick("是哪个硬件", "Which hardware it was"),
-        How::OwnWork => lang.pick("它是在忙自己的事，还是在替别人干活", "Whether it was busy for itself or for somebody else"),
-        How::OwnWait => lang.pick("它停下来等什么", "What it was waiting for"),
-        How::Unknown => lang.pick("它为什么停下来", "Why it stopped"),
-    }
+    let key = match how {
+        How::KeptHelperBusy => "no_answer",
+        How::OwnWait => "stood_still",
+        _ => way(how),
+    };
+    text(lang, &format!("open.{key}"))
 }
 
 /// The sentence below the headline.
 pub fn explain(h: &Hiccup, lang: Lang) -> String {
-    let zh = lang == Lang::Zh;
     let v = &h.verdict;
-    let sure = sure(h);
     let me = victim(h, lang);
-    if sure == Sure::Unsure {
-        return match (seen(v.how, lang), zh) {
-            (Some(s), true) => format!("没查清是谁干的，所以不点名。只看到{s}。"),
-            (Some(s), false) => format!("We could not tell who did it, so we name nobody. We only saw that {s}."),
-            (None, true) => "没查清是谁干的，所以不点名。当时没留下有用的线索。".into(),
-            (None, false) => "We could not tell who did it, so we name nobody. There were no useful clues.".into(),
-        };
-    }
-    let likely = sure == Sure::Likely;
+    let level = match sure(h) {
+        Sure::Unsure => {
+            return match seen(v.how, lang) {
+                Some(clue) => say(lang, "unsure.clue", &[("clue", clue)]),
+                None => text(lang, "unsure.no_clue").into(),
+            }
+        }
+        Sure::Likely => "likely",
+        Sure::Certain => "sure",
+    };
     if is_itself(h) {
-        return itself(v.how, me.as_deref(), likely, lang);
+        return itself(v.how, me.as_deref(), level, lang);
     }
     let culprit = actor(h, lang).unwrap_or_default();
-    let (it, everyone) = lang.pick(("它", "别的程序"), ("it", "everything else"));
     let mid = between(h);
     let names: Vec<String> = mid.iter().map(|m| names::anyone(m, lang)).collect();
-    let short = || format!("{culprit}{}{}", lang.pick("", " "), did_by(h, lang));
-    let subject = if me.is_some() { it } else { lang.pick("电脑", "the computer") };
-    let story = match &names[..] {
-        [] => deed(&v.culprit, v.how, &culprit, if me.is_some() { it } else { everyone }, lang),
+    let short = || part(lang, "who_did", &[("culprit", &culprit), ("did", did_by(h, lang))]);
+
+    let verdict = match (&me, level, names.is_empty()) {
+        (Some(_), "likely", false) => "verdict.likely_chain".to_string(),
+        (Some(_), ..) => format!("verdict.{level}"),
+        (None, "likely", false) => "verdict.computer.likely_chain".to_string(),
+        (None, ..) => format!("verdict.computer.{level}"),
+    };
+    // In the middle of a sentence, unless the story begins it.
+    let first = begins_with(lang, &verdict, "story");
+    let tell = if first { say } else { part };
+    let who = if me.is_some() { "it" } else { "computer" };
+    let told = match &names[..] {
+        [] if me.is_some() => tell(lang, &format!("story.it.{}", story(&v.culprit, v.how)), &[("culprit", &culprit)]),
+        [] => tell(lang, &format!("story.other.{}", story(&v.culprit, v.how)), &[("culprit", &culprit), ("program", text(lang, "name.everything_else"))]),
         [m] => {
             // "the disk needed something" makes no sense, so the plain words get the short form.
             let plain = matches!(mid[0], "disk" | "network" | "memory" | "system" | "unknown" | "");
-            let end = if plain { short() } else { deed(&v.culprit, v.how, &culprit, m, lang) };
-            match zh {
-                true => format!("{subject}在等{m}，而{end}"),
-                false => format!("{subject} was waiting for {m}, and {end}"),
-            }
+            let rest = if plain { short() } else { part(lang, &format!("story.other.{}", story(&v.culprit, v.how)), &[("culprit", &culprit), ("program", m)]) };
+            tell(lang, &format!("chain.{who}.1"), &[("first", m), ("rest", &rest)])
         }
-        [a, b] if zh => format!("{subject}在等{a}，{a}又在等{b}，而{}", short()),
-        [a, b] => format!("{subject} was waiting for {a}, which was waiting for {b}, and {}", short()),
-        [a, rest @ ..] if zh => format!("{subject}在等{a}，后面还隔着 {} 个程序，最后查到{}", rest.len(), short()),
-        [a, rest @ ..] => format!("{subject} was waiting for {a}, then {} more in a row, and at the end {}", rest.len(), short()),
+        [a, b] => tell(lang, &format!("chain.{who}.2"), &[("first", a), ("second", b), ("rest", &short())]),
+        [a, others @ ..] => (if first { say_count } else { count })(lang, &format!("chain.{who}.more"), others.len() as u64 * 10, &[("first", a), ("rest", &short())]),
     };
-    let mut out = match (zh, me, likely) {
-        (true, Some(m), false) => format!("不是{m}的错：{story}。"),
-        (true, Some(m), true) => format!("多半不是{m}的错：看样子{}{story}。", if names.is_empty() { "是" } else { "" }),
-        (true, None, false) => format!("{story}。"),
-        (true, None, true) => format!("看样子{}{story}。", if names.is_empty() { "是" } else { "" }),
-        (false, Some(m), false) => format!("Not {m}'s fault: {story}."),
-        (false, Some(m), true) => format!("Probably not {m}'s fault: it looks like {story}."),
-        (false, None, false) if story.starts_with("memory") => format!("M{}.", &story[1..]),
-        (false, None, false) => format!("{}.", starting(&story)),
-        (false, None, true) => format!("It looks like {story}."),
-    };
-    if let Culprit::Memory { biggest: Some(b) } = &v.culprit {
-        let b = names::program(b, lang);
-        out += &match zh {
-            true => format!("在那之前，占用涨得最多的是{b}。"),
-            false => format!(" {} had grown the most by then.", starting(&b)),
-        };
-    }
-    if zh {
-        spaced(&out)
-    } else {
-        out
+    let out = say(lang, &verdict, &[("program", me.as_deref().unwrap_or_default()), ("story", &told)]);
+    match &v.culprit {
+        Culprit::Memory { biggest: Some(b) } => join(lang, &out, &say(lang, "memory.grew", &[("program", &names::program(b, lang))])),
+        _ => out,
     }
 }
 
 /// The trouble came from inside the frozen program. That is as far as we can see: an add-on, a right-click entry
 /// or an input method loaded into it looks the same, so the text says so every time.
-fn itself(how: How, me: Option<&str>, likely: bool, lang: Lang) -> String {
-    let Some(me) = me else {
-        return match (lang, likely) {
-            (Lang::Zh, false) => "没看到是哪个软件造成的。是 Windows、驱动还是硬件，现在还看不出来。".into(),
-            (Lang::Zh, true) => "多半不是哪个软件造成的。是 Windows、驱动还是硬件，现在还看不出来。".into(),
-            (Lang::En, false) => "We saw no program causing it. We cannot tell yet whether it was Windows, a driver or the hardware.".into(),
-            (Lang::En, true) => "Probably not caused by a program. We cannot tell yet whether it was Windows, a driver or the hardware.".into(),
-        };
-    };
-    if lang == Lang::Zh {
-        let what = match how {
-            How::OwnWork => "它在埋头忙，顾不上理你",
-            How::OwnWait => "它停下来等了一会儿，比如等文件",
-            How::KeptHelperBusy => "它一口气给帮手派了太多活，只好等着做完",
-            _ => "它卡住了",
-        };
-        let place = if likely { "多半出在" } else { "出在" };
-        return spaced(&format!("问题{place}{me}里面：{what}。是它自己，还是装在它里面的插件，现在还看不出来。"));
-    }
-    let what = match how {
-        How::OwnWork => "it was busy and had no time for you",
-        How::OwnWait => "it stopped to wait for something, such as a file",
-        How::KeptHelperBusy => "it asked a helper for too much at once and had to wait",
-        _ => "it got stuck",
-    };
-    let place = if likely { "probably " } else { "" };
-    format!("The trouble was {place}inside {me}: {what}. We cannot tell yet whether it was the program or an add-on in it.")
+fn itself(how: How, me: Option<&str>, level: &str, lang: Lang) -> String {
+    let Some(me) = me else { return text(lang, &format!("nobody.{level}")).into() };
+    let what = if how == How::KeptHelperBusy { "asked_too_much" } else { way_inside(how) };
+    say(lang, &format!("inside.{level}"), &[("program", me), ("what", text(lang, &format!("inside.what.{what}")))])
 }
 
 /// How sure we are, as a short phrase of its own.
 pub fn sureness(h: &Hiccup, lang: Lang) -> &'static str {
-    match sure(h) {
-        Sure::Certain if is_itself(h) => lang.pick("只能查到这一步", "This is as far as we can see"),
-        Sure::Certain => lang.pick("查清楚了", "We are sure about this"),
-        Sure::Likely => lang.pick("多半是这样，但不敢打包票", "This is likely, not certain"),
-        Sure::Unsure => lang.pick("这次没查清", "We are not sure about this one"),
-    }
+    text(
+        lang,
+        match sure(h) {
+            Sure::Certain if is_itself(h) => "sureness.inside",
+            Sure::Certain => "sureness.sure",
+            Sure::Likely => "sureness.likely",
+            Sure::Unsure => "sureness.unsure",
+        },
+    )
 }
 
 /// What "不再提醒这个" is about. Store it, and skip the note while the key of a new hiccup is stored.
@@ -382,8 +282,8 @@ pub fn mute_key(h: &Hiccup) -> String {
 
 pub fn mute_label(h: &Hiccup, lang: Lang) -> &'static str {
     match sure(h) {
-        Sure::Unsure => lang.pick("没查清的不用提醒", "Don't show unclear ones"),
-        _ => lang.pick("不再提醒这个", "Don't show this again"),
+        Sure::Unsure => text(lang, "note.mute_unclear"),
+        _ => text(lang, "note.mute"),
     }
 }
 
@@ -392,10 +292,7 @@ pub fn tip(last: Option<&Hiccup>, lang: Lang) -> String {
     let watching = menu(lang).watching;
     let Some(h) = last else { return format!("{watching}\n{}", menu(lang).nothing_yet) };
     let (day, clock) = (when::day_name(when::day_of(h.at), when::day_of(h.at), lang), when::clock(h.at));
-    match lang {
-        Lang::Zh => format!("{watching}\n上次卡住：{day} {clock}"),
-        Lang::En => format!("{watching}\nLast freeze: {day}, {clock}"),
-    }
+    format!("{watching}\n{}", part(lang, "icon.last", &[("day", &day), ("clock", &clock)]))
 }
 
 /// Everything the menu of the tray icon says.
@@ -409,6 +306,8 @@ pub struct Menu {
     pub unmute_all: &'static str,
     pub start_with_windows: &'static str,
     pub language: &'static str,
+    /// First entry of the language menu: no choice of its own.
+    pub same_as_windows: &'static str,
     pub quit: &'static str,
     /// Below the icon while recording / while paused / before the first hiccup.
     pub watching: &'static str,
@@ -421,37 +320,22 @@ pub struct Menu {
 }
 
 pub fn menu(lang: Lang) -> Menu {
-    match lang {
-        Lang::Zh => Menu {
-            last_hiccup: "看看刚才谁卡了",
-            open_history: "以前的记录",
-            pause: "先别记录",
-            resume: "接着记录",
-            unmute_all: "恢复所有提醒",
-            start_with_windows: "开机自动启动",
-            language: "语言 / Language",
-            quit: "退出",
-            watching: "正在留意卡顿",
-            paused: "已暂停，不会记录",
-            nothing_yet: "还没发现卡顿",
-            needs_admin: "软件卡住时，帮你查是谁干的。\n\n接下来 Windows 会问你是否允许，请点“是”：只有管理员才能看到各个软件在互相等谁。\n\n记录只留在这台电脑上，从不联网。哪天不想要了，在“设置 > 应用”里就能卸载。",
-            cannot_record: "没能开始记录，现在查不出是谁卡的",
-        },
-        Lang::En => Menu {
-            last_hiccup: "Who froze it just now?",
-            open_history: "Earlier freezes",
-            pause: "Pause",
-            resume: "Resume",
-            unmute_all: "Show all notes again",
-            start_with_windows: "Start with Windows",
-            language: "语言 / Language",
-            quit: "Quit",
-            watching: "Watching for freezes",
-            paused: "Paused, nothing is recorded",
-            nothing_yet: "No freezes noticed yet",
-            needs_admin: "When a program freezes, this looks for who did it.\n\nWindows will now ask for permission. Please choose Yes: only an administrator can see which program is waiting for which.\n\nThe records stay on this computer, and nothing is ever sent anywhere. To remove it, go to Settings > Apps.",
-            cannot_record: "Could not start recording, so we cannot tell who causes freezes",
-        },
+    let t = |key| text(lang, key);
+    Menu {
+        last_hiccup: t("menu.last"),
+        open_history: t("menu.history"),
+        pause: t("menu.pause"),
+        resume: t("menu.resume"),
+        unmute_all: t("menu.unmute"),
+        start_with_windows: t("menu.start_with_windows"),
+        language: t("menu.language"),
+        same_as_windows: t("menu.same_as_windows"),
+        quit: t("menu.quit"),
+        watching: t("icon.watching"),
+        paused: t("icon.paused"),
+        nothing_yet: t("icon.nothing_yet"),
+        needs_admin: t("start.permission"),
+        cannot_record: t("icon.cannot_record"),
     }
 }
 
@@ -565,43 +449,67 @@ pub(crate) mod tests {
             }
         }
         assert!(n > 10, "{n}");
+        for lang in Lang::all() {
+            let h = |sure| hiccup("WeChat.exe", Culprit::Itself, How::OwnWork, sure, &[]);
+            assert_ne!(suspect(&h(Sure::Certain), lang), victim(&h(Sure::Certain), lang), "{lang:?}: the program itself stands in the list");
+            assert_ne!(sureness(&h(Sure::Certain), lang), text(lang, "sureness.sure"));
+        }
+    }
+
+    /// Words only programmers use, in every language we have. A new language should add its own.
+    fn jargon(lang: Lang) -> &'static [&'static str] {
+        match lang.code() {
+            "zh-CN" => &["线程", "锁", "中断", "进程", "内核", "句柄", "CPU"],
+            "zh-TW" => &["執行緒", "鎖", "中斷", "行程", "核心", "控制代碼", "CPU"],
+            "ja" => &["スレッド", "ロック", "割り込み", "プロセス", "カーネル", "ハンドル", "CPU"],
+            "ko" => &["스레드", "뮤텍스", "인터럽트", "커널", "핸들", "CPU"],
+            _ => &["thread", "lock ", "interrupt", "process ", "kernel", "handle", "CPU", "mutex", "Thread", "Kernel", "Handle", "Prozess ", "proceso ", "processus", "processo ", "hilo", "поток", "процесс ", "ядр"],
+        }
     }
 
     #[test]
     fn every_combination_reads_well() {
-        let jargon_zh = ["线程", "锁", "中断", "进程", "内核", "句柄", "CPU"];
-        let jargon_en = ["thread", "lock ", "interrupt", "process ", "kernel", "handle", "CPU", "mutex"];
-        let mut seen = std::collections::HashSet::new();
-        for h in all() {
-            for lang in [Lang::Zh, Lang::En] {
-                let (a, b, c) = (headline_now(&h, lang), explain(&h, lang), headline_at(&h, h.at + 90_000, lang));
+        let all = all();
+        let mut slow = vec![];
+        for lang in Lang::all() {
+            let begun = std::time::Instant::now();
+            let mut seen = std::collections::HashSet::new();
+            for h in &all {
+                let (a, b, c) = (headline_now(h, lang), explain(h, lang), headline_at(h, h.at + 90_000, lang));
                 for s in [&a, &b, &c] {
-                    let ctx = || format!("{h:?}\n{s}");
+                    let ctx = || format!("{lang:?} {h:?}\n{s}");
                     assert!(!s.trim().is_empty(), "{}", ctx());
                     assert!(!s.contains(['{', '}', '\n', '\t']) && !s.contains("  ") && !s.contains(".exe") && !s.contains("None"), "{}", ctx());
                     assert_eq!(s.trim(), s.as_str());
-                    let bad = lang.pick(&jargon_zh[..], &jargon_en[..]);
-                    assert!(!bad.iter().any(|w| s.contains(w)), "{}", ctx());
+                    assert!(!jargon(lang).iter().any(|w| s.contains(w)), "{}", ctx());
+                    // A name with an article or a small letter at the start of a sentence, or twice the same word.
+                    let first = s.chars().next().unwrap();
+                    assert!(!first.is_lowercase(), "{}", ctx());
+                    for (x, y) in s.split(' ').zip(s.split(' ').skip(1)) {
+                        assert!(x != y || x.chars().any(char::is_numeric), "{}", ctx());
+                    }
                     if lang == Lang::En {
                         assert!(!s.chars().any(names::is_wide), "{}", ctx());
                         assert!(!s.contains("memory ran short ran") && !s.contains("oo little memory"), "{}", ctx());
-                        assert!(s.starts_with(|c: char| c.is_uppercase()) || s.starts_with("a program"), "{}", ctx());
-                    } else {
+                    } else if lang == Lang::Zh {
                         assert!(!s.contains("慢自己") && !s.contains("不够用不够") && !s.contains("的的") && !s.contains("它它") && !s.contains("自己自己"), "{}", ctx());
                     }
                 }
                 assert!(b.ends_with(['。', '.']), "{b}");
-                assert!(names::width(&a) <= 70 && names::width(&c) <= 80, "{a} | {c}");
-                assert!(names::width(&b) <= lang.pick(190, 230), "{} {b}", names::width(&b));
+                // The note on the screen is as wide as 52 letters and grows downwards; more than six lines are too many.
+                assert!(names::width(&a) <= 80 && names::width(&c) <= 95, "{a} | {c}");
+                assert!(names::width(&b) <= 300, "{} {b}", names::width(&b));
                 seen.insert(b);
             }
+            assert!(seen.len() > 500, "{}", seen.len());
+            slow.push((lang, begun.elapsed()));
+            if std::env::var("SHOW").is_ok_and(|v| v == lang.code()) {
+                let mut all: Vec<_> = seen.into_iter().filter(|s| !s.contains("Acme") && !s.contains("averyvery")).collect();
+                all.sort();
+                println!("{}", all.join("\n"));
+            }
         }
-        assert!(seen.len() > 500, "{}", seen.len());
-        if std::env::var("SHOW").is_ok() {
-            let mut all: Vec<_> = seen.into_iter().filter(|s| !s.contains("Acme") && !s.contains("averyvery")).collect();
-            all.sort();
-            println!("{}", all.join("\n"));
-        }
+        println!("{slow:?}");
     }
 
     #[test]
@@ -611,7 +519,7 @@ pub(crate) mod tests {
             if h.verdict.sure != Sure::Unsure && !unknown {
                 continue;
             }
-            for lang in [Lang::Zh, Lang::En] {
+            for lang in Lang::all() {
                 let own = victim(&h, lang).unwrap_or_default();
                 let text = headline_now(&h, lang) + &explain(&h, lang) + &headline_at(&h, i64::MAX, lang) + did(h.verdict.how, lang);
                 if let Culprit::Program { name, .. } = &h.verdict.culprit {
@@ -667,7 +575,7 @@ pub(crate) mod tests {
 
     #[test]
     fn menus_are_complete() {
-        for lang in [Lang::Zh, Lang::En] {
+        for lang in Lang::all() {
             let text = format!("{:?}", menu(lang));
             assert!(!text.contains("\"\""), "{text}");
             // Windows cuts what the icon says after 127 characters; the name of the program and a new line come first.
@@ -675,7 +583,9 @@ pub(crate) mod tests {
             for t in [tip(None, lang), tip(Some(&h), lang)] {
                 assert!(t.lines().count() == 2 && t.encode_utf16().count() < 100, "{t}");
             }
-            assert!(tip(Some(&h), lang).contains(lang.pick("12 月 26 日 14:32", "26 December, 14:32")), "{}", tip(Some(&h), lang));
+            assert!(tip(Some(&h), lang).ends_with("14:32"), "{}", tip(Some(&h), lang));
         }
+        let h = hiccup("", Culprit::Unknown, How::Unknown, Sure::Unsure, &[]);
+        assert!(tip(Some(&h), Lang::Zh).contains("12 月 26 日 14:32") && tip(Some(&h), Lang::En).contains("26 December, 14:32"));
     }
 }

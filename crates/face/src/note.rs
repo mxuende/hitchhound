@@ -1,6 +1,6 @@
 //! The small window at the bottom right, in plain Win32. It never takes the keyboard away from what the user is doing,
 //! stays away from full-screen programs, goes by itself and leaves nothing behind.
-use crate::{Act, Choice, Lang, Note, PRODUCT};
+use crate::{lang, Act, Choice, Lang, Note, PRODUCT};
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
@@ -116,7 +116,7 @@ unsafe fn run(note: &Note, lang: Lang, before: u32) -> Choice {
     let keys = system_number(SPI_GETSCREENREADER) != 0 || system_number(SPI_GETKEYBOARDPREF) != 0;
     let mut body = note.body.clone();
     if keys {
-        body += lang.pick("按 Ctrl+Shift+F9 可以进入这个提示。", " Press Ctrl+Shift+F9 to enter this note.");
+        body = lang::join(lang, &body, lang::text(lang, "note.keyboard"));
     }
     let (action, act) = note.action.clone().map_or((String::new(), None), |(t, a)| (t, a));
     let look = Look::now();

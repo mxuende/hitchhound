@@ -1,0 +1,455 @@
+# Hitchhound 的简体中文，由作者写成。格式说明见 en.txt 和 docs/TRANSLATING.md。
+
+# ------------------------------------------------------------ 关于这种语言
+
+language = 简体中文
+also_for = zh zh-SG zh-Hans
+plural = none
+decimal = .
+sentence_gap = no
+script_gap = yes
+
+
+# ------------------------------------------------------------ 时间
+
+time.under = 不到 0.1 秒
+time.seconds = {n} 秒
+time.minutes = {n} 分钟
+time.minutes_seconds = {n} 分 {seconds} 秒
+time.hours_minutes = {n} 小时 {minutes} 分
+time.short.under = 不到 0.1 秒
+time.short.seconds = {n} 秒
+
+day.today = 今天
+day.yesterday = 昨天
+day.date = {month} 月 {day} 日
+day.date_with_year = {year} 年 {month} 月 {day} 日
+month.1 = 1
+month.2 = 2
+month.3 = 3
+month.4 = 4
+month.5 = 5
+month.6 = 6
+month.7 = 7
+month.8 = 8
+month.9 = 9
+month.10 = 10
+month.11 = 11
+month.12 = 12
+weekday.1 = 周一
+weekday.2 = 周二
+weekday.3 = 周三
+weekday.4 = 周四
+weekday.5 = 周五
+weekday.6 = 周六
+weekday.7 = 周日
+
+
+# ------------------------------------------------------------ 右下角的提示，以及页面顶部
+
+headline.now = 刚才{program}卡了 {time}
+headline.later = {day} {clock}，{program}卡了 {time}
+
+verdict.sure = 不是{program}的错：{story}。
+verdict.likely = 多半不是{program}的错：看样子是{story}。
+verdict.likely_chain = 多半不是{program}的错：看样子{story}。
+verdict.computer.sure = {story}。
+verdict.computer.likely = 看样子是{story}。
+verdict.computer.likely_chain = 看样子{story}。
+
+unsure.clue = 没查清是谁干的，所以不点名。只看到{clue}。
+unsure.no_clue = 没查清是谁干的，所以不点名。当时没留下有用的线索。
+clue.processor = 当时处理器一直没空下来
+clue.disk = 当时硬盘特别忙
+clue.in_use = 它在等别人放手
+clue.no_answer = 它在等别处回话
+clue.memory = 当时内存很紧张
+clue.hardware = 当时处理器被硬件占着
+clue.busy = 它自己一直在忙
+clue.stood_still = 它停着没动
+
+inside.sure = 问题出在{program}里面：{what}。是它自己，还是装在它里面的插件，现在还看不出来。
+inside.likely = 问题多半出在{program}里面：{what}。是它自己，还是装在它里面的插件，现在还看不出来。
+inside.what.busy = 它在埋头忙，顾不上理你
+inside.what.waiting = 它停下来等了一会儿，比如等文件
+inside.what.asked_too_much = 它一口气给帮手派了太多活，只好等着做完
+inside.what.stuck = 它卡住了
+
+nobody.sure = 没看到是哪个软件造成的。是 Windows、驱动还是硬件，现在还看不出来。
+nobody.likely = 多半不是哪个软件造成的。是 Windows、驱动还是硬件，现在还看不出来。
+
+story.it.processor = {culprit}抢走了处理器，它轮不上
+story.it.disk = {culprit}把硬盘堵住了，它只好在后面排队
+story.it.in_use = {culprit}占着它要用的东西没放手
+story.it.helper = 它正忙着{culprit}的活
+story.it.no_answer = 它在等{culprit}回话，等了半天
+story.it.memory = {culprit}把内存占满了，它的东西被挤到了硬盘上，得一点点搬回来
+story.it.hardware = {culprit}占着处理器不放，别的都得停下来等
+story.it.busy = {culprit}忙着自己的事，它只好干等
+story.it.waiting = {culprit}也停在那儿等，它只好跟着等
+story.it.unknown = {culprit}拖住了它
+story.it.add_on_waiting = {culprit}在它里面停下来等，把它拖住了
+story.it.add_on_busy = {culprit}在它里面埋头忙，把它拖住了
+story.it.add_on_stuck = {culprit}在它里面卡住了，把它也拖住了
+story.it.slow_disk = 它在等硬盘，硬盘自己慢了半拍，当时没有哪个软件在拼命用它
+story.it.short_memory = 内存不够用了，它的东西被挤到了硬盘上，得一点点搬回来
+story.it.network = 它在等网络那头回话，等了半天
+story.other.processor = {culprit}抢走了处理器，{program}轮不上
+story.other.disk = {culprit}把硬盘堵住了，{program}只好在后面排队
+story.other.in_use = {culprit}占着{program}要用的东西没放手
+story.other.helper = {program}正忙着{culprit}的活
+story.other.no_answer = {program}在等{culprit}回话，等了半天
+story.other.memory = {culprit}把内存占满了，{program}的东西被挤到了硬盘上，得一点点搬回来
+story.other.hardware = {culprit}占着处理器不放，别的都得停下来等
+story.other.busy = {culprit}忙着自己的事，{program}只好干等
+story.other.waiting = {culprit}也停在那儿等，{program}只好跟着等
+story.other.unknown = {culprit}拖住了{program}
+story.other.add_on_waiting = {culprit}在{program}里面停下来等，把{program}拖住了
+story.other.add_on_busy = {culprit}在{program}里面埋头忙，把{program}拖住了
+story.other.add_on_stuck = {culprit}在{program}里面卡住了，把{program}也拖住了
+story.other.slow_disk = {program}在等硬盘，硬盘自己慢了半拍，当时没有哪个软件在拼命用它
+story.other.short_memory = 内存不够用了，{program}的东西被挤到了硬盘上，得一点点搬回来
+story.other.network = {program}在等网络那头回话，等了半天
+
+chain.it.1 = 它在等{first}，而{rest}
+chain.it.2 = 它在等{first}，{first}又在等{second}，而{rest}
+chain.it.more = 它在等{first}，后面还隔着 {n} 个程序，最后查到{rest}
+chain.computer.1 = 电脑在等{first}，而{rest}
+chain.computer.2 = 电脑在等{first}，{first}又在等{second}，而{rest}
+chain.computer.more = 电脑在等{first}，后面还隔着 {n} 个程序，最后查到{rest}
+
+who_did = {culprit}{did}
+did.processor = 抢走了处理器
+did.disk = 把硬盘堵住了
+did.in_use = 占着东西没放手
+did.helper = 让帮手忙不过来
+did.no_answer = 迟迟没有回话
+did.memory = 把内存占满了
+did.hardware = 占着处理器不放
+did.busy = 忙得顾不上别的
+did.waiting = 停下来等
+did.unknown = 拖住了别人
+did.inside.waiting = 里面停下来等
+did.inside.busy = 里面在忙
+did.inside.asked_too_much = 里面派了太多活
+did.inside.stuck = 里面卡住了
+did.add_on.waiting = 在里面停下来等
+did.add_on.busy = 在里面忙
+did.add_on.stuck = 在里面卡住了
+did.computer = 停了一下
+did.slow_disk = 自己慢了半拍
+did.short_memory = 不够用了
+did.network = 那头迟迟没有回话
+
+memory.grew = 在那之前，占用涨得最多的是{program}。
+
+sureness.sure = 查清楚了
+sureness.inside = 只能查到这一步
+sureness.likely = 多半是这样，但不敢打包票
+sureness.unsure = 这次没查清
+sureness.gaps = 这次没录全，说法只能参考
+
+note.advice = 怎么办
+note.mute = 不再提醒这个
+note.mute_unclear = 没查清的不用提醒
+note.close = 关闭
+note.keyboard = 按 Ctrl+Shift+F9 可以进入这个提示。
+
+hello.title = 好了，开始替你留意了
+hello.text = 软件卡住时，有把握说出是谁干的，就在这里告诉你，一天最多 {n} 次。其他时候不出声。鼠标迟钝、游戏掉帧、开机慢，现在还发现不了。记录只留在这台电脑上。
+hello.example = 看个例子
+
+
+# ------------------------------------------------------------ 小图标和它的菜单
+
+menu.last = 看看刚才谁卡了
+menu.history = 以前的记录
+menu.pause = 先别记录
+menu.resume = 接着记录
+menu.unmute = 恢复所有提醒
+menu.start_with_windows = 开机自动启动
+menu.language = 语言 / Language
+menu.same_as_windows = 和 Windows 一样
+menu.quit = 退出
+icon.watching = 正在留意卡顿
+icon.paused = 已暂停，不会记录
+icon.nothing_yet = 还没发现卡顿
+icon.last = 上次卡住：{day} {clock}
+icon.cannot_record = 没能开始记录，现在查不出是谁卡的
+start.permission = 软件卡住时，帮你查是谁干的。\n\n接下来 Windows 会问你是否允许，请点“是”：只有管理员才能看到各个软件在互相等谁。\n\n记录只留在这台电脑上，从不联网。哪天不想要了，在“设置 > 应用”里就能卸载。
+
+
+# ------------------------------------------------------------ 页面
+
+page.example = 示例：这一页的内容是编出来的，不是真实记录。
+page.footer = {product} 的记录只留在这台电脑上。这一页写于 {day} {clock}，不需要联网。
+page.when = {day} {clock}，{sureness}。
+page.none_since = 之后没再发现卡顿。
+page.advice = 怎么办
+page.experts = 给懂行的人看
+
+stopped.paused = 你让它先别记录了，所以现在卡住也查不出是谁。想继续，在右下角的小图标上点右键，选“接着记录”。
+stopped.broken = 没能开始记录，现在卡住也查不出是谁。先重新启动电脑试试；还是不行，就从“设置 > 应用”里卸载，再装一次。
+
+quiet.paused = 现在没在留意
+quiet.broken = 现在没法留意
+quiet.new = 开始替你留意了
+quiet.yesterday = 昨天到现在，没发现卡顿
+quiet.days = {n} 天了，没发现卡顿
+quiet.new_text = 平时你不会注意到它。软件卡住以后，打开这一页，就能看到卡了多久、查到了什么、怎么办。
+quiet.days_text = 从 {day}起开始留意，还没发现哪个软件卡住。你什么都不用做。
+quiet.road = 没有卡顿记录
+quiet.limits = 鼠标迟钝、全屏游戏掉帧、开机慢，它现在还发现不了。电脑特别忙时，也可能漏掉几次。
+fact.when = 什么时候出声
+fact.when_text = 有把握说出是谁干的，才在屏幕右下角说一句。没把握的和很短的不打扰你，只记在这一页。
+fact.limits = 发现不了什么
+fact.where = 记录在哪里
+fact.where_text = 只在这台电脑上。它从不联网，也不看你的文件内容和聊天内容。
+fact.icon = 怎么找到它
+fact.icon_text = 屏幕右下角的小图标，有时藏在 ^ 里面。点一下打开这一页，点右键可以暂停或退出。
+sample.title = 卡住以后，会看到这样的说明
+sample.mark = 这是编出来的例子，不是你的电脑。
+sample.chat = 聊天软件
+sample.keyboard = 输入法
+sample.drive = 网盘
+
+known.title = 查到的
+known.stopped = {program}确实停了 {time}，不是你的错觉。
+known.clue = {clue}。
+open.title = 没查到的
+open.processor = 是谁让处理器忙成这样。
+open.disk = 是谁让硬盘忙成这样。
+open.in_use = 它要用的东西在谁手里。
+open.no_answer = 它在等谁，对方又为什么没回话。
+open.memory = 是谁把内存用掉了。
+open.hardware = 是哪个硬件。
+open.busy = 它是在忙自己的事，还是在替别人干活。
+open.stood_still = 它停下来等什么。
+open.unknown = 它为什么停下来。
+open.gap = 这次的记录缺了一段。
+next.title = 接下来
+next.text = 你什么都不用做。下次再卡，会从头再查一遍。没有把握的时候，宁可说不知道，也不冤枉谁。
+
+bar.stood_still = 停着不动
+bar.somebody = 不知道是谁
+bar.no_proof = 证据不够，不点名
+bar.no_turn = 没轮上处理器
+bar.disk_line = 在排队等硬盘
+bar.waited = 在等{program}
+bar.more = 还有 {n} 个在排队
+bar.each = 一个等一个
+bar.froze = 卡住
+bar.moved = 又能动了
+bar.help = 条越长，耽误得越久。这里只画谁在等谁，不代表准确的先后。
+bar.replay_real = 按原速重放
+bar.replay = 重放
+bar.separator = ；
+
+week.none = 最近一周没发现卡顿
+week.count = 最近一周卡了 {n} 次
+week.today = 今天卡了 {n} 次
+week.days = {days} 天里卡了 {n} 次
+week.mostly_unknown = 多数没查清是谁干的
+week.all_one_program = 全是同一个软件干的
+week.one_program = {n} 次是同一个软件干的
+week.one_inside = {n} 次出在同一个软件里面
+week.one_reason = {n} 次是同一个原因
+week.some_program = 某个软件
+week.others = 其他
+week.unknown = 没查清
+times = {n} 次
+week.dates = {from}至 {to}
+week.dates_waited = {from}至 {to}，一共干等 {time}
+week.example = 示例，{product}
+week.file = 本周卡顿
+week.save = 存成图片
+week.hint = 不想让别人看到的名字，点一下就遮住。
+week.hint_hidden = 我们不认识的软件已经遮住了。点一下名字，可以遮住或显示。
+week.hours = 都在几点卡的
+week.hour = {hour} 点
+week.weekday = {weekday} {day}
+week.other_reason = 别的原因
+
+list.title = 以前的记录
+list.day = {times}，一共 {time}
+list.earlier = 更早的 {n} 天
+list.row = {program} {time}，{what}
+list.unclear = 没查清
+list.unclear_clue = 没查清，{clue}
+
+
+# ------------------------------------------------------------ 用户能做什么
+
+tip.onedrive = 急着用电脑时，在右下角的 OneDrive 云朵图标上点右键，选“暂停同步”，可以停 2、8 或 24 小时，到时间会自己接着同步。
+tip.dropbox = 急着用电脑时，点右下角的 Dropbox 图标，把鼠标移到状态栏上，就能让同步停 30 分钟、1 小时或到明天。
+tip.google_drive = 急着用电脑时，点右下角的 Google 云端硬盘图标，打开设置菜单，选“暂停同步”。用完记得点“继续同步”。
+tip.virus_scan = 它在保护你的电脑，别关掉它。可以给它换个时间：打开“任务计划程序”，在 Microsoft > Windows > Windows Defender 里，把定期扫描改到你不用电脑的时候。
+tip.search = 它在给你的文件编目录，方便以后搜索，编完就安静了。如果老是这样，在“设置 > 隐私和安全性 > 搜索 Windows”里选“经典”，或者排除又大又常变的文件夹。
+tip.update = 装完就好了，一般不用管。手头正忙的话，可以在“设置 > Windows 更新”里先暂停几天，忙完记得恢复，更新能修补安全漏洞。
+tip.defrag = 整理硬盘可以换个时间：在任务栏搜索“碎片整理”，打开后点“更改设置”。
+tip.chrome = 在 Chrome 的“设置 > 性能”里打开“省内存模式”，久不看的网页会自动歇着，点一下就回来。
+tip.edge = 在 Edge 的“设置 > 系统和性能 > 性能”里打开“睡眠标签页”，久不看的网页会自动歇着，点一下就回来。
+tip.steam = 如果它正在下载或更新游戏，可以在 Steam 的“设置 > 下载”里限制下载速度。
+tip.linux = 可以在用户文件夹的 .wslconfig 文件里，限制它最多用多少内存和几个处理器。
+tip.close = 现在用不着它的话，先把它关掉，需要时再打开。
+tip.efficiency = Windows 11 上可以让它谦让一点：打开任务管理器，在它上面点右键，选“效率模式”。万一它变得不正常，重新打开它就恢复了。
+tip.startup = 如果它总是跟着开机自动启动，可以在“设置 > 应用 > 启动”里关掉它的开关，以后想开随时再开。
+tip.repair = 如果它老是这样，先更新到最新版。还不行，就在“设置 > 应用 > 已安装的应用”里找到它，看看“高级选项”或“修改”里有没有“修复”。
+tip.add_on = 它是另一个软件装进来的一块。先更新那个软件；不管用的话，到“设置 > 应用 > 安装的应用”里修复它，或者不用就卸载。
+tip.driver = 驱动是让硬件工作的小程序。先看看“Windows 更新”里有没有新的；如果是最近更新驱动以后才开始卡，可以在“设备管理器”里打开这个硬件的属性，选“回退驱动程序”。
+tip.nvidia = 装一次 NVIDIA 官网上最新的显卡驱动，安装时选“清洁安装”。
+tip.amd = 用 AMD 官网的自动检测工具，装一次最新的驱动。
+tip.intel_graphics = 到 Intel 官网装一次最新的显卡驱动。
+tip.intel_wifi = 到 Intel 官网装一次最新的无线网卡驱动。
+tip.disk = 偶尔一次不要紧。如果经常这样，先把重要的东西备份好，再到“设置 > 系统 > 存储 > 高级存储设置 > 磁盘和卷”里点这块硬盘的“属性”，看有没有警告（老式硬盘可能看不到）。
+tip.full_disk = 硬盘快满了也会变慢，可以在“设置 > 系统 > 存储”里清一清。
+tip.memory = 关掉用不着的网页和程序。开了很多天没关过机的话，重启一次也很管用。
+tip.network = 如果经常这样，先把路由器拔掉电源，过一会儿再插上；离路由器近一点再试试。
+
+# 按钮
+button.startup = 管理开机启动
+button.search = 打开搜索设置
+button.update = 打开更新设置
+button.storage = 打开存储设置
+button.settings = 打开设置
+button.slow_down = 让它谦让一点
+button.slow_scan = 让扫描慢一点
+
+# 厂商自己的说明
+link.onedrive = 微软：怎么暂停 OneDrive 同步（繁体）
+link.onedrive.url = https://support.microsoft.com/zh-tw/onedrive/how-to-pause-and-resume-onedrive-sync
+link.dropbox = Dropbox：怎么暂停同步（英文）
+link.google_drive = Google：怎么暂停云端硬盘同步
+link.google_drive.url = https://support.google.com/drive/answer/13470231?hl=zh-Hans
+link.virus_scan = 微软：怎么改扫描时间（繁体）
+link.virus_scan.url = https://support.microsoft.com/zh-hk/windows/experience/schedule-a-scan-in-microsoft-defender-antivirus
+link.search = 微软：搜索怎么给文件编目录
+link.search.url = https://support.microsoft.com/zh-cn/windows/experience/performance-optimization/search-indexing-in-windows
+link.update = 微软：怎么暂停更新
+link.update.url = https://support.microsoft.com/zh-cn/windows/deployment/updates-lifecycle/pause-updates-in-windows
+link.defrag = 微软：怎么整理硬盘
+link.defrag.url = https://support.microsoft.com/zh-cn/windows/experience/storage-filemanagement/defragment-optimize-your-data-drives-in-windows
+link.chrome = Google：Chrome 的省内存模式
+link.chrome.url = https://support.google.com/chrome/answer/12929150?hl=zh-Hans
+link.edge = 微软：Edge 的睡眠标签页
+link.edge.url = https://support.microsoft.com/zh-cn/edge/learn-about-performance-features-in-microsoft-edge
+link.steam = Steam：怎么限制下载速度（英文）
+link.linux = 微软：.wslconfig 怎么写（英文）
+link.efficiency = 微软：效率模式是什么（英文）
+link.startup = 微软：怎么管理开机启动
+link.startup.url = https://support.microsoft.com/zh-cn/windows/%E5%9C%A8-windows-%E4%B8%AD%E9%85%8D%E7%BD%AE%E5%90%AF%E5%8A%A8%E5%BA%94%E7%94%A8%E7%A8%8B%E5%BA%8F-115a420a-0bff-4a6f-90e0-1934c844e473
+link.faster = 微软：让电脑变快的办法
+link.faster.url = https://support.microsoft.com/zh-cn/windows/experience/performance-optimization/tips-to-improve-pc-performance-in-windows
+link.repair = 微软：怎么修复软件
+link.repair.url = https://support.microsoft.com/zh-cn/windows/apps/repair-apps-and-programs-in-windows
+link.driver = 微软：怎么更新驱动
+link.driver.url = https://support.microsoft.com/zh-cn/windows/%E9%80%9A%E8%BF%87-windows-%E4%B8%AD%E7%9A%84%E8%AE%BE%E5%A4%87%E7%AE%A1%E7%90%86%E5%99%A8%E6%9B%B4%E6%96%B0%E9%A9%B1%E5%8A%A8%E7%A8%8B%E5%BA%8F-ec62f46c-ff14-c91d-eead-d7126dc1f7b6
+link.nvidia = NVIDIA：怎么清洁安装驱动（英文）
+link.amd = AMD：自动检测工具（英文）
+link.intel_graphics = Intel：怎么装显卡驱动（英文）
+link.intel_wifi = Intel：怎么装无线网卡驱动（英文）
+link.disk = 微软：硬盘出现警告怎么办
+link.disk.url = https://support.microsoft.com/zh-cn/topic/%E5%AF%B9%E5%AD%98%E5%82%A8%E8%AE%BE%E5%A4%87%E7%9A%84%E4%B8%A5%E9%87%8D%E8%AD%A6%E5%91%8A%E7%9A%84%E5%A4%84%E7%90%86%E6%96%B9%E6%B3%95-258e0042-e091-277d-5fa6-3c710fba70d7
+link.wifi = 微软：怎么修好无线网络
+link.wifi.url = https://support.microsoft.com/zh-cn/windows/experience/connectivity-networking/fix-wi-fi-connection-issues-in-windows
+
+
+# ------------------------------------------------------------ 名字
+
+name.whole_computer = 整个电脑
+name.everything_else = 别的程序
+name.disk = 硬盘
+name.network = 网络
+name.memory = 内存
+name.windows_itself = Windows 自己
+name.not_seen = 一样没查清的东西
+name.no_name = 一个不知名的程序
+name.add_on = 插件 {file}
+name.add_on_no_name = 一个插件
+name.input_method = 输入法 {file}
+name.driver = 硬件驱动 {file}
+name.driver_no_name = 一个硬件驱动
+suspect.inside = {program}里面
+suspect.disk = 硬盘自己慢
+suspect.memory = 内存不够用
+suspect.network = 网络没回话
+
+# Windows 的各个部分，以及常见软件。和英文名一样的不用写。
+name.windows = Windows 系统
+name.windows_sign_in = Windows 登录
+name.windows_background_service = Windows 后台服务
+name.windows_desktop = Windows 桌面显示
+name.file_explorer = 文件资源管理器
+name.windows_sound = Windows 声音
+name.windows_text_input = Windows 输入法
+name.microsoft_pinyin = 微软拼音
+name.windows_start_menu = Windows 开始菜单
+name.windows_search_box = Windows 搜索框
+name.windows_printing = Windows 打印
+name.task_manager = 任务管理器
+name.windows_error_reporting = Windows 错误报告
+name.windows_compatibility_check = Windows 兼容性检查
+name.windows_restore_points = Windows 系统还原
+name.windows_drive_optimizer = Windows 硬盘整理
+name.windows_security_scan = Windows 安全中心的扫描
+name.windows_security = Windows 安全中心
+name.windows_search = Windows 搜索
+name.windows_update = Windows 更新
+name.linux_or_a_virtual_machine = Windows 里的 Linux 或虚拟机
+name.linux_on_windows = Windows 里的 Linux
+name.virtual_machine = 虚拟机
+name.google_drive = Google 云端硬盘
+name.baidu_netdisk = 百度网盘
+name.aliyun_drive = 阿里云盘
+name.nutstore = 坚果云
+name.icloud_drive = iCloud 云盘
+name.xunlei = 迅雷
+name.wechat = 微信
+name.wecom = 企业微信
+name.dingtalk = 钉钉
+name.feishu = 飞书
+name.tencent_meeting = 腾讯会议
+name.sogou_input = 搜狗输入法
+name.qq_pinyin = QQ 拼音
+name.baidu_input = 百度输入法
+name.iflytek_input = 讯飞输入法
+name.edge_web_component = Edge 网页组件
+name.360_browser = 360 浏览器
+name.360_speed_browser = 360 极速浏览器
+name.qq_browser = QQ 浏览器
+name.wps_office = WPS
+name.wps_cloud = WPS 云服务
+name.wps_spreadsheets = WPS 表格
+name.wps_presentation = WPS 演示
+name.notepad = 记事本
+name.epic_games_launcher = Epic 游戏平台
+name.netease_cloud_music = 网易云音乐
+name.qq_music = QQ 音乐
+name.xbox_game_bar = Xbox 游戏栏
+name.nvidia_background_program = NVIDIA 后台程序
+name.nvidia_app = NVIDIA 应用
+name.360_total_security = 360 安全卫士
+name.360_antivirus = 360 杀毒
+name.tencent_pc_manager = 腾讯电脑管家
+name.huorong = 火绒
+name.kaspersky = 卡巴斯基
+
+# 驱动：让硬件工作的小程序。
+name.nvidia_graphics_driver = NVIDIA 显卡驱动
+name.nvidia_sound_driver = NVIDIA 声音驱动
+name.amd_graphics_driver = AMD 显卡驱动
+name.intel_graphics_driver = Intel 显卡驱动
+name.intel_wi_fi_driver = Intel 无线网卡驱动
+name.realtek_wi_fi_driver = Realtek 无线网卡驱动
+name.realtek_network_driver = Realtek 网卡驱动
+name.realtek_sound_driver = Realtek 声卡驱动
+name.sound_driver = 声卡驱动
+name.bluetooth_driver = 蓝牙驱动
+name.intel_bluetooth_driver = Intel 蓝牙驱动
+name.usb_driver = USB 接口驱动
+name.disk_driver = 硬盘驱动
+name.intel_disk_driver = Intel 硬盘驱动
+name.network_driver = 网络驱动
+name.windows_networking = Windows 网络部分
+name.windows_graphics = Windows 显示部分
+name.power_management_driver = 主板电源驱动
