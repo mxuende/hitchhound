@@ -105,13 +105,13 @@ jobs:
         working-directory: .
         run: |
           cargo build --release --locked --manifest-path crates/etl/Cargo.toml --example stacks
-          mkdir -p waits/planted
+          mkdir -p waits ../planted ../planted32 # not in the program's folder
           cp target/release/examples/stacks.exe waits/
           for d in sleeper cruncher asker through innocent hook; do
-            rustc --edition 2021 -O --crate-type cdylib --crate-name $d -o waits/planted/$d.dll crates/etl/examples/planted/planted.rs
+            rustc --edition 2021 -O --crate-type cdylib --crate-name $d -o ../planted/$d.dll crates/etl/examples/planted/planted.rs
           done
-          cp waits/planted/sleeper.dll waits/own.dll
-          cp waits/planted/sleeper.dll /c/Windows/System32/hhplant.ime
+          cp ../planted/sleeper.dll waits/own.dll
+          cp ../planted/sleeper.dll /c/Windows/System32/hhplant.ime
 
       - name: Build a 32-bit program with 32-bit DLLs
         if: "!contains(matrix.windows, 'arm')"
@@ -120,27 +120,27 @@ jobs:
         run: |
           rustup target add i686-pc-windows-msvc
           cargo build --release --locked --manifest-path crates/etl/Cargo.toml --example stacks --target i686-pc-windows-msvc
-          mkdir -p waits/x86 waits/planted32
+          mkdir -p waits/x86
           cp target/i686-pc-windows-msvc/release/examples/stacks.exe waits/x86/victim.exe
           for d in sleeper cruncher asker through innocent; do
-            rustc --edition 2021 -O --target i686-pc-windows-msvc --crate-type cdylib --crate-name $d -o waits/planted32/$d.dll crates/etl/examples/planted/planted.rs
+            rustc --edition 2021 -O --target i686-pc-windows-msvc --crate-type cdylib --crate-name $d -o ../planted32/$d.dll crates/etl/examples/planted/planted.rs
           done
-          cp waits/planted32/sleeper.dll waits/x86/own.dll
-          cp waits/planted32/sleeper.dll /c/Windows/SysWOW64/hhplant.ime
+          cp ../planted32/sleeper.dll waits/x86/own.dll
+          cp ../planted32/sleeper.dll /c/Windows/SysWOW64/hhplant.ime
 
       - name: Quiet computer
         timeout-minutes: 8
-        run: ./stacks.exe planted $ROUNDS 2>&1 | cut -c1-420
+        run: ./stacks.exe '..\..\planted' $ROUNDS 2>&1 | cut -c1-420
 
       - name: A 32-bit program
         if: "!cancelled() && !contains(matrix.windows, 'arm')"
         timeout-minutes: 7
-        run: ./stacks.exe planted32 $ROUNDS --victim=x86/victim.exe 2>&1 | cut -c1-420
+        run: ./stacks.exe '..\..\planted32' $ROUNDS '--victim=x86\victim.exe' 2>&1 | cut -c1-420
 
       - name: Busy computer
         if: always()
         timeout-minutes: 9
-        run: ./stacks.exe planted $ROUNDS --load 2>&1 | cut -c1-420
+        run: ./stacks.exe '..\..\planted' $ROUNDS --load 2>&1 | cut -c1-420
 
       - name: What it costs while it is on
         if: always()

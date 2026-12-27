@@ -43,7 +43,7 @@ mod real {
         fn GetProcAddress(module: isize, name: *const u8) -> *const c_void;
         fn OpenProcess(rights: u32, inherit: i32, pid: u32) -> isize;
         fn K32GetProcessImageFileNameW(process: isize, name: *mut u16, len: u32) -> u32;
-        fn K32GetMappedFileNameW(process: isize, at: u64, name: *mut u16, len: u32) -> u32;
+        fn K32GetMappedFileNameW(process: isize, at: usize, name: *mut u16, len: u32) -> u32;
         fn CreateNamedPipeW(name: *const u16, open: u32, mode: u32, max: u32, out: u32, inp: u32, ms: u32, security: usize) -> isize;
         fn ConnectNamedPipe(h: isize, o: usize) -> i32;
         fn DisconnectNamedPipe(h: isize) -> i32;
@@ -509,7 +509,7 @@ mod real {
                 .or_insert_with(|| {
                     let t = Instant::now();
                     let mut name = [0u16; 1024];
-                    let n = unsafe { K32GetMappedFileNameW(p, at, name.as_mut_ptr(), 1024) };
+                    let n = unsafe { K32GetMappedFileNameW(p, at as usize, name.as_mut_ptr(), 1024) };
                     *asked += t.elapsed();
                     String::from_utf16_lossy(&name[..n as usize])
                 })
@@ -866,6 +866,15 @@ mod real {
             println!();
         }
         println!("{:58}{}", "all", total.map(|n| format!("{:>11}", format!("{}/{}/{}", n[0], n[1], n[2]))).concat());
+        // A whole stack ends where every thread begins.
+        let mut whole = [0; 4];
+        for s in t.stacks.iter().filter(|s| s.0 .1 == tid).map(|s| s.1) {
+            let user: Vec<u64> = s.iter().copied().filter(|a| *a < 1 << 47).collect();
+            let begin = user.last().is_some_and(|a| m.file(*a).to_lowercase().ends_with("ntdll.dll"));
+            whole[if user.is_empty() { 1 } else if !begin { 2 } else { 0 }] += 1;
+            whole[3] = whole[3].max(s.len());
+        }
+        println!("\nstacks of the window's thread: {} whole, {} without the program's part, {} cut off, longest {} frames", whole[0], whole[1], whole[2], whole[3]);
         println!("\nthe call in which the window's thread was, by share of the freeze; files it could not open");
         m.by_call = true;
         for (case, (name, _)) in CASES.iter().enumerate() {
