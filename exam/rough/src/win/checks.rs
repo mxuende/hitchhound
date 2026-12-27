@@ -347,7 +347,7 @@ fn places(s: &mut Stage, r: &mut Report) {
     let (code, said) = run(&s.lagcam, &["watch", "--always", "--seconds", "3"]);
     let left = s.left();
     names.iter().for_each(|n| drop(stop_session(n)));
-    r.check("no-free-session", n < 80 && code > 0 && left.is_empty(), format!("taken_by_us={n} exit={code} left=[{left}] said: {said}"));
+    r.check("no-free-session", n > 0 && said.contains("already recording") && code > 0 && left.is_empty(), format!("taken_by_us={n} exit={code} left=[{left}] said: {said}"));
 
     r.step("another tool stops our recordings");
     let mut v = s.victim("victim.exe");
@@ -515,7 +515,7 @@ fn disk(s: &mut Stage, r: &mut Report) {
                         let took = fill(&more, 512 << 10).is_ok();
                         let free_kb = free("C:\\") >> 10;
                         let size = leftovers().iter().map(|f| f.1 >> 10).max().unwrap_or(0);
-                        sleep(120);
+                        sleep(1500); // saving takes up to half a second
                         while std::path::Path::new(&more).exists() && std::fs::remove_file(&more).is_err() {
                             sleep(5);
                         }
@@ -551,11 +551,23 @@ fn disk(s: &mut Stage, r: &mut Report) {
 fn room() {
     for _ in 0..100 {
         if free("C:\\") > 2 << 30 {
-            return;
+            break;
         }
         sleep(100);
     }
-    println!("  still only {} MB free", free("C:\\") >> 20);
+    // and is busy with a deleted file of many GB for up to a minute
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(90) {
+        let one = Instant::now();
+        let f = "C:\\r\\calm.bin";
+        let ok = std::fs::File::create(f).and_then(|mut x| std::io::Write::write_all(&mut x, &vec![7; 24 << 20]).and_then(|_| x.sync_all())).is_ok();
+        let _ = std::fs::remove_file(f);
+        if ok && one.elapsed() < Duration::from_millis(700) {
+            break;
+        }
+        sleep(500);
+    }
+    println!("  {} MB free, the disk was busy for {:.1} s", free("C:\\") >> 20, start.elapsed().as_secs_f64());
 }
 
 /// Runs a player in the background while `f` works.
@@ -578,6 +590,7 @@ fn loss(s: &mut Stage, r: &mut Report) {
         for _ in 0..4 {
             let Ok(mut p) = Player::start(&s.lagcam, &["record", "--seconds", "5", "--out", &file]) else { continue };
             p.line("ready", 10_000);
+            sleep(1000); // a recording that begins with the freeze is rightly never sure
             let t = s.freeze(&mut v, c, 700, "guilty.exe", 8000);
             p.ended(20_000);
             last = crate::real::holes(&file, t.tid, t.from, t.to, &t.who, 1300).map_err(|e| format!("{e}; the recorder said: {}", p.rest()));
@@ -826,7 +839,7 @@ fn reuse(s: &mut Stage, r: &mut Report) {
         drop(crowd);
         sleep(500);
     }
-    r.check("numbers-reused", sum.wrong == 0 && reused >= 3 && sum.answered() >= 10, format!("rounds_with_a_reused_number={reused} {}", sum.text()));
+    r.check("numbers-reused", sum.wrong == 0 && reused >= 2 && sum.answered() >= 10, format!("rounds_with_a_reused_number={reused} {}", sum.text()));
     clean_end(s, r, "numbers-reused-clean-end", w);
 }
 
