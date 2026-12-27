@@ -24,7 +24,7 @@ A file is a row of buffers. Each starts with 72 bytes (WMI_BUFFER_HEADER); numbe
 |---|---|---|
 | 0 | size of the buffer in the file | real |
 | 4, 8 | two more fill levels, used when the one at 48 is empty; the one at 8 may be larger than the buffer | own |
-| 24 | running number | seen |
+| 24 | running number, given when Windows begins the buffer, counted over all processors | real (14 files) |
 | 40 | processor: 16 bits if flag 0x20 is set, otherwise 8 bits | real / 8 bits: seen |
 | 48 | bytes in use, these 72 included; in a compressed buffer: after unpacking | real |
 | 52 | flags: 2 and 4 = something was lost, 0x20 = 16-bit processor number, 0x40 = compressed | real / lost: own |
@@ -94,7 +94,15 @@ Things to know when using the trace:
   ones get numbers from 0x8000_0001 on. The border is the start event in the file; what the caller knows from
   elsewhere (`Known`) never overrules the file. `Recording::thread_at(number, time)` gives the number in the trace.
 - `lost` = what Windows says it lost + damaged places + events that were too short + switches whose old thread is not
-  the one that was running (then something before them is missing).
+  the one that was running (then something before them is missing) + gaps in the running numbers of the buffers.
+  One sort of gap is no loss: when a ring has gone round, the oldest buffers are gone, while a quiet processor may still
+  hold an old one. Then `Recording::whole_from` says from when on every processor is there; nothing before that
+  can be judged.
+- The process event does not hold the program's real name: Windows writes only the low byte of every UTF-16 unit and
+  stops at the first zero. A Chinese name becomes nonsense, sometimes nonsense that looks like English. The reader takes
+  the full name from the command line, the loaded program file or `Known`, and only if its low bytes agree. If none
+  does, the name is "", never a wrong one. Checked with files built for it (Chinese, emoji, spaces, dots, 200
+  characters).
 
 ### Why a thread stopped
 
@@ -138,11 +146,30 @@ deliver network data that way.
 Nothing is concluded from the absence of a sign. An earlier version did ("no routine, so it was the clock") and was
 wrong for 15 of 20 answers from the network.
 
-Worth knowing: a blocking `recv` waits in slices with a time limit. The recording shows such a thread woken by its own
-timer, running for some 10 microseconds and waiting again, until the data comes. So a `Timer` that is followed at once
-by another wait is not the end of the waiting, and not a decision to sleep.
+A blocking `recv` waits in two slices: one tick of the clock at most (16 ms), then, some 10 microseconds later, as long
+as it takes. The reader gives the first slice the cause of the second. If there are more than two rounds, a program is
+asking again and again by its own choice, and they stay `Timer`.
 
-@TABLE@
+Checked on real Windows with waits whose cause we planted ourselves (`examples/waits.rs`, workflow `waits`): six
+machines (Server 2022, Server 2025 and Windows 11 on ARM, two each), 20 rounds of most kinds, once quiet and once with
+every processor busy, no event lost.
+
+| planted | rounds | what the reader says |
+|---|---|---|
+| `Sleep`, `thread::sleep` | 480 | all a `Sleep` ended by the clock |
+| waiting with a limit of 1, 5, 15, 16, 50, 300 or 2000 ms that runs out | 1284 | all ended by the clock |
+| a condition variable with a limit | 240 | all ended by the clock |
+| an answer from github.com, plain or through a completion port | 540 | all the network |
+| a name looked up over UDP | 240 | all the network |
+| disk: read, read through a completion port, flush | 720 | 718 the disk, 2 `vmbus.sys` (the driver that carries the disk on these machines) |
+| lock, event, pipe, from the same program and from another | 960 | all the right thread's program |
+| an https answer through WinHTTP | 240 | all a thread of the same program: WinHTTP has threads of its own there |
+| data from the same program over localhost, after 0 or 300 ms | 300 | 253 the right program, 47 did not have to wait |
+| the same after 5 ms, TCP and UDP | 480 | 394 the right program, 86 the clock |
+| `SetTimer` and `GetMessage` | 240 | all a thread of csrss.exe: Windows delivers these messages from there |
+
+The 86: the first slice of `recv` ran out before the data came or just as it did, and the thread did not have to wait
+again. The clock did end that wait, but it was no decision to sleep. It concerns at most 16 ms.
 
 ## How it was checked
 

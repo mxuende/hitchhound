@@ -756,7 +756,7 @@ mod real {
 
         let file = std::env::current_dir().unwrap().join("stacks.etl").display().to_string();
         let session = Session::start(&file);
-        let (mut on, mut off, mut held, mut walked) = (vec![], vec![], vec![], vec![]);
+        let (mut on, mut files, mut off, mut held, mut walked) = (vec![], vec![], vec![], vec![], vec![]);
         let mut done: Vec<Round> = vec![];
         let plan = (0..rounds).flat_map(|_| (0..if looks { 3 } else { 1 }).flat_map(|how| (0..if how == 0 { CASES.len() } else { DLL_CASES }).map(move |case| (how, case))));
         for (how, case) in plan.filter(|p| p.1 != HOOKED || hooked) {
@@ -781,7 +781,11 @@ mod real {
                 }
                 if !is_on && how != 1 {
                     let t = Instant::now();
-                    on.push((session.set(SWITCH | PROFILE | FILES), t.elapsed()));
+                    on.push((session.set(SWITCH | PROFILE), t.elapsed()));
+                    if case >= DLL_CASES {
+                        let t = Instant::now();
+                        files.push((session.set(SWITCH | PROFILE | FILES), t.elapsed()));
+                    }
                     is_on = true;
                 }
                 if how == 0 {
@@ -810,7 +814,7 @@ mod real {
             a.sort_by(f64::total_cmp);
             format!("{:.2} ms, longest {:.2} ms, answers {:?}", a.get(a.len() / 2).unwrap_or(&0.0), a.last().unwrap_or(&0.0), v.first().map(|x| x.0))
         };
-        println!("switching on: {}\nswitching off: {}", ms(&on), ms(&off));
+        println!("switching on: {}\nand files as well: {}\nswitching off: {}", ms(&on), ms(&files), ms(&off));
         held.sort_by(f64::total_cmp);
         walked.sort_by(f64::total_cmp);
         if let Some(most) = held.last() {
