@@ -110,7 +110,7 @@ fn quiet(o: &mut String, now: i64, since: Option<i64>, state: State, lang: Lang)
     let started = since.map(|s| when::day_name(when::day_of(s), when::day_of(now), lang)).unwrap_or_default();
     if state == State::Watching {
         let _ = writeln!(o, "<p class=\"why\">{}</p>", match (days, lang) {
-            (0, _) => lang.pick("平时你不会注意到它。软件卡住以后，打开这一页，就能看到卡了多久、查到了什么、怎么办。", "You will not notice it. After a freeze, open this page to see how long it took, what we found out and what you can do.").to_string(),
+            (0, _) => lang.pick("平时你不会注意到它。软件卡住以后，打开\u{2060}这\u{2060}一\u{2060}页，就能看到卡了多久、查到了什么、怎么办。", "You will not notice it. After a freeze, open this page to see how long it took, what we found out and what you can do.").to_string(),
             (_, Lang::Zh) => format!("从 {started}起开始留意，还没发现哪个软件卡住。你什么都不用做。"),
             (_, Lang::En) => format!("We started on {started} and have not noticed any program freeze. There is nothing you need to do."),
         });
