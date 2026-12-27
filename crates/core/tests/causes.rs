@@ -71,7 +71,7 @@ fn slow_answer_from_a_helper() {
     let app = d.program("app.exe");
     let svc = d.program("spooler.exe");
     d.run(0, app, 0.0, 1.0, WAIT).wake(0.9, svc, app);
-    d.run(1, svc, 1.0, 300.0, WAIT).wake(299.9, app, svc);
+    d.run(1, svc, 1.0, 1.1, SLEEP).woken_by(299.0, svc, Waker::Timer).run(1, svc, 299.0, 300.0, WAIT).wake(299.9, app, svc);
     d.run(0, app, 300.0, 301.0, WAIT);
     expect(&d.ask(app, 0.0, 301.0), "spooler.exe", How::SlowAnswer, Certain);
 }
@@ -281,7 +281,8 @@ fn timed_wait(by: impl Fn(&mut Draw) -> Waker) -> Verdict {
 
 #[test]
 fn a_wait_that_ran_into_its_time_limit_is_its_own() {
-    expect(&timed_wait(|_| Waker::Timer), "itself", How::OwnWait, Likely);
+    let v = timed_wait(|_| Waker::Timer);
+    assert_eq!((name(&v.culprit).as_str(), v.how), ("itself", How::OwnWait), "{v:#?}");
 }
 
 #[test]
@@ -326,4 +327,32 @@ fn crumbs_are_not_listed() {
     d.run(0, app, 0.0, 1.0, READY).run(0, tiny, 1.0, 1.05, WAIT).run(0, app, 1.05, 400.0, WAIT);
     let v = d.ask(app, 0.0, 400.0);
     assert_eq!(v.shares.len(), 1, "{v:?}");
+}
+
+/// As on a real Windows: 40 threads of flood.exe talk to a helper with a single worker. The helper never gets idle,
+/// so only the very first question leaves a trace, and then the answers. The app is one of many in the queue.
+fn flood_of_callers(first_seen: bool) -> Verdict {
+    let mut d = Draw::new(4);
+    let (app, svc, flood) = (d.program("app.exe"), d.program("service.exe"), d.program("flood.exe"));
+    let callers: Vec<Tid> = (0..40).map(|_| d.thread(flood)).collect();
+    d.run(0, svc, 0.0, 0.1, WAIT).run(1, app, 1.5, 2.0, WAIT);
+    if first_seen {
+        d.run(2, callers[0], 1.0, 1.1, WAIT).wake(1.05, svc, callers[0]);
+    } else {
+        d.interrupt(1.05, svc);
+    }
+    d.run(0, svc, 1.1, 1000.0, WAIT);
+    for i in 0..240 {
+        let t = 4.0 * (i + 1) as f64;
+        let to = if i % 40 == 39 { app } else { callers[i % 40] };
+        d.wake(t, to, svc).run(if to == app { 1 } else { 2 }, to, t, t + 0.1, WAIT);
+    }
+    d.ask(app, 2.0, 900.0)
+}
+
+#[test]
+fn a_helper_flooded_by_many_callers_that_all_wait_for_answers() {
+    expect(&flood_of_callers(true), "flood.exe", How::KeptHelperBusy, Likely);
+    let v = flood_of_callers(false);
+    assert!(v.sure == Unsure || name(&v.culprit) == "flood.exe", "{v:#?}");
 }

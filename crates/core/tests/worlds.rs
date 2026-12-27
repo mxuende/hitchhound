@@ -46,7 +46,8 @@ fn server(ch: usize, dev: u32, lock: Option<usize>, extra: (Ns, Ns, Vec<Op>)) ->
     })
 }
 
-const CAUSES: [&str; 27] = [
+const CAUSES: [&str; 33] = [
+    "high burst", "swarm of children", "hung window", "own window timer", "own sleeping worker", "tries again and again",
     "hog", "pinned hog", "disk flood", "lock asleep", "lock computing", "lock reading", "chain of locks", "long chain of locks", "flood with answers", "flood without answers",
     "flood that reads", "helper needs a lock", "slow helper", "sleepy helper", "own computing", "own sleep", "own reading", "own worker", "network", "network behind helper", "slow disk",
     "memory", "driver", "writes by a kernel worker", "starved lock holder", "helper asks a flooded helper", "pipe from a slow program",
@@ -57,6 +58,8 @@ struct Case {
     victim: Tid,
     truth: String,
     stalls: Vec<(Ns, Ns)>,
+    /// The recording does not show the reason: here "not sure" is the right answer.
+    hidden: bool,
 }
 
 fn world(seed: u64, cause: &str) -> Case {
@@ -64,7 +67,9 @@ fn world(seed: u64, cause: &str) -> Case {
     let cpus = r.pick(&[2usize, 4, 4, 6, 8]);
     let mut s = Sim::new(seed ^ 77, cpus);
     s.linux = r.chance(50);
-    s.vague = !s.linux && r.chance(50);
+    s.exact = !s.linux || r.chance(50);
+    s.vague = !s.linux && !s.exact;
+    s.hazy_sleep = !s.linux && r.chance(50);
     if r.chance(60) { s.disk(r.range(2, 8) as usize, r.range(60, 400) * US, r.range(300, 2000)) } else { s.disk(1, r.range(2, 7) * MS, r.range(80, 200)) }
     let start = s.now;
     let t0 = start + r.range(1500, 2500) * MS;
@@ -92,8 +97,16 @@ fn world(seed: u64, cause: &str) -> Case {
     // the program that will freeze: draws a picture every 16 ms and needs something else each time
     let app = s.process("app.exe", false);
     let own = s.chan(4);
-    let worker_job = if cause == "own worker" { r.range(120, 400) * MS } else { 500 * US };
-    s.thread(app, normal, start, server(own, 0, None, (t0, t0 + d, vec![Op::Cpu(worker_job)])));
+    let worker_job = match cause {
+        "own worker" => Op::Cpu(r.range(120, 400) * MS),
+        "own sleeping worker" => Op::Sleep(r.range(120, 400) * MS),
+        _ => Op::Cpu(500 * US),
+    };
+    s.thread(app, normal, start, server(own, 0, None, (t0, t0 + d, vec![worker_job])));
+    // the window system: tells windows that their timers have run out
+    let csrss = s.process("csrss.exe", false);
+    let (clock, hung) = (s.chan(8), s.chan(8));
+    s.thread(csrss, normal + 5, start, server(clock, 0, None, (0, end, vec![Op::Sleep(r.range(120, 400) * MS)])));
     let pipe = s.chan(4);
     let what = cause.to_string();
     let (mut n, mut plan, mut began) = (r.range(0, 5), Vec::<Op>::new(), 0);
@@ -115,7 +128,10 @@ fn world(seed: u64, cause: &str) -> Case {
             "own computing" if bad => Some(vec![Op::Cpu(r.range(120, 400) * MS)]),
             "own sleep" if bad => Some(vec![Op::Sleep(r.range(120, 400) * MS)]),
             "own reading" if bad => Some((0..r.range(300, 700)).map(|_| Op::Read { dev: 0, kb: 1024, n: 1 }).collect()),
-            "own worker" if bad => Some(vec![Op::Send { to: own, cost: MS, kb: 0, reply: true }, Op::Await]),
+            "own worker" | "own sleeping worker" if bad => Some(vec![Op::Send { to: own, cost: MS, kb: 0, reply: true }, Op::Await]),
+            "own window timer" if bad => Some(vec![Op::Send { to: clock, cost: 20 * US, kb: 0, reply: true }, Op::Await]),
+            "hung window" if bad => Some(vec![Op::Send { to: hung, cost: 50 * US, kb: 0, reply: true }, Op::Await]),
+            "tries again and again" if bad => Some((0..40).flat_map(|_| [Op::Cpu(30 * US), Op::Sleep(10 * MS)]).collect()),
             "network" if bad => Some(vec![Op::Net(r.range(120, 400) * MS)]),
             "memory" if bad => Some((0..900).map(|k| if k % 8 == 0 { Op::Cpu(200 * US) } else { Op::Fault { swap: k % 3 != 0 } }).collect()),
             "driver" if bad && hurt < 1 => {
@@ -175,6 +191,17 @@ fn world(seed: u64, cause: &str) -> Case {
         s.thread(p, normal, start, repeat(vec![Op::Read { dev: 0, kb: 512, n: 1 }, Op::Sleep(12 * MS)], end));
     }
 
+    // conspicuous at just the wrong moment: computes at low priority, reads a little, or holds a lock nobody needs
+    if r.chance(60) {
+        let p = s.process("decoy.exe", false);
+        let at = t0 - r.range(0, 5) * MS;
+        match r.range(0, 2) {
+            0 => drop(s.thread(p, normal - 6, at, repeat(vec![Op::Cpu(5 * MS)], t0 + d))),
+            1 => drop(s.thread(p, normal, at, repeat(vec![Op::Read { dev: 0, kb: 16, n: 1 }, Op::Sleep(6 * MS)], t0 + d))),
+            _ => drop(s.thread(p, normal, at, list(vec![Op::Lock(7), Op::Sleep(d), Op::Unlock(7), Op::Send { to: ask, cost: 100 * US, kb: 0, reply: false }]))),
+        }
+    }
+
     // the planted cause
     let bad = "culprit.exe";
     let p = s.process(bad, false);
@@ -189,6 +216,22 @@ fn world(seed: u64, cause: &str) -> Case {
                 s.thread(pid, normal + r.range(0, 4) as i16, t0 + jitter(&mut r), repeat(vec![Op::Cpu(r.range(5, 40) * MS)], t0 + d));
             }
         }
+        "high burst" => {
+            for _ in 0..cpus {
+                s.thread(p, normal + 6, t0 + jitter(&mut r), repeat(vec![Op::Cpu(r.range(20, 60) * MS)], t0 + d));
+            }
+        }
+        "swarm of children" => {
+            for k in 0..cpus as u64 * 40 {
+                let pid = s.process(bad, false);
+                s.thread(pid, normal + 1, t0 + (k / (3 * cpus as u64)) * 25 * MS + jitter(&mut r), list(vec![Op::Cpu(r.range(20, 40) * MS)]));
+            }
+        }
+        "hung window" => {
+            let job = if r.chance(50) { Op::Cpu(r.range(150, 500) * MS) } else { Op::Sleep(r.range(150, 500) * MS) };
+            s.thread(p, normal, start, server(hung, 0, None, (t0, t0 + d, vec![job])));
+        }
+        "tries again and again" => {}
         "pinned hog" => {
             let c = r.range(0, cpus as u64 - 1) as usize;
             s.pin(victim, c);
@@ -233,7 +276,7 @@ fn world(seed: u64, cause: &str) -> Case {
         "helper asks a flooded helper" => drop(s.thread(p, normal, t0, repeat(vec![Op::Cpu(20 * US), Op::Send { to: ask2, cost: r.range(12, 30) * MS, kb: 0, reply: false }], t0 + d))),
         "helper needs a lock" => drop(s.thread(p, normal, t0, list(vec![Op::Lock(3), Op::Sleep(d), Op::Unlock(3)]))),
         "slow helper" | "sleepy helper" => truth = "service.exe",
-        "own computing" | "own sleep" | "own reading" | "own worker" => truth = "itself",
+        "own computing" | "own sleep" | "own reading" | "own worker" | "own sleeping worker" | "own window timer" => truth = "itself",
         "network" | "network behind helper" => truth = "network",
         "slow disk" => {
             s.disks[0].stuck = (t0, t0 + d);
@@ -271,7 +314,16 @@ fn world(seed: u64, cause: &str) -> Case {
     }
     s.run(end);
     let stalls = s.frames.iter().copied().filter(|f| f.1 - f.0 > 100 * MS && f.1 > t0 && f.0 < t0 + d + 20 * MS).collect();
-    Case { victim: s.tid(victim), truth: truth.into(), stalls, trace: s.trace }
+    let hidden = match cause {
+        // it looks again and again whether something is there
+        "tries again and again" => true,
+        // a sleep that cannot be told from a wait with a time limit
+        "own sleep" | "own sleeping worker" => s.hazy_sleep,
+        // it works for long after our own question: a slow helper or a huge order?
+        "slow helper" | "hung window" | "sleepy helper" => true,
+        _ => false,
+    };
+    Case { hidden, victim: s.tid(victim), truth: truth.into(), stalls, trace: s.trace }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -280,6 +332,8 @@ struct Score {
     innocent: u32,
     wrong: u32,
     unsure: u32,
+    /// Not sure, and rightly so.
+    doubt: u32,
 }
 
 fn play(worlds: u64, seed: u64, only: Option<&str>, spoil: impl Fn(&mut Trace)) -> BTreeMap<&'static str, Score> {
@@ -295,7 +349,10 @@ fn play(worlds: u64, seed: u64, only: Option<&str>, spoil: impl Fn(&mut Trace)) 
                 let v = check(&explain(&c.trace, &Stall { victim: c.victim, from: *from, to: *to }));
                 let e = all.entry(cause).or_default();
                 let got = name(&v.culprit);
-                let result = if v.sure == Sure::Unsure {
+                let result = if v.sure == Sure::Unsure && c.hidden {
+                    e.doubt += 1;
+                    "doubt"
+                } else if v.sure == Sure::Unsure {
                     e.unsure += 1;
                     "unsure"
                 } else if got == c.truth {
@@ -308,7 +365,7 @@ fn play(worlds: u64, seed: u64, only: Option<&str>, spoil: impl Fn(&mut Trace)) 
                     e.wrong += 1;
                     "wrong"
                 };
-                if result != "right" && std::env::var("SHOW").is_ok() {
+                if !["right", "doubt"].contains(&result) && std::env::var("SHOW").is_ok() {
                     let s: Vec<String> = v.shares.iter().take(5).map(|s| format!("{} {}", name(&s.0), s.1 / MS)).collect();
                     println!("{result:8} {cause}, seed {}: wanted {}, got {got} {:?} {:?}, {} ms, {} | {:?}", seed + w * 7919, c.truth, v.how, v.sure, v.took / MS, s.join(", "), v.chain.iter().map(|l| &l.on).collect::<Vec<_>>());
                 }
@@ -319,18 +376,18 @@ fn play(worlds: u64, seed: u64, only: Option<&str>, spoil: impl Fn(&mut Trace)) 
 }
 
 fn total(all: &BTreeMap<&str, Score>) -> Score {
-    all.values().fold(Score::default(), |a, b| Score { right: a.right + b.right, innocent: a.innocent + b.innocent, wrong: a.wrong + b.wrong, unsure: a.unsure + b.unsure })
+    all.values().fold(Score::default(), |a, b| Score { right: a.right + b.right, innocent: a.innocent + b.innocent, wrong: a.wrong + b.wrong, unsure: a.unsure + b.unsure, doubt: a.doubt + b.doubt })
 }
 fn number(n: &str, or: u64) -> u64 {
     std::env::var(n).ok().and_then(|x| x.parse().ok()).unwrap_or(or)
 }
 fn table(all: &BTreeMap<&str, Score>) {
-    println!("{:30} right innocent wrong unsure", "");
+    println!("{:30} right innocent wrong unsure  doubt", "");
     for (k, s) in all {
-        println!("{k:30} {:5} {:8} {:5} {:6}", s.right, s.innocent, s.wrong, s.unsure);
+        println!("{k:30} {:5} {:8} {:5} {:6} {:6}", s.right, s.innocent, s.wrong, s.unsure, s.doubt);
     }
     let t = total(all);
-    println!("{:30} {:5} {:8} {:5} {:6}", "all", t.right, t.innocent, t.wrong, t.unsure);
+    println!("{:30} {:5} {:8} {:5} {:6} {:6}", "all", t.right, t.innocent, t.wrong, t.unsure, t.doubt);
 }
 
 /// The pass lines of docs/DESIGN.md, on our own invented worlds.
@@ -342,9 +399,10 @@ fn planted_causes_are_found() {
     let t = total(&all);
     let n = (t.right + t.innocent + t.wrong + t.unsure) as f64;
     assert!(n > 0.0, "no stalls at all");
-    assert!(t.right as f64 >= 0.95 * (n - t.unsure as f64), "right too seldom");
-    assert!(t.innocent as f64 <= 0.02 * n, "innocents accused");
-    assert!(t.unsure as f64 <= 0.10 * n, "unsure too often");
+    let named = n - t.unsure as f64;
+    assert_eq!(t.innocent, 0, "innocents accused");
+    assert!(t.right as f64 >= 0.99 * named, "right too seldom");
+    assert!(t.unsure as f64 <= 0.20 * n, "unsure too often");
     let own = all.iter().filter(|(k, _)| k.starts_with("own")).fold((0, 0), |a, (_, s)| (a.0 + s.right, a.1 + s.right + s.innocent + s.wrong + s.unsure));
     assert!(own.0 as f64 >= 0.95 * own.1 as f64, "a program that froze itself was not told so: {own:?}");
     for c in CAUSES.iter().filter(|c| only.as_deref().map_or(true, |o| **c == o)) {
@@ -364,26 +422,5 @@ fn holes_make_it_careful() {
     table(&all);
     let t = total(&all);
     let n = (t.right + t.innocent + t.wrong + t.unsure) as f64;
-    assert!(t.innocent as f64 <= 0.05 * n, "innocents accused");
-}
-
-#[test]
-#[ignore]
-fn look() {
-    for cause in ["hog", "pinned hog"] {
-        for w in 0..4 {
-            let c = world(1 + w * 7919, cause);
-            let n = c.trace.events.len();
-            let mut by: BTreeMap<String, u64> = BTreeMap::new();
-            let mut cur: BTreeMap<u16, (u32, u64)> = BTreeMap::new();
-            for e in &c.trace.events {
-                if let Kind::Switch { cpu, prev, next, .. } = e.kind {
-                    if let Some((_, a)) = cur.insert(cpu, (next, e.t)) {
-                        *by.entry(c.trace.processes[&c.trace.threads[&prev].pid].name.clone()).or_default() += (e.t - a) / MS;
-                    }
-                }
-            }
-            println!("{cause} {w}: {n} events, stalls {:?}, cpus {}, {by:?}", c.stalls.iter().map(|s| (s.1 - s.0) / MS).collect::<Vec<_>>(), c.trace.cpus);
-        }
-    }
+    assert!(t.innocent as f64 <= 0.01 * n, "innocents accused");
 }

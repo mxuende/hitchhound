@@ -58,6 +58,8 @@ pub struct Run {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Wake {
+    /// The thread that is said to have done it was not on a processor: events are missing here.
+    pub odd: bool,
     pub t: Ns,
     pub target: Th,
     /// A thread, `NOBODY`, `INTERRUPT`, `TIMER`, or `SPECIAL` plus the name of a driver.
@@ -78,6 +80,8 @@ pub struct Io {
 
 #[derive(Default)]
 pub struct Thr {
+    /// Times at which it seems to run on two processors.
+    pub odd: Vec<(Ns, Ns)>,
     pub prog: Prog,
     pub pid: Pid,
     pub runs: Vec<u32>,
@@ -238,7 +242,13 @@ impl<'a> Index<'a> {
                     let next = ix.add_thread(next, &mut names);
                     match now[c] {
                         Some((th, a, prio)) if th == prev => ix.add_run(Run { a, b: t.max(a), th, cpu, prio, end }),
-                        None => ix.add_run(Run { a: first, b: t, th: prev, cpu, prio: NO_PRIO, end }),
+                        None => {
+                            // Before its first switch a processor tells nothing: it was idle, or its story begins later.
+                            if t > first.saturating_add(1_000_000) {
+                                ix.holes[c].push((first, t));
+                            }
+                            ix.add_run(Run { a: first, b: t, th: prev, cpu, prio: NO_PRIO, end })
+                        }
                         Some((th, a, prio)) => {
                             // A switch in between is missing. Whoever leaves now was here before;
                             // since when? At the latest since it did something only a running thread can do.
@@ -263,7 +273,7 @@ impl<'a> Index<'a> {
                         Waker::Unknown => NOBODY,
                     };
                     let n = ix.wakes.len() as u32;
-                    ix.wakes.push(Wake { t, target, by });
+                    ix.wakes.push(Wake { t, target, by, odd: false });
                     ix.threads[target as usize].woken.push(n);
                     if by < SPECIAL && by != target {
                         if let Some(x) = acted.get_mut(by as usize) {
@@ -333,8 +343,11 @@ impl<'a> Index<'a> {
             let w = self.wakes[i];
             let Some(th) = self.threads.get(w.by as usize) else { continue };
             let k = th.runs.partition_point(|r| self.runs[*r as usize].b < w.t);
-            let Some(run) = th.runs.get(k).map(|r| self.runs[*r as usize]).filter(|r| r.a <= w.t) else { continue };
-            let found = self.driver_on(run.cpu as usize, w.t.saturating_sub(1), w.t + 1).find(|d| d.0 < w.t && w.t < d.1).map(|d| d.2);
+            let Some(run) = th.runs.get(k).map(|r| self.runs[*r as usize]).filter(|r| r.a <= w.t) else {
+                self.wakes[i].odd = true;
+                continue;
+            };
+            let found = self.driver_on(run.cpu as usize, w.t.saturating_sub(1), w.t.saturating_add(1)).find(|d| d.0 < w.t && w.t < d.1).map(|d| d.2);
             if let Some(m) = found.filter(|m| (*m as usize) < self.trace.strings.len().min((TIMER - SPECIAL) as usize)) {
                 self.wakes[i].by = SPECIAL + m;
                 changed = true;
@@ -348,8 +361,15 @@ impl<'a> Index<'a> {
         }
     }
 
-    fn add_run(&mut self, r: Run) {
+    fn add_run(&mut self, mut r: Run) {
         let n = self.runs.len() as u32;
+        // Nobody runs in two places at once. If it looks like that, a switch is missing: we do not know which part is wrong.
+        let th = &mut self.threads[r.th as usize];
+        if let Some(last) = th.runs.last().map(|r| self.runs[*r as usize]).filter(|l| l.b > r.a) {
+            th.odd.push((r.a.min(last.a), r.b.max(last.b)));
+            r.a = last.b;
+            r.b = r.b.max(r.a);
+        }
         self.runs.push(r);
         self.threads[r.th as usize].runs.push(n);
         self.cpus[r.cpu as usize].push(n);
@@ -422,6 +442,27 @@ impl<'a> Index<'a> {
         let l = self.holes.get(cpu).map_or(&[][..], |l| l);
         let k = l.partition_point(|h| h.1 <= a);
         l[k..].iter().take_while(|h| h.0 < b).map(|h| h.1.min(b).saturating_sub(h.0.max(a))).sum()
+    }
+    /// Was a processor already busy with something when its story begins, and is that after `t`?
+    pub fn begins_late(&self, t: Ns) -> bool {
+        self.cpus.iter().filter_map(|c| c.first()).map(|r| self.runs[*r as usize]).any(|r| r.prio == NO_PRIO && r.b > t && self.sort(r.th) != Sort::Idle)
+    }
+    /// How many pieces of the story are missing at the same moment, at most, between `a` and `b`? One processor that lost
+    /// a switch happens. Several processors at once mean that everything was lost for a while.
+    pub fn torn(&self, a: Ns, b: Ns) -> usize {
+        let mut edges: Vec<(Ns, i32)> = vec![];
+        for l in &self.holes {
+            for h in l[l.partition_point(|h| h.1 <= a)..].iter().take_while(|h| h.0 < b) {
+                edges.extend([(h.0, 1), (h.1.max(h.0 + 1), -1)]);
+            }
+        }
+        edges.sort_unstable();
+        let (mut now, mut most) = (0, 0);
+        for e in edges {
+            now += e.1;
+            most = most.max(now);
+        }
+        most.max(0) as usize
     }
     /// Driver routines on `cpu` that touch `a..b`, cut to it.
     pub fn driver_on(&self, cpu: usize, a: Ns, b: Ns) -> impl Iterator<Item = (Ns, Ns, Str)> + '_ {

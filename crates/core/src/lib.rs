@@ -31,7 +31,7 @@ pub fn explain(trace: &Trace, stall: &Stall) -> Verdict {
     let ix = Index::new(trace, stall.to.saturating_add(AFTERMATH));
     let Some(victim) = ix.by_tid.get(&stall.victim).copied().filter(|_| stall.victim != 0) else { return nobody };
     let b = Blame::new(&ix, victim, stall.from, stall.to);
-    judge(&ix, &b, victim, nobody)
+    judge(&ix, &b, victim, nobody, stall)
 }
 
 fn culprit(ix: &Index, b: &Blame, who: Actor, me: Prog) -> Culprit {
@@ -67,7 +67,7 @@ fn label(ix: &Index, who: Actor) -> String {
     }
 }
 
-fn judge(ix: &Index, b: &Blame, victim: Th, nobody: Verdict) -> Verdict {
+fn judge(ix: &Index, b: &Blame, victim: Th, nobody: Verdict, stall: &Stall) -> Verdict {
     let took = nobody.took as f64;
     let me = ix.prog(victim);
     let mut shares: Vec<(Actor, f64)> = vec![];
@@ -79,7 +79,13 @@ fn judge(ix: &Index, b: &Blame, victim: Th, nobody: Verdict) -> Verdict {
     }
     shares.sort_by(|x, y| y.1.total_cmp(&x.1));
     // crumbs explain nothing and only confuse
-    let listed = shares.iter().filter(|s| s.1 >= 0.005 * took).map(|s| (culprit(ix, b, s.0, me), s.1.min(took) as Ns)).collect();
+    let mut left = nobody.took;
+    let mut listed = vec![];
+    for s in shares.iter().filter(|s| s.1 >= 0.005 * took) {
+        let ns = (s.1 as Ns).min(left);
+        left -= ns;
+        listed.push((culprit(ix, b, s.0, me), ns));
+    }
     let known: Vec<_> = shares.iter().filter(|s| s.0 != Actor::Nobody).collect();
     let Some(&&(who, first)) = known.first() else { return Verdict { shares: listed, ..nobody } };
     let second = known.get(1).map_or(0.0, |s| s.1);
@@ -122,7 +128,10 @@ fn judge(ix: &Index, b: &Blame, victim: Th, nobody: Verdict) -> Verdict {
     if lost > 0.0 {
         sure = sure.min(Sure::Likely);
     }
-    if lost > 0.005 || ix.sort(victim) != Sort::User || chain.is_empty() {
+    // Something is missing in the recording. If it is missing here, the deciding event may be among it.
+    let torn = ix.torn(stall.from, stall.to);
+    let covered = stall.from >= ix.start && stall.to <= ix.trace.events.last().map_or(0, |e| e.t) && !ix.begins_late(stall.from);
+    if lost > 0.001 || lost > 0.0 && torn > 0 || torn >= 3 || !covered || ix.sort(victim) != Sort::User || chain.is_empty() {
         sure = Sure::Unsure;
     }
     Verdict { culprit: culprit(ix, b, who, me), how: b.steps[best].how, sure, chain, shares: listed, took: nobody.took }

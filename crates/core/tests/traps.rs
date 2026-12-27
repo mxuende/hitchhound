@@ -221,14 +221,117 @@ fn a_helper_with_other_customers_is_not_named_when_we_cannot_tell_whose_work_it_
     assert_eq!(v.sure, Unsure, "{v:#?}");
 }
 
-#[test]
-fn a_helper_that_was_idle_and_served_only_us_is_named() {
+/// The app asks an idle helper at 9.5 ms; the helper either computes or sleeps until 399 ms and answers.
+fn one_question(asleep: bool) -> Verdict {
     let mut d = Draw::new(2);
     let (app, svc) = (d.program("app.exe"), d.program("service.exe"));
     d.interrupt(0.0, svc).run(0, svc, 0.0, 0.1, WAIT);
-    d.run(1, app, 9.0, 10.0, WAIT).wake(9.5, svc, app).run(0, svc, 9.6, 400.0, WAIT);
-    d.wake(399.0, app, svc).run(1, app, 399.0, 400.0, WAIT);
-    expect(&d.ask(app, 10.0, 399.0), "service.exe", How::SlowAnswer, Certain);
+    d.run(1, app, 9.0, 10.0, WAIT).wake(9.5, svc, app);
+    if asleep {
+        d.run(0, svc, 9.6, 10.0, SLEEP).woken_by(399.0, svc, Waker::Timer).run(0, svc, 399.0, 399.2, WAIT);
+    } else {
+        d.run(0, svc, 9.6, 399.2, WAIT);
+    }
+    d.wake(399.1, app, svc).run(1, app, 399.2, 400.0, WAIT);
+    d.ask(app, 10.0, 399.1)
+}
+
+#[test]
+fn slow_helper_or_a_huge_order_cannot_be_told_apart() {
+    // who is to blame if a helper computes for long after our own question? Perhaps we asked for a lot.
+    let v = one_question(false);
+    assert_eq!(v.sure, Unsure, "{v:#?}");
+    // but nobody orders a helper to sleep
+    expect(&one_question(true), "service.exe", How::SlowAnswer, Likely);
+}
+
+#[test]
+fn a_helper_that_was_busy_on_its_own_account_is_named() {
+    let mut d = Draw::new(2);
+    let (app, svc) = (d.program("app.exe"), d.program("service.exe"));
+    d.run(0, svc, 0.0, 0.1, WAIT).woken_by(5.0, svc, Waker::Timer).run(0, svc, 5.0, 400.0, WAIT);
+    d.run(1, app, 9.0, 10.0, WAIT).wake(399.0, app, svc).run(1, app, 399.0, 400.0, WAIT);
+    expect(&d.ask(app, 10.0, 399.0), "service.exe", How::HeldLock, Certain);
+}
+
+#[test]
+fn many_small_questions_are_our_own_doing() {
+    let mut d = Draw::new(2);
+    let (app, svc) = (d.program("app.exe"), d.program("service.exe"));
+    d.run(1, svc, 0.0, 0.1, WAIT);
+    for i in 0..300 {
+        let t = 1.0 + i as f64;
+        d.run(0, app, t, t + 0.05, WAIT).wake(t + 0.04, svc, app).run(1, svc, t + 0.05, t + 1.0, WAIT).wake(t + 0.99, app, svc);
+    }
+    expect(&d.ask(app, 10.0, 290.0), "itself", How::KeptHelperBusy, Likely);
+}
+
+#[test]
+fn an_old_customer_with_small_wishes_is_not_named_for_hidden_work() {
+    // notes.exe always got its answer within 1 ms; now three answers took 100 ms each, so the work was somebody else's
+    let mut d = Draw::new(3);
+    let (app, svc, notes) = (d.program("app.exe"), d.program("service.exe"), d.program("notes.exe"));
+    for i in 0..10 {
+        let t = 10.0 * i as f64;
+        d.run(1, notes, t, t + 0.1, WAIT).wake(t + 0.05, svc, notes).run(0, svc, t + 0.1, t + 1.0, WAIT).wake(t + 0.95, notes, svc);
+    }
+    d.run(1, notes, 199.0, 199.1, WAIT).wake(199.05, svc, notes).run(0, svc, 199.1, 510.0, WAIT).run(2, app, 200.0, 201.0, WAIT);
+    for t in [299.0, 399.0, 499.0] {
+        d.wake(t, notes, svc).run(1, notes, t, t + 0.1, WAIT);
+    }
+    d.wake(509.0, app, svc).run(2, app, 509.0, 510.0, WAIT);
+    let v = d.ask(app, 201.0, 509.0);
+    assert_eq!(v.sure, Unsure, "{v:#?}");
+}
+
+#[test]
+fn a_kernel_worker_that_writes_for_somebody_unknown() {
+    // 0 = nobody seen, 1 = one program set it to work, 2 = several did
+    for (n, want) in [(0, "unsure"), (1, "a.exe"), (2, "unsure")] {
+        let mut d = Draw::new(3);
+        let (app, k) = (d.program("app.exe"), d.kernel("kworker/u8:1"));
+        for i in 0..n {
+            let x = d.program(["a.exe", "b.exe"][i]);
+            let t = 0.2 * i as f64;
+            d.run(2, x, t, t + 0.1, WAIT).wake(t + 0.05, k, x);
+        }
+        d.run(1, k, 0.5, 1.0, IO).run(0, app, 1.5, 2.0, IO).disk(app, 1.9, 300.0, 4);
+        for i in 1..=80 {
+            d.disk(k, 0.9, 5.0 * i as f64, 4096);
+        }
+        d.interrupt(300.0, app).run(0, app, 300.0, 301.0, WAIT);
+        let v = d.ask(app, 2.0, 300.0);
+        if want == "unsure" {
+            assert_eq!(v.sure, Unsure, "{n}: {v:#?}");
+        } else {
+            expect(&v, want, How::FloodedDisk, Likely);
+        }
+    }
+}
+
+#[test]
+fn going_on_without_having_been_woken_is_a_hole_and_no_sleep() {
+    let mut d = Draw::new(1);
+    let app = d.program("app.exe");
+    d.run(0, app, 0.0, 1.0, SLEEP).run(0, app, 300.0, 301.0, WAIT);
+    let v = d.ask(app, 1.0, 300.0);
+    assert_eq!(v.sure, Unsure, "{v:#?}");
+    // woken twice: it ran in between, and that is missing
+    d.woken_by(10.0, app, Waker::Timer).woken_by(299.0, app, Waker::Timer);
+    let v = d.ask(app, 1.0, 300.0);
+    assert_eq!(v.sure, Unsure, "{v:#?}");
+}
+
+#[test]
+fn a_stall_that_the_recording_does_not_cover() {
+    let mut d = Draw::new(1);
+    let app = d.program("app.exe");
+    d.run(0, app, 100.0, 500.0, READY);
+    expect(&d.ask(app, 100.0, 499.0), "itself", How::OwnWork, Certain);
+    for (from, to) in [(20.0, 400.0), (200.0, 580.0)] {
+        let v = d.ask(app, from, to);
+        assert_eq!(v.sure, Unsure, "{v:#?}");
+    }
 }
 
 #[test]
@@ -373,15 +476,28 @@ fn a_timer_next_to_network_traffic_proves_nothing() {
 }
 
 #[test]
-fn a_time_limit_is_never_certain_but_a_plain_sleep_is() {
+fn a_time_limit_proves_nothing_but_a_plain_sleep_does() {
     // the recording cannot tell "sleep" from "waited in vain for something, with a time limit"
-    for (off, sure) in [(WAIT, Likely), (SLEEP, Certain)] {
+    for (off, sure) in [(WAIT, Unsure), (SLEEP, Certain)] {
         let mut d = Draw::new(1);
         let app = d.program("app.exe");
         d.run(0, app, 0.0, 1.0, off).woken_by(300.0, app, Waker::Timer).run(0, app, 300.0, 301.0, WAIT);
         let v = d.ask(app, 1.0, 300.0);
         assert_eq!((name(&v.culprit).as_str(), v.how, v.sure), ("itself", How::OwnWait, sure), "{v:#?}");
     }
+}
+
+#[test]
+fn whoever_only_pokes_is_not_named() {
+    // the app waits for an answer; meanwhile another program sends it a message every 15 ms, which ends no wait
+    let mut d = Draw::new(2);
+    let (app, poker) = (d.program("app.exe"), d.program("poker.exe"));
+    for i in 0..30 {
+        let t = 15.0 * i as f64;
+        d.woken_by(t, poker, Waker::Timer).run(1, poker, t, t + 0.1, SLEEP).wake(t + 0.05, app, poker).run(0, app, t + 0.1, t + 0.15, WAIT);
+    }
+    let v = d.ask(app, 20.0, 400.0);
+    assert_eq!(v.sure, Unsure, "{v:#?}");
 }
 
 #[test]
@@ -400,4 +516,15 @@ fn a_disk_wait_without_an_own_request() {
         d.disk(other, 0.9, 5.0 * i as f64, 4096);
     }
     expect(&d.ask(app, 2.0, 300.0), "other.exe", How::FloodedDisk, Likely);
+}
+
+#[test]
+fn nobody_runs_in_two_places_at_once() {
+    // the switch that took the app off processor 0 is missing, so it seems to run there and on processor 1 as well
+    let mut d = Draw::new(2);
+    let (app, other) = (d.program("app.exe"), d.program("other.exe"));
+    d.run(0, app, 0.0, 300.0, WAIT).run(1, other, 0.0, 100.0, WAIT).run(1, app, 100.0, 200.0, SLEEP);
+    d.woken_by(250.0, app, Waker::Timer).run(1, app, 350.0, 400.0, WAIT);
+    let v = d.ask(app, 50.0, 350.0);
+    assert_eq!(v.sure, Unsure, "{v:#?}");
 }

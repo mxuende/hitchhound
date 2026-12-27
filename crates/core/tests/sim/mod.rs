@@ -132,6 +132,10 @@ pub struct Sim {
     pub linux: bool,
     /// The recorder cannot tell disk waits from others (as on Windows).
     pub vague: bool,
+    /// The recorder says which hardware ended a wait (as the newer readers do).
+    pub exact: bool,
+    /// Sleeping looks like waiting for something with a time limit (as `thread::sleep` does on Windows).
+    pub hazy_sleep: bool,
     threads: Vec<Thread>,
     cpus: Vec<Cpu>,
     ready: VecDeque<usize>,
@@ -147,7 +151,7 @@ pub struct Sim {
 
 impl Sim {
     pub fn new(seed: u64, cpus: usize) -> Sim {
-        let mut trace = Trace { cpus: cpus as u16, strings: ["tcpip.sys", "nvlddmkm.sys", "C:\\pagefile.sys", "softirq NET_RX"].map(String::from).to_vec(), ..Default::default() };
+        let mut trace = Trace { cpus: cpus as u16, strings: ["tcpip.sys", "nvlddmkm.sys", "C:\\pagefile.sys", "softirq NET_RX", "storport.sys", "virtio4-req.0"].map(String::from).to_vec(), ..Default::default() };
         trace.threads.insert(0, Thread0());
         trace.processes.insert(0, Process { name: "Idle".into(), ..Default::default() });
         Sim {
@@ -155,6 +159,8 @@ impl Sim {
             rng: Rng(seed),
             linux: false,
             vague: false,
+            exact: false,
+            hazy_sleep: false,
             threads: vec![],
             cpus: (0..cpus).map(|_| Cpu::default()).collect(),
             ready: VecDeque::new(),
@@ -215,11 +221,11 @@ impl Sim {
             match e {
                 Ev::Cpu(c, gen) if self.cpus[c].gen == gen => self.tick(c),
                 Ev::Cpu(..) => {}
-                Ev::Timer(i) => self.wake(i, None),
+                Ev::Timer(i) => self.hardware(i, Waker::Timer),
                 Ev::Net(i) => {
                     let module = if self.linux { 3 } else { 0 };
                     let c = self.rng.range(0, self.cpus.len() as u64 - 1) as u16;
-                    self.wake(i, None);
+                    self.hardware(i, Waker::Driver(module));
                     self.trace.events.push(Event { t: self.now + 15 * US, kind: Kind::Driver { cpu: c, took: 35 * US, module } });
                 }
                 Ev::Disk(d, id, i) => self.disk_done(d, id, i),
@@ -332,8 +338,14 @@ impl Sim {
     fn dispatch(&mut self, c: usize) {
         self.switch(c, None);
     }
+    fn hardware(&mut self, i: usize, by: Waker) {
+        self.wake_up(i, if self.exact { by } else { Waker::Interrupt });
+    }
     fn wake(&mut self, i: usize, by: Option<usize>) {
-        let (target, by) = (self.threads[i].tid, by.map_or(Waker::Interrupt, |b| Waker::Thread(self.threads[b].tid)));
+        self.wake_up(i, by.map_or(Waker::Interrupt, |b| Waker::Thread(self.threads[b].tid)));
+    }
+    fn wake_up(&mut self, i: usize, by: Waker) {
+        let target = self.threads[i].tid;
         self.emit(Kind::Wake { target, by });
         self.threads[i].due = self.now;
         self.threads[i].ready = true;
@@ -366,7 +378,7 @@ impl Sim {
             Op::Cpu(_) => None,
             Op::Sleep(d) => {
                 self.at(self.now + d.max(US), Ev::Timer(i));
-                Some(Off::Wait(Why::Sleep))
+                Some(Off::Wait(if self.hazy_sleep { Why::Object } else { Why::Sleep }))
             }
             Op::Net(d) => {
                 self.at(self.now + d, Ev::Net(i));
@@ -493,7 +505,7 @@ impl Sim {
                 let tid = self.threads[i].tid;
                 self.emit(Kind::HardFault { tid, took: self.now - from, file: swap.then_some(2) });
             }
-            self.wake(i, None);
+            self.hardware(i, Waker::Driver(if self.linux { 5 } else { 4 }));
         }
         self.serve(d);
     }
