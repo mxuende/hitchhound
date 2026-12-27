@@ -35,3 +35,11 @@ Same kind of machine. Run: https://github.com/mxuende/hitchhound/actions/runs/51
 Worst case: a job that does nothing but hand over between threads (5.3 million per second) became 7.1% slower (standard error 4.0). Real programs are far from that.
 
 History at full load (about 44,000 switches per second): 16 MB held 5.3 s.
+
+## 2026-12-27: self-inflicted freezes are now judged correctly; network waits are not yet
+Run: https://github.com/mxuende/hitchhound/actions/runs/52028572598 and https://github.com/mxuende/hitchhound/actions/runs/52029485293
+
+* The same 6 freezes as before: 6 of 6 noticed with their full length, 6 of 6 named correctly ("it did it to itself"). One kind of freeze only, so this proves little.
+* Known waits, 20 rounds each: clock, disk, own thread and other process are told apart correctly 20 of 20 times. **Failed: an answer from the internet is taken for a clock in 15 of 20 cases**, an answer from the same computer in 2 of 20. Being fixed.
+* C2 **not passed** this time: 0.77% slowdown ± 0.82% (2 standard errors); the error bar must be under 0.5%.
+* The first try of the 15-cause test on 5 machines did not start: its own self-check hung.
