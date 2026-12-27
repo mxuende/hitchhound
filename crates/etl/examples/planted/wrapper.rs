@@ -37,6 +37,15 @@ unsafe fn module(name: &str) -> usize {
     GetModuleHandleW(name.encode_utf16().chain([0]).collect::<Vec<_>>().as_ptr())
 }
 
+/// The address to call instead of Windows' own function, for programs that find it in a table of functions: nothing is
+/// changed then. 0 = Sleep, 1 = CreateFileW, 2 = WaitForSingleObject.
+#[no_mangle]
+pub extern "C" fn through(i: usize) -> usize {
+    let names = ["Sleep\0", "CreateFileW\0", "WaitForSingleObject\0"];
+    unsafe { REAL[i].store(GetProcAddress(module("kernel32.dll"), names[i].as_ptr()), Relaxed) };
+    [sleep as *const () as usize, create_file as *const () as usize, wait as *const () as usize][i]
+}
+
 /// Puts itself between the program and Windows. `how`: 1 = in the program's table of addresses, 2 = in the first bytes of
 /// Windows' functions (64-bit Intel only), 3 = both. Returns in how many places.
 #[no_mangle]

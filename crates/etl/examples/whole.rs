@@ -22,7 +22,7 @@ mod windows {
     use std::ffi::c_void;
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Child, ChildStdin, Command, Stdio};
-    use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
+    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering::Relaxed};
     use std::sync::mpsc::{channel, Receiver};
     use std::sync::OnceLock;
     use std::time::{Duration, Instant};
@@ -105,6 +105,7 @@ mod windows {
         fn SetForegroundWindow(h: isize) -> i32;
         fn keybd_event(key: u8, scan: u8, flags: u32, extra: usize);
         fn GetForegroundWindow() -> isize;
+        fn ShowWindowAsync(h: isize, how: i32) -> i32;
         fn GetClassNameW(h: isize, name: *mut u16, len: i32) -> i32;
         fn GetWindowTextW(h: isize, name: *mut u16, len: i32) -> i32;
         fn SetWindowsHookExW(kind: i32, f: *const c_void, module: isize, tid: u32) -> isize;
@@ -126,8 +127,29 @@ mod windows {
             (0..1000).for_each(|_| x = std::hint::black_box(x.wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(7)));
         }
     }
+    /// Where to find Sleep, CreateFileW and WaitForSingleObject, if not where Windows has them.
+    static THROUGH: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
+    unsafe fn nap(ms: u32) {
+        match THROUGH[0].load(Relaxed) {
+            0 => Sleep(ms),
+            f => std::mem::transmute::<usize, unsafe extern "system" fn(u32)>(f)(ms),
+        }
+    }
+    unsafe fn open_to_read() -> isize {
+        let name = wide(FILE);
+        match THROUGH[1].load(Relaxed) {
+            0 => CreateFileW(name.as_ptr(), 0x8000_0000, 7, 0, 3, 0, 0),
+            f => std::mem::transmute::<usize, unsafe extern "system" fn(*const u16, u32, u32, usize, u32, u32, isize) -> isize>(f)(name.as_ptr(), 0x8000_0000, 7, 0, 3, 0, 0),
+        }
+    }
+    unsafe fn wait_for(h: isize) -> u32 {
+        match THROUGH[2].load(Relaxed) {
+            0 => WaitForSingleObject(h, u32::MAX),
+            f => std::mem::transmute::<usize, unsafe extern "system" fn(isize, u32) -> u32>(f)(h, u32::MAX),
+        }
+    }
     extern "C" fn sleeps(ms: u32) {
-        unsafe { Sleep(ms) };
+        unsafe { nap(ms) };
         std::hint::black_box(ms);
     }
     extern "C" fn computes(ms: u32) {
@@ -181,7 +203,7 @@ mod windows {
         let again = |f: &dyn Fn() -> bool| {
             let end = until(ms * 4);
             while !f() && Instant::now() < end {
-                unsafe { Sleep(50) };
+                unsafe { nap(50) };
             }
         };
         let write = |text: &str| {
@@ -190,7 +212,7 @@ mod windows {
             }
         };
         let read = || {
-            let h = unsafe { CreateFileW(wide(FILE).as_ptr(), 0x8000_0000, 7, 0, 3, 0, 0) };
+            let h = unsafe { open_to_read() };
             h != -1 && unsafe { CloseHandle(h) } != 0
         };
         let rename = || unsafe { MoveFileExW(wide(NEW).as_ptr(), wide(FILE).as_ptr(), 1) != 0 };
@@ -260,7 +282,7 @@ mod windows {
                     Sleep(ms);
                     SetEvent(h);
                 });
-                unsafe { WaitForSingleObject(h, u32::MAX) };
+                unsafe { wait_for(h) };
                 let _ = t.join();
                 unsafe { CloseHandle(h) };
             }
@@ -288,8 +310,9 @@ mod windows {
         0
     }
 
-    /// `wrapper`: a DLL that stands between this program and Windows, or nothing.
-    fn app(folder: &str, wrapper: &str) {
+    /// `wrapper`: a DLL that stands between this program and Windows, or nothing. `how`: 0 = this program asks it for the
+    /// functions, 1 = it changes this program's table of addresses, 2 = it changes Windows' code.
+    fn app(folder: &str, wrapper: &str, how: u32) {
         let own = std::env::current_exe().unwrap().parent().unwrap().join("own.dll").display().to_string();
         let mut all = HashMap::new();
         for name in ["sleeper.dll", "cruncher.dll", "through.dll", "own.dll", "hhplant.ime"] {
@@ -308,7 +331,12 @@ mod windows {
                 let m = LoadLibraryW(wide(wrapper).as_ptr());
                 let f = |name: &[u8]| Some(GetProcAddress(m, name.as_ptr())).filter(|f| !f.is_null()).expect(wrapper);
                 all.insert("wrapper", std::mem::transmute::<*const c_void, Work>(f(b"work\0")));
-                wrapped = std::mem::transmute::<*const c_void, extern "C" fn(u32) -> u32>(f(b"wrap\0"))(3);
+                let wrap = std::mem::transmute::<*const c_void, extern "C" fn(u32) -> u32>(f(b"wrap\0"));
+                let through = std::mem::transmute::<*const c_void, extern "C" fn(usize) -> usize>(f(b"through\0"));
+                match how {
+                    0 => THROUGH.iter().enumerate().for_each(|(i, t)| t.store(through(i), Relaxed)),
+                    _ => wrapped = Some(wrap(how)).filter(|n| *n > 0).unwrap_or_else(|| wrap(1)), // 2 works on Intel only
+                }
             }
         }
         let _ = DLLS.set(all);
@@ -404,13 +432,22 @@ mod windows {
             Frozen { p, window: n[0] as isize, tid: n[1] as u32, pid: n[2] as u32 }
         }
         fn to_front(&self) -> bool {
-            (0..10).any(|_| {
+            (0..10).any(|i| {
                 unsafe { PostMessageW(self.window, 0x8003, 0, 0) };
                 std::thread::sleep(Duration::from_millis(200));
                 if unsafe { GetForegroundWindow() } != self.window {
                     to_front(self.window);
                 }
                 std::thread::sleep(Duration::from_millis(100));
+                // Windows' own full screen window goes only if somebody puts it away.
+                let other = unsafe { GetForegroundWindow() };
+                if other != self.window && other != 0 && i > 0 {
+                    println!("puts away: {}", front());
+                    unsafe { ShowWindowAsync(other, 6) };
+                    std::thread::sleep(Duration::from_millis(500));
+                    to_front(self.window);
+                    std::thread::sleep(Duration::from_millis(100));
+                }
                 unsafe { GetForegroundWindow() == self.window }
             })
         }
@@ -504,7 +541,7 @@ mod windows {
         let a: Vec<String> = std::env::args().collect();
         let a = |i: usize| a.get(i).map(String::as_str).unwrap_or("");
         match a(1) {
-            "app" => return app(a(2), a(3)),
+            "app" => return app(a(2), a(3), a(4).parse().unwrap_or(0)),
             "bystander" => {
                 println!("{}", unsafe { LoadLibraryW(wide(a(2)).as_ptr()) } != 0);
                 std::io::stdin().lines().for_each(drop);
@@ -541,8 +578,9 @@ mod windows {
         let (wrapper, overlay) = (format!("{folder}\\wrapper.dll"), format!("{folder}\\overlay.dll"));
         let others_too = [r"C:\elsewhere\one\one.exe", r"C:\another\two.exe"].map(|e| Program::start(e, &["bystander", &wrapper]));
         println!("the others have it: {:?}", others_too.each_ref().map(|p| p.line(10)));
-        let as_others = Frozen::start(&exe(r"wrapped\wrapped.exe"), &["app", folder, &wrapper]);
-        let alone = Frozen::start(&exe(r"alone\alone.exe"), &["app", folder, &overlay]);
+        let as_others = Frozen::start(&exe(r"wrapped\wrapped.exe"), &["app", folder, &wrapper, "0"]);
+        let overlaid = |how| Frozen::start(&exe(r"alone\alone.exe"), &["app", folder, &overlay, how]);
+        let mut alone = overlaid("2");
         let log = std::env::current_dir().unwrap().join("whole.jsonl").display().to_string();
         let _ = std::fs::remove_file(&log);
         let watch = Program::start(program, &["watch", "--always", "--no-limit", "--log", &log]);
@@ -554,6 +592,9 @@ mod windows {
         unsafe { QueryPerformanceFrequency(&mut freq) };
         let mut done = vec![];
         for round in 0..rounds {
+            if round > 0 {
+                alone = overlaid(["2", "1"][round % 2]);
+            }
             for (i, &(what, case, _, beside)) in SCENES.iter().enumerate() {
                 if !only.is_empty() && !only.contains(&i) {
                     continue;
