@@ -65,7 +65,7 @@ enum State {
 }
 
 pub struct Cfg {
-    pub sessions: [String; 2],
+    pub sessions: [String; 3],
     pub log: Option<Mutex<File>>,
     /// Behave as if somebody used the computer all the time (tests without a screen).
     pub always: bool,

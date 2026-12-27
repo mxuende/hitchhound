@@ -211,7 +211,7 @@ fn check() -> Result<Vec<String>, String> {
     if !elevated() {
         return Err("Windows only lets administrators record: start this from an administrator prompt.".into());
     }
-    let [ring, delays] = names(false);
+    let [ring, delays, _] = names(false);
     let s = Session::recorder(&ring, my_ring(&[]))?;
     let d = Session::delays(&delays)?;
     let reader = etw::listen(&delays)?;

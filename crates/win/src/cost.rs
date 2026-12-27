@@ -71,7 +71,7 @@ pub fn cost(args: &[String]) -> Result<Vec<String>, String> {
     let b = sample(&h, pid);
     let mut m: PROCESS_MEMORY_COUNTERS_EX = unsafe { zeroed() };
     unsafe { K32GetProcessMemoryInfo(h.0, &mut m as *mut _ as *mut PROCESS_MEMORY_COUNTERS, size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32) };
-    let [ring, delays] = names(!real.is_null()).map(|n| stats(&n));
+    let [ring, delays, _] = names(!real.is_null()).map(|n| stats(&n));
     if let Some(mut c) = child {
         if c.try_wait().ok().flatten().is_some() {
             return Err("the measured program ended early; run `check` to see why".into());

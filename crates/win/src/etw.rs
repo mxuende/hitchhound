@@ -13,11 +13,11 @@ use windows_sys::Win32::Foundation::ERROR_DISK_FULL;
 use windows_sys::Win32::System::Diagnostics::Etw::*;
 use windows_sys::Win32::System::Threading::SetEvent;
 
-/// Recorder and delay session. The installed program and the test commands use different names,
+/// Recorder, delay session, and the one for files, which only runs while a window is frozen. The installed program and the test commands use different names,
 /// so a test never stops the real one.
-pub fn names(real: bool) -> [String; 2] {
+pub fn names(real: bool) -> [String; 3] {
     let test = if real { "" } else { " Test" };
-    ["Recorder", "Delays"].map(|n| format!("{PRODUCT}{test} {n}"))
+    ["Recorder", "Delays", "Files"].map(|n| format!("{PRODUCT}{test} {n}"))
 }
 
 /// Practically never: nobody is there to feel a freeze. (0 would mean Windows' default of one second.)
@@ -43,13 +43,13 @@ const UI_UNRESPONSIVENESS: u64 = 0x40000;
 const ALREADY_EXISTS: u32 = 183;
 
 #[repr(C)]
-struct Props {
-    p: EVENT_TRACE_PROPERTIES,
+pub struct Props {
+    pub p: EVENT_TRACE_PROPERTIES,
     name: [u16; 128],
-    file: [u16; 1024],
+    pub file: [u16; 1024],
 }
 
-fn props() -> Props {
+pub fn props() -> Props {
     unsafe {
         let mut x: Props = zeroed();
         x.p.Wnode.BufferSize = size_of::<Props>() as u32;
@@ -60,7 +60,7 @@ fn props() -> Props {
     }
 }
 
-fn control(name: &str, x: &mut Props, code: EVENT_TRACE_CONTROL) -> u32 {
+pub fn control(name: &str, x: &mut Props, code: EVENT_TRACE_CONTROL) -> u32 {
     unsafe { ControlTraceW(CONTROLTRACE_HANDLE { Value: 0 }, wide(name).as_ptr(), &mut x.p, code) }
 }
 
@@ -116,7 +116,7 @@ impl Session {
         rc
     }
 
-    fn start(name: &str, fill: impl Fn(&mut EVENT_TRACE_PROPERTIES)) -> Result<(Session, CONTROLTRACE_HANDLE), u32> {
+    pub fn start(name: &str, fill: impl Fn(&mut EVENT_TRACE_PROPERTIES)) -> Result<(Session, CONTROLTRACE_HANDLE), u32> {
         let mut h = CONTROLTRACE_HANDLE { Value: 0 };
         let mut go = || unsafe {
             let mut x = props();
