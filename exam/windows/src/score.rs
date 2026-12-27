@@ -35,6 +35,7 @@ impl Outcome {
 }
 
 struct Member {
+    role: String,
     part: String,
     name: String,
     pids: Vec<i64>,
@@ -53,16 +54,36 @@ pub struct Row {
     pub anywhere: bool,
     /// The answer in the contestant's own words, shortened.
     pub said: String,
+    /// The contestant wrote anything at all about this stall.
+    pub noticed: bool,
+    /// From the end of the stall to the verdict, if the contestant says so.
+    pub after_ms: Option<f64>,
+}
+
+impl Row {
+    /// In one word, for sorting the misses.
+    pub fn result(&self) -> &'static str {
+        match self.top {
+            None => "void",
+            Some(Right) => "right",
+            Some(Kind) => "kind only",
+            Some(Nothing) if !self.noticed => "not noticed",
+            Some(Nothing) => "not sure",
+            Some(_) => "WRONG",
+        }
+    }
 }
 
 struct Answer {
     top: Outcome,
     anywhere: bool,
     said: String,
+    noticed: bool,
+    after_ms: Option<f64>,
 }
 
 fn silent() -> Answer {
-    Answer { top: Nothing, anywhere: false, said: String::new() }
+    Answer { top: Nothing, anywhere: false, said: String::new(), noticed: false, after_ms: None }
 }
 
 fn short(s: &str) -> String {
@@ -104,6 +125,10 @@ impl Scene<'_> {
     fn named<'a>(&'a self, text: &str) -> Vec<&'a str> {
         let text = text.to_lowercase();
         self.cast.iter().filter(|m| text.contains(&m.name)).map(|m| m.part.as_str()).collect()
+    }
+    /// The text with every invented name followed by its role in the play.
+    fn explained(&self, text: &str) -> String {
+        self.cast.iter().fold(text.to_string(), |t, m| t.replace(&m.name, &format!("{}[{}]", m.name, m.role)))
     }
     fn names_culprit(&self, text: &str) -> bool {
         self.named(text).contains(&"culprit")
@@ -165,6 +190,7 @@ pub fn score(j: &Json, files: &[String]) -> Result<Round, String> {
     };
     let silences: Vec<Silence> = j.get("silences").arr().iter().map(silence).collect();
     let member = |m: &Json| Member {
+        role: m.get("role").str().into(),
         part: m.get("part").str().into(),
         name: m.get("name").str().to_lowercase(),
         pids: m.get("pids").arr().iter().map(Json::int).chain([m.get("pid").int()]).filter(|p| *p > 0).collect(),
@@ -190,8 +216,8 @@ pub fn score(j: &Json, files: &[String]) -> Result<Round, String> {
 }
 
 fn lagcam(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
-    let lines: Vec<Json> =
-        files.iter().flat_map(|f| f.lines()).filter_map(|l| Json::parse(l).ok()).filter(|j| j.get("t").str() == "stall").collect();
+    let (lines, others): (Vec<Json>, Vec<Json>) =
+        files.iter().flat_map(|f| f.lines()).filter_map(|l| Json::parse(l).ok()).partition(|j| j.get("t").str() == "stall");
     let times = |j: &Json| (j.get("from_qpc").int(), j.get("to_qpc").int());
     let judge = |j: &Json| {
         let top = match j.get("culprit").str() {
@@ -208,7 +234,7 @@ fn lagcam(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
         let mut all = String::new();
         ["name", "chain", "shares"].iter().for_each(|k| j.get(k).all_text(&mut all));
         // In its own fault the victim is the start of every chain; being listed there is no answer.
-        Answer { top, anywhere: top == Right || !s.cause.own_fault() && s.names_culprit(&all), said: short(&j.to_string()) }
+        Answer { top, anywhere: top == Right || !s.cause.own_fault() && s.names_culprit(&all), said: short(&s.explained(&in_words(j))), noticed: true, after_ms: Some(j.get("verdict_after_ms").num()) }
     };
     let answer = |i: usize| {
         let Some(gap) = of(i) else { return silent() };
@@ -216,10 +242,34 @@ fn lagcam(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
             let (from, to) = times(j);
             from < gap.to && to > gap.from && s.part_of("", j.get("victim").get("pid").int()) == Some(s.frozen())
         };
-        lines.iter().find(mine).map_or_else(silent, judge)
+        // Why it passed something over, if it says so.
+        let passed_over = || -> String {
+            let near = |j: &&Json| times(j).0 < s.after(gap.to, 500.0) && times(j).1 > gap.from;
+            others.iter().filter(near).map(|j| format!("{}: {}{} ", j.get("t").str(), j.get("why").str(), j.get("text").str())).collect()
+        };
+        lines.iter().find(mine).map_or_else(|| Answer { said: short(&passed_over()), ..silent() }, judge)
     };
     let alarms = lines.iter().filter(|j| s.quiet(times(j).0, times(j).1) && judge(j).top == Innocent).count();
     ((0..planned).map(answer).collect(), alarms)
+}
+
+/// A line of LagCam's log in short: culprit, certainty, chain, shares.
+fn in_words(j: &Json) -> String {
+    let link = |l: &Json| format!("{} -{} {:.0}-> {}", l.get("who").str(), l.get("how").str(), l.get("took_ms").num(), l.get("on").str());
+    let share = |l: &Json| format!("{} {} {:.0}", l.get("kind").str(), l.get("name").str(), l.get("ms").num());
+    let list = |k: &str, f: &dyn Fn(&Json) -> String| j.get(k).arr().iter().take(8).map(f).collect::<Vec<_>>().join(", ");
+    format!(
+        "{} {}, {}, {} | chain: {} | shares: {} | by {}, {:.0} ms, lost {}",
+        j.get("culprit").str(),
+        j.get("name").str(),
+        j.get("sure").str(),
+        j.get("how").str(),
+        list("chain", &link),
+        list("shares", &share),
+        j.get("by").str(),
+        j.get("took_ms").num(),
+        j.get("recording").get("lost").int()
+    )
 }
 
 fn stuttometer(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
@@ -253,7 +303,7 @@ fn stuttometer(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answe
             _ => Other,
         };
         let said = format!("{} pid {}: {guess}, {}", a.get("process").str(), a.get("pid").int(), first.get("summary").str());
-        Answer { top, anywhere: top == Right || in_evidence(j.get("diagnoses")), said: short(&said) }
+        Answer { top, anywhere: top == Right || in_evidence(j.get("diagnoses")), said: short(&said), noticed: true, after_ms: None }
     };
     let answer = |i: usize| {
         let Some(gap) = of(i) else { return silent() };
@@ -386,6 +436,8 @@ fn wtfis(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
             top,
             anywhere: top == Right || !s.cause.own_fault() && (s.names_culprit(result) || s.names_culprit(&whole)),
             said: short(&format!("{title} | {said}")),
+            noticed: !title.is_empty() || !said.is_empty(),
+            after_ms: None,
         }
     };
     // Its own stall entries outside every silence of the victim that blame an innocent program.
@@ -412,6 +464,8 @@ impl Round {
             top: (proven && self.froze(i)).then_some(self.answers[i].top),
             anywhere: self.answers[i].anywhere,
             said: self.answers[i].said.clone(),
+            noticed: self.answers[i].noticed,
+            after_ms: self.answers[i].after_ms,
         };
         (0..self.planned).map(row).collect()
     }
@@ -459,6 +513,18 @@ mod tests {
         assert_eq!(ask("slow-net", line("network", "", 0, "Likely")).0, Right);
         assert_eq!(ask("mutex", line("driver", "x.sys", 0, "Likely")).0, Other);
         assert_eq!(ask("mutex", String::new()), (Nothing, false));
+        let result = |l: &str| score(&round("mutex", "lagcam"), &[l.to_string()]).unwrap().rows(true)[0].result();
+        assert_eq!(result(""), "not noticed");
+        assert_eq!(result(&line("unknown", "", 0, "Unsure")), "not sure");
+        assert_eq!(result(&line("program", "culpriba.exe", 20, "Likely")), "right");
+        for l in [line("program", "middlema.exe", 30, "Likely"), line("driver", "x.sys", 0, "Likely"), line("itself", "", 0, "Likely")] {
+            assert_eq!(result(&l), "WRONG");
+        }
+        let r = score(&round("mutex", "lagcam"), &[line("program", "culpriba.exe", 20, "Likely")]).unwrap().rows(true).remove(0);
+        assert!(r.said.contains("culpriba[]") && r.said.contains("middlema[]"), "{}", r.said);
+        let skip = r#"{"t":"skip","why":"too young","from_qpc":100000,"to_qpc":110000}"#;
+        let r = score(&round("mutex", "lagcam"), &[skip.into()]).unwrap().rows(true).remove(0);
+        assert_eq!((r.result(), r.said.as_str()), ("not noticed", "skip: too young"));
         // The answer to another freeze, or about another window, does not count for this one.
         let l = line("program", "culpriba.exe", 20, "Certain");
         assert_eq!(ask("mutex", l.replace("100000", "80000").replace("110000", "90000")).0, Nothing);

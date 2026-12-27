@@ -79,18 +79,23 @@ pub fn run() -> Result<(), String> {
     if !elevated() {
         return Err("kernel recordings need administrator rights, and this is not an administrator".into());
     }
+    step("live kernel recording", 30.0);
     let (switches, wake_ups) = kernel()?;
     println!("live kernel recording: {switches} context switches and {wake_ups} wake-ups per second");
     if switches < 50 || wake_ups < 10 {
         let others = OTHERS.load(Ordering::Relaxed);
         return Err(format!("the kernel recording runs but shows only {switches} context switches and {wake_ups} wake-ups per second ({others} other events)"));
     }
+    step("kernel recording into memory", 30.0);
     match start(EVENT_TRACE_BUFFERING_MODE) {
         Ok(_) => println!("kernel recording into memory only: works"),
         Err(e) => println!("::warning::kernel recording into memory only: {e}"),
     }
     stop_session(NAME);
     let (front, picture) = super::victim::try_window()?;
+    step("trying what the Alt key does to a window", 30.0);
+    println!("a lone Alt key stops a window for {:.0} ms", super::victim::alt_key_stops_a_window());
+    step_done();
     println!("a window can be shown; in front: {front}; pictures through {picture}");
     if !front {
         println!("::warning::the window did not come to the front; programs that look at the front window are at a disadvantage");

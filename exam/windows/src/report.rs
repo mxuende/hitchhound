@@ -82,6 +82,50 @@ pub fn rows(rounds: &[Round]) -> (Vec<Row>, String) {
     (all, note)
 }
 
+/// The pass lines of docs/DESIGN.md, counted over all stalls that are not void.
+fn lines_of_design(rows: &[&Row], out: &mut String) {
+    let real: Vec<&&Row> = rows.iter().filter(|r| r.top.is_some()).collect();
+    let count = |f: &dyn Fn(&Row) -> bool| real.iter().filter(|r| f(r)).count();
+    let all = real.len();
+    let named = count(&|r| r.top != Some(Outcome::Nothing));
+    let wrong = count(&|r| r.result() == "WRONG");
+    let innocent = count(&|r| r.top == Some(Outcome::Innocent));
+    let unsure = count(&|r| r.top == Some(Outcome::Nothing));
+    let missed = count(&|r| r.result() == "not noticed");
+    let own = count(&|r| r.cause.own_fault());
+    let own_right = count(&|r| r.cause.own_fault() && right(r));
+    let own_wrong = count(&|r| r.cause.own_fault() && r.result() == "WRONG");
+    let mut after: Vec<f64> = real.iter().filter_map(|r| r.after_ms).collect();
+    after.sort_by(f64::total_cmp);
+    let share = |n: usize, of: usize| if of == 0 { "-".into() } else { format!("{:.1}%", 100.0 * n as f64 / of as f64) };
+    let fewest = Cause::ALL.iter().map(|c| real.iter().filter(|r| r.cause == *c).count()).min().unwrap_or(0);
+    let says = |ok: bool| if ok { "holds" } else { "**FAILS**" };
+    let _ = writeln!(out, "## LagCam against the lines of docs/DESIGN.md\n");
+    let _ = writeln!(out, "| line | result | |\n|---|---|---|");
+    let _ = writeln!(out, "| A1 a named cause is right: at least 99% | {} of {named} right or right in kind, {wrong} wrong | {} |", named - wrong, says(named > 0 && wrong * 100 <= named));
+    let _ = writeln!(out, "| A2 innocent programs named: 0 | {innocent} | {} |", says(innocent == 0));
+    let _ = writeln!(out, "| A3 no answer: at most 20% | {unsure} of {all} ({}), of these not even noticed: {missed} | {} |", share(unsure, all), says(unsure * 5 <= all));
+    let _ = writeln!(out, "| A4 own fault said so: at least 95%, never somebody else | {own_right} of {own} ({}), {own_wrong} wrong | {} |", share(own_right, own), says(own > 0 && own_wrong == 0 && own_right * 100 >= own * 95));
+    if let Some(last) = after.last() {
+        let middle = after[after.len() / 2];
+        let _ = writeln!(out, "| A5 verdict at most 2 s after the freeze | middle {middle:.0} ms, longest {last:.0} ms | {} |", says(*last <= 2_000.0));
+    }
+    let _ = writeln!(out, "| cases per cause: at least 10 | {fewest} for the rarest | {} |\n", says(fewest >= 10));
+    let _ = writeln!(out, "| cause | right | kind only | not sure | not noticed | WRONG | void |\n|---|---:|---:|---:|---:|---:|---:|");
+    for c in Cause::ALL {
+        let mine: Vec<&&Row> = rows.iter().filter(|r| r.cause == c).collect();
+        if mine.is_empty() {
+            continue;
+        }
+        let _ = write!(out, "| {} |", c.key());
+        for word in ["right", "kind only", "not sure", "not noticed", "WRONG", "void"] {
+            let _ = write!(out, " {} |", mine.iter().filter(|r| r.result() == word).count());
+        }
+        out.push('\n');
+    }
+    out.push('\n');
+}
+
 fn percent(x: Option<f64>) -> String {
     x.map_or("-".into(), |x| format!("{:.0}%", 100.0 * x))
 }
@@ -122,6 +166,10 @@ pub fn contest(rounds: &[Round]) -> String {
             let _ = writeln!(out, "* {verdict}");
         }
         out.push('\n');
+    }
+
+    if names.contains(&"lagcam") {
+        lines_of_design(&of("lagcam"), &mut out);
     }
 
     out.push_str("## The top finding\n\n| | stalls |");
@@ -250,7 +298,7 @@ mod tests {
     use super::*;
 
     fn row(seed: i64, contestant: &str, cause: Cause, top: Outcome) -> Row {
-        Row { seed, cause, contestant: contestant.into(), stall: 0, ms: 500.0, top: Some(top), anywhere: false, said: String::new() }
+        Row { seed, cause, contestant: contestant.into(), stall: 0, ms: 500.0, top: Some(top), anywhere: false, said: String::new(), noticed: true, after_ms: None }
     }
 
     #[test]
@@ -260,6 +308,25 @@ mod tests {
         assert_eq!(share(&v.iter().collect::<Vec<_>>(), right), Some(0.5));
         v.iter_mut().for_each(|r| r.top = None);
         assert_eq!(share(&v.iter().collect::<Vec<_>>(), right), None);
+    }
+
+    #[test]
+    fn the_design_lines_can_fail() {
+        let table = |v: Vec<Row>| {
+            let mut s = String::new();
+            lines_of_design(&v.iter().collect::<Vec<_>>(), &mut s);
+            s
+        };
+        let good = |c| (0..10).map(move |i| row(i, "lagcam", c, Outcome::Right));
+        let all: Vec<Row> = Cause::ALL.into_iter().flat_map(good).collect();
+        assert!(!table(all.clone()).contains("FAILS"), "{}", table(all));
+        let mut one_wrong = all.clone();
+        one_wrong[0].top = Some(Outcome::Innocent);
+        let t = table(one_wrong);
+        assert_eq!(t.matches("FAILS").count(), 1, "{t}"); // 1 in 150 is under 1%, but an innocent never passes
+        let mut few = all;
+        few.retain(|r| r.cause != Cause::Mutex || r.seed == 0);
+        assert!(table(few).contains("1 for the rarest | **FAILS**"));
     }
 
     #[test]

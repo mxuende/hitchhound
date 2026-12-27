@@ -60,6 +60,7 @@ jobs:
           cp target/release/lagcam.exe target/release/examples/etlinfo.exe probe/
 
       - name: Question 1, a private kernel recording into memory
+        timeout-minutes: 2
         working-directory: probe
         run: |
           if ! ./lagcam.exe check > check.txt 2>&1; then
@@ -87,6 +88,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Question 2, context switches and wake-ups, counted twice
+        timeout-minutes: 4
         working-directory: probe
         run: |
           ./etlinfo.exe snapshot.etl --all | tr -d '\r' > ours.txt
@@ -118,6 +120,7 @@ jobs:
           if [ -n "$bad" ]; then echo "::error title=The snapshot is not what we need::${bad#; }"; exit 1; fi
 
       - name: Question 3, how much history fits into 32 MB
+        timeout-minutes: 3
         working-directory: probe
         run: |
           {
@@ -152,6 +155,7 @@ jobs:
           grep -c Finished load.txt || echo "::warning::the compiler never finished; see load.txt in the artifact"
 
       - name: Known waits, and what the reader says ended them
+        timeout-minutes: 3
         if: always()
         working-directory: probe
         run: |
@@ -181,7 +185,7 @@ jobs:
 
   program:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -196,23 +200,28 @@ jobs:
           ./probe/lagcam.exe help
 
       - name: Which freezes are noticed, with and without somebody at the mouse
+        timeout-minutes: 8
         if: always()
         working-directory: probe
         run: |
           look() {
             timeout 80 ./lagcam.exe watch --log "$1.jsonl" --seconds 45 --no-limit --detector all > "$1-watch.txt" 2>&1 &
             sleep 2
-            timeout 60 ./freeze.exe --ms 600 --every 11000 --count 3 $2 > "$1-truth.txt" 2>&1 || echo "freeze.exe ended with $?"
+            timeout 60 ./freeze.exe $2 > "$1-truth.txt" 2>&1 || echo "freeze.exe ended with $?"
             wait || true
             echo "== $1: what the program said"; cat "$1-watch.txt"
             echo "== $1: the truth"; cat "$1-truth.txt"
             echo "== $1: the log, uncut"; cat "$1.jsonl"
           }
-          look with-mouse --input
-          look without-mouse ""
+          look with-mouse "--ms 600 --every 11000 --count 3 --input"
+          look without-mouse "--ms 600 --every 11000 --count 3"
+          look very-long "--ms 8000 --every 12000 --count 1 --input"
+          look short-150 "--ms 150 --every 11000 --count 3 --input"
+          look short-250 "--ms 250 --every 11000 --count 3 --input"
 
       # From here on nothing else may run beside the measurement.
       - name: What the program itself uses
+        timeout-minutes: 6
         if: always()
         working-directory: probe
         run: |
@@ -220,11 +229,13 @@ jobs:
           timeout 150 ./lagcam.exe cost --seconds 60 --always || echo "ended with $?"
 
       - name: How much it slows other work
+        timeout-minutes: 6
         if: always()
         working-directory: probe
-        run: timeout 240 ./lagcam.exe slowdown --pairs 20 || echo "ended with $?"
+        run: timeout 300 ./lagcam.exe slowdown --pairs 200 || echo "ended with $?"
 
       - name: How far back the memory reaches at the highest load
+        timeout-minutes: 4
         if: always()
         working-directory: probe
         run: |

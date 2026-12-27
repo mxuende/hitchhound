@@ -92,10 +92,10 @@ fn summary(o: &Options) -> Result<(), String> {
                 Err(e) => println!("::warning::{}: {e}", r.display()),
             }
         }
-        let mut table = String::from("seed,cause,contestant,stall,froze_ms,top_finding,right_anywhere\n");
+        let mut table = String::from("seed,cause,contestant,stall,froze_ms,top_finding,right_anywhere,said\n");
         for r in report::rows(&scored).0 {
             let top = r.top.map_or("void", |t| t.text());
-            table += &format!("{},{},{},{},{:.0},{top},{}\n", r.seed, r.cause.key(), r.contestant, r.stall + 1, r.ms, r.anywhere);
+            table += &format!("{},{},{},{},{:.0},{top},{},\"{}\"\n", r.seed, r.cause.key(), r.contestant, r.stall + 1, r.ms, r.anywhere, r.said.replace('"', "'"));
         }
         write("stalls.csv", &table)?;
         text += &report::contest(&scored);

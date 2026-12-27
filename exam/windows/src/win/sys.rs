@@ -56,6 +56,33 @@ pub fn last_error(what: &str) -> String {
 }
 
 /// Keeps the processor busy until the clock shows `t`.
+/// What this program is doing right now, and until when it may take. (words, seconds, deadline)
+static STEP: std::sync::Mutex<(String, f64, i64)> = std::sync::Mutex::new((String::new(), 0.0, i64::MAX));
+/// The message the window is working on, for the watchdog's last words.
+pub static MESSAGE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Says where we are. Whoever stays longer than `seconds` is ended, with a line that says where.
+pub fn step(words: &str, seconds: f64) {
+    static WATCHDOG: OnceLock<()> = OnceLock::new();
+    *STEP.lock().unwrap_or_else(|e| e.into_inner()) = (words.to_string(), seconds, qpc() + ticks(seconds * 1000.0));
+    WATCHDOG.get_or_init(|| {
+        std::thread::spawn(|| loop {
+            sleep_ms(200);
+            let s = STEP.lock().unwrap_or_else(|e| e.into_inner());
+            if qpc() > s.2 {
+                let m = MESSAGE.load(std::sync::atomic::Ordering::Relaxed);
+                println!("::error::stuck for more than {} s at: {} (last window message {m:#x})", s.1, s.0);
+                std::process::exit(3);
+            }
+        });
+    });
+}
+
+/// Nothing to watch any more.
+pub fn step_done() {
+    STEP.lock().unwrap_or_else(|e| e.into_inner()).2 = i64::MAX;
+}
+
 pub fn spin_until(t: i64) {
     while qpc() < t {
         rounds(2_000);

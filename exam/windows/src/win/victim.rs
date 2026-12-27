@@ -8,6 +8,7 @@ use crate::plan::*;
 use crate::rng::Rng;
 use std::io::{Read, Write};
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -27,10 +28,15 @@ const PATIENCE_MS: f64 = 1_400.0;
 /// Memory the victim looks through in the memory round.
 const BOOK_MB: usize = 400;
 
+/// Lets the Alt key open the window's menu; only to prove what that does.
+static MENU: AtomicBool = AtomicBool::new(false);
+
 unsafe extern "system" fn procedure(w: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LRESULT {
     match msg {
         ASK => 42,
         WM_CLOSE => 0,
+        // A lone Alt key opens the window's menu, and DefWindowProc then waits there for a choice.
+        WM_SYSCOMMAND if (a & 0xFFF0) as u32 == SC_KEYMENU && !MENU.load(Ordering::Relaxed) => 0,
         _ => DefWindowProcW(w, msg, a, b),
     }
 }
@@ -61,6 +67,7 @@ fn pump() {
     unsafe {
         let mut m: MSG = std::mem::zeroed();
         while PeekMessageW(&mut m, null_mut(), 0, 0, PM_REMOVE) != 0 {
+            MESSAGE.store(m.message, Ordering::Relaxed);
             TranslateMessage(&m);
             DispatchMessageW(&m);
         }
@@ -74,28 +81,45 @@ fn rest(milliseconds: f64) {
     }
 }
 
-/// Brings the window to the front, as if somebody had just clicked on it. Windows only lets a
-/// program do that after a key press, so one is made.
+/// Brings the window to the front, as if somebody had just clicked on it. Windows only lets the
+/// program do that which made the last input, so a mouse move by nothing is made, then a key press.
 fn to_front(w: HWND) {
     unsafe {
-        keybd_event(VK_MENU as u8, 0, 0, 0);
-        keybd_event(VK_MENU as u8, 0, KEYEVENTF_KEYUP, 0);
         ShowWindow(w, SW_SHOW);
+        let mut i: INPUT = std::mem::zeroed();
+        i.r#type = INPUT_MOUSE;
+        i.Anonymous.mi.dwFlags = MOUSEEVENTF_MOVE;
+        SendInput(1, &i, std::mem::size_of::<INPUT>() as i32);
         SetForegroundWindow(w);
+        if GetForegroundWindow() != w {
+            alt_key();
+            SetForegroundWindow(w);
+        }
     }
 }
 
+unsafe fn alt_key() {
+    keybd_event(VK_MENU as u8, 0, 0, 0);
+    keybd_event(VK_MENU as u8, 0, KEYEVENTF_KEYUP, 0);
+}
+
 pub fn prepare(o: Orders) -> Result<Play, String> {
+    step("preparing what it will wait for", 60.0);
     let act = action(&o)?;
+    step("making the window", 20.0);
     let w = window(TITLE, "ArenaVictim", true)?;
+    step("Direct3D", 20.0);
     let mut screen = Screen::new(w);
+    step("bringing the window to the front", 20.0);
     to_front(w);
+    step("showing the first pictures", 20.0);
     // A few pictures before "ready", so that the first one does not count as a stall.
     for _ in 0..30 {
         pump();
         screen.show();
         rest(FRAME_MS);
     }
+    step_done();
     println!("{}", Json::obj([("picture", screen.kind().into()), ("tid", unsafe { GetCurrentThreadId() }.into())]));
     Ok(Box::new(move |start| {
         // The window stays alive while the runner starts the contestant.
@@ -472,15 +496,71 @@ unsafe fn direct3d(window: HWND) -> Option<Chain> {
 /// Can this session show a window, bring it to the front and show pictures in it? For the check
 /// before the contest. (in front, kind of picture, input can be made)
 pub fn try_window() -> Result<(bool, &'static str), String> {
+    let at = |words: &str| {
+        println!("  now: {words}");
+        step(words, 20.0);
+    };
+    at("making a window");
     let w = window("arena check", "ArenaCheck", true)?;
+    at("answering its first messages");
+    pump();
+    at("Direct3D");
     let mut s = Screen::new(w);
+    at("bringing the window to the front");
     to_front(w);
+    at("answering messages");
+    pump();
+    at("showing the first picture");
+    s.show();
+    at("showing 30 pictures");
+    let t = qpc();
     for _ in 0..30 {
         pump();
         s.show();
         rest(FRAME_MS);
     }
+    println!("  30 pictures took {:.0} ms", ms(qpc() - t));
     let front = unsafe { GetForegroundWindow() } == w;
+    at("closing the window");
     unsafe { DestroyWindow(w) };
+    step_done();
     Ok((front, s.kind()))
+}
+
+/// Does a lone Alt key stop a window that hands its messages to Windows? In the first run on real
+/// Windows the check hung after pressing it. Says how long the window was silent (at most 5 s).
+pub fn alt_key_stops_a_window() -> f64 {
+    let done = std::sync::Arc::new(AtomicBool::new(false));
+    let (there, window_made) = channel::<usize>();
+    let seen = done.clone();
+    let t = std::thread::spawn(move || {
+        let Ok(w) = window("arena menu", "ArenaMenu", true) else { return 0.0 };
+        pump();
+        MENU.store(true, Ordering::Relaxed);
+        to_front(w);
+        unsafe { alt_key() };
+        let _ = there.send(w as usize);
+        let mut longest = 0.0f64;
+        for _ in 0..60 {
+            let t = qpc();
+            pump();
+            longest = longest.max(ms(qpc() - t));
+            rest(FRAME_MS);
+        }
+        seen.store(true, Ordering::Relaxed);
+        unsafe { DestroyWindow(w) };
+        longest
+    });
+    let w = window_made.recv().unwrap_or(0);
+    for _ in 0..50 {
+        sleep_ms(100);
+        if done.load(Ordering::Relaxed) {
+            break;
+        }
+    }
+    // Ends the menu if one is open; the thread then finishes.
+    unsafe { PostMessageW(w as HWND, WM_CANCELMODE, 0, 0) };
+    sleep_ms(200);
+    MENU.store(false, Ordering::Relaxed);
+    t.join().unwrap_or(0.0)
 }

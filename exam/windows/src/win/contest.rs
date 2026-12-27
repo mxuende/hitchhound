@@ -81,6 +81,7 @@ pub fn run(o: &Options) -> Result<(), String> {
                     memory_cap_mb,
                 };
                 let began = qpc();
+                step(&format!("round {seed} {} {}", cause.key(), c.name), 420.0);
                 match play(&round) {
                     Ok(j) => {
                         broken_in_a_row = 0;
@@ -122,19 +123,26 @@ fn case(plan: &Plan, dir: &Path) {
     match crate::score::read_round(dir) {
         Err(e) => println!("::warning::{}: {e}", dir.display()),
         Ok(r) => r.rows(true).into_iter().for_each(|w| {
+            let unnoticed = w.result() == "not noticed" && w.contestant == "lagcam";
             let line = Json::obj([
                 ("case", (w.seed).into()),
                 ("cause", w.cause.key().into()),
-                ("who", w.contestant.into()),
+                ("who", w.contestant.as_str().into()),
                 ("stall", (w.stall + 1).into()),
                 ("froze_ms", (w.ms.round() as i64).into()),
                 ("truth", plan.exe(guilty).into()),
                 ("victim", plan.exe(Role::Victim).into()),
+                ("result", w.result().into()),
                 ("score", w.top.map_or("no stall", |t| t.text()).into()),
                 ("anywhere", w.anywhere.into()),
-                ("said", w.said.into()),
+                ("said", w.said.as_str().into()),
             ]);
             println!("{line}");
+            if unnoticed {
+                // Everything it wrote in this round, for finding out why.
+                let raw = std::fs::read_to_string(dir.join("answer.jsonl")).unwrap_or_default();
+                raw.lines().filter(|l| !l.contains("\"t\":\"stall\"")).take(12).for_each(|l| println!("  raw {}", l.chars().take(500).collect::<String>()));
+            }
         }),
     }
 }
