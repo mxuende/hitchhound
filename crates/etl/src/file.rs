@@ -358,7 +358,7 @@ impl<'a> File<'a> {
                     heap.push(Reverse((e.ts, slot)));
                     break;
                 }
-                if e.hook != NO_HOOK && e.ts.saturating_add(LEFTOVER) < o.first {
+                if e.hook != NO_HOOK && (e.ts.saturating_add(LEFTOVER) < o.first || e.ts > o.first.saturating_add(LONGEST)) {
                     self.damaged += 1;
                     self.skipped += (next - o.at) as u64;
                 } else {

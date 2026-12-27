@@ -101,14 +101,17 @@ pub fn raw(bytes: &[u8], mut f: impl FnMut(Raw<'_>)) -> Result<(), Error> {
     Ok(())
 }
 
+/// Two years. A later time can only be damage; whoever adds up times must not overflow because of it.
+const LATEST: Ns = 1 << 56;
+
 fn to_ns(ticks: u64, zero: u64, freq: u64) -> Ns {
     let d = ticks.saturating_sub(zero);
     if freq == 10_000_000 {
-        return d.saturating_mul(100); // nearly every machine since 2019
+        return d.saturating_mul(100).min(LATEST); // nearly every machine since 2019
     }
     let freq = freq.max(1);
     let part = (d % freq) as u128 * 1_000_000_000 / freq as u128;
-    (d / freq).saturating_mul(1_000_000_000).saturating_add(part as u64)
+    (d / freq).saturating_mul(1_000_000_000).saturating_add(part as u64).min(LATEST)
 }
 
 pub fn read(bytes: &[u8]) -> Result<Trace, Error> {

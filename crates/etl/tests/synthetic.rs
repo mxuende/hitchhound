@@ -172,6 +172,50 @@ fn woken_by_the_clock() {
     check(waits(&e, &machine()), &[(51, "Sleep Timer"), (50, "Object Timer"), (52, "Sleep Timer"), (53, "Object Interrupt")]);
 }
 
+/// One millisecond in ticks of the test clock.
+const MS: u64 = 10_000;
+
+/// `rounds`: how long each wait takes. All but the last end with the thread's own timer; the last
+/// is ended by thread 60. Between the waits the thread runs for `run` ticks.
+fn asks_again(rounds: &[u64], run: u64, last_by_timer: bool) -> Vec<(Tid, String)> {
+    let mut e = etl(true);
+    e.buf(0, |b| {
+        let mut t = 2000;
+        b.switch(t, 0, 50, 2, 0);
+        for (i, wait) in rounds.iter().enumerate() {
+            b.limit(t + run - 1, 0xaaa0);
+            b.switch(t + run, 50, 60, 5, 6);
+            t += run + wait * MS;
+            if i + 1 < rounds.len() || last_by_timer {
+                b.timers(t - 2);
+                b.expired(t - 1, 0xaaa0);
+                b.ready(t, 50, 1);
+            } else {
+                b.ready(t, 50, 0);
+            }
+            t += 100;
+            b.switch(t, 60, 50, 5, 6);
+        }
+    });
+    waits(&e, &machine())
+}
+
+/// `recv` first waits for one tick of the clock and then as long as it takes.
+#[test]
+fn a_wait_in_two_slices_is_one_wait() {
+    let (clock, other) = ("Object Timer", "Object Thread(60)");
+    let by = |v: Vec<(Tid, String)>| v.into_iter().map(|x| x.1).collect::<Vec<_>>();
+    assert_eq!(by(asks_again(&[15, 300], 100, false)), [other, other]);
+    // A real time limit stays one.
+    assert_eq!(by(asks_again(&[15, 300], 100, true)), [clock, clock]);
+    // It did something in between.
+    assert_eq!(by(asks_again(&[15, 300], 2000, false)), [clock, other]);
+    // Too long for a first slice.
+    assert_eq!(by(asks_again(&[40, 300], 100, false)), [clock, other]);
+    // A program that asks again and again: the rounds before the last were its own choice.
+    assert_eq!(by(asks_again(&[15, 15, 15, 15, 15], 100, false)), [clock, clock, clock, clock, other]);
+}
+
 /// Somebody else's timer ran out just before the network's answer came.
 #[test]
 fn network_and_disk_beside_a_timer() {
@@ -591,6 +635,81 @@ fn a_gap_between_switches_counts_as_lost() {
     assert_eq!(open(&e).trace.lost, 0);
     e.bufs.remove(1);
     assert_eq!(open(&e).trace.lost, 1);
+}
+
+/// Whatever the clock values say, nobody who adds up a few hundred times may overflow.
+#[test]
+fn absurd_times_do_not_get_through() {
+    let mut e = etl(true);
+    e.buf(0, |b| {
+        b.switch(2000, 1, 2, 5, 6);
+        b.switch(u64::MAX - 5, 2, 3, 5, 6);
+        b.switch(2100, 2, 4, 5, 6);
+    });
+    let r = open(&e);
+    assert_eq!((r.trace.events.len(), r.trace.lost), (2, 1));
+    e.buf(1, |b| b.switch(u64::MAX - 5, 7, 8, 5, 6));
+    let r = open(&e);
+    assert!(r.trace.events.iter().all(|e| e.t <= 1 << 56) && r.ns(u64::MAX) <= 1 << 56);
+}
+
+/// Windows writes only half of every character of a program's name into the process event.
+#[test]
+fn names_that_are_not_english() {
+    let long = format!("{}.exe", "很长的名字ab".repeat(28)); // 200 characters
+    let names = ["微信 输入法.exe", "游戏😀🎮.exe", "开始.exe", "中大.exe", "Größe.exe", "乜尜.v1.2 (x).exe", "notepad.exe", &long];
+    let read = |known: &Known, tell: &dyn Fn(&mut Buf, u64, u32, &str)| {
+        let mut e = etl(true);
+        e.buf(0, |b| (0..).zip(names).for_each(|(i, n)| tell(b, 2000 + i * 10, 100 + i as u32, n)));
+        let t = read_with(&e.bytes(), known).unwrap().trace;
+        (100..108).map(|p| t.processes[&p].name.clone()).collect::<Vec<_>>()
+    };
+    let none = Known::default();
+    // From the command line: with a path, with quotes and arguments, without a path.
+    assert_eq!(read(&none, &|b, t, pid, n| b.process(t, 1, pid, 4, n, &format!("C:\\数据 1\\old.exe.d\\{n}"))), names);
+    assert_eq!(read(&none, &|b, t, pid, n| b.process(t, 1, pid, 4, n, &format!("\"C:\\a b\\{n}\" -x 1.exe"))), names);
+    assert_eq!(read(&none, &|b, t, pid, n| b.process(t, 1, pid, 4, n, &format!("{n} -x"))), names);
+    // From the loaded file, whichever comes first, also when the process has ended since.
+    let path = |n: &str| format!("\\Device\\HarddiskVolume3\\{n}");
+    let after = |b: &mut Buf, t, pid, n: &str| {
+        b.process(t, 1, pid, 4, n, "");
+        b.image(t + 1, 0x030a, pid, 0x40_0000, 4096, &path(n));
+        b.process(t + 2, 2, pid, 4, n, "");
+    };
+    let before = |b: &mut Buf, t, pid, n: &str| {
+        b.image(t, 0x1403, pid, 0x40_0000, 4096, &path(n));
+        b.process(t + 1, 3, pid, 4, n, "");
+    };
+    assert_eq!(read(&none, &after), names);
+    assert_eq!(read(&none, &before), names);
+    // From what the caller knows.
+    let known = Known { processes: (100..).zip(names).map(|(p, n)| (p, Process { name: n.into(), path: None, parent: 0 })).collect(), ..Default::default() };
+    assert_eq!(read(&known, &|b, t, pid, n| b.process(t, 1, pid, 4, n, "")), names);
+    // Another program's name does not fit. Without help there is no name rather than a wrong one;
+    // only where all halves look like English nobody can tell.
+    let other = read(&none, &|b, t, pid, n| b.process(t, 1, pid, 4, n, "C:\\windows\\cmd.exe /c 微信.exe"));
+    assert_eq!(other, ["", "", "", "-'.exe", "", "", "notepad.exe", ""]);
+}
+
+/// Windows numbers the buffers of all processors together.
+#[test]
+fn missing_buffers_count_as_lost() {
+    let file = |cpus: &[u16], gone: &[usize]| {
+        let mut e = etl(true);
+        for (i, cpu) in cpus.iter().enumerate() {
+            e.buf(*cpu, |b| b.ready(2000 + i as u64 * 100, 50, 1));
+        }
+        e.bufs = std::mem::take(&mut e.bufs).into_iter().enumerate().filter(|(i, _)| !gone.contains(i)).map(|b| b.1).collect();
+        open(&e).trace.lost
+    };
+    let busy = [0, 1, 0, 1, 0, 1, 0, 1];
+    assert_eq!(file(&busy, &[]), 0);
+    assert_eq!(file(&busy, &[4]), 1);
+    assert_eq!(file(&busy, &[3, 5]), 2);
+    // A ring that has gone round: the oldest are gone, and a quiet processor still holds an old one.
+    assert_eq!(file(&busy, &[0, 1, 2]), 0);
+    assert_eq!(file(&[2, 0, 1, 0, 1, 0, 1, 0], &[1, 2, 3]), 0);
+    assert_eq!(file(&[2, 0, 1, 0, 1, 0, 1, 0], &[1, 2, 6]), 1);
 }
 
 fn big(packed: bool) -> Vec<u8> {

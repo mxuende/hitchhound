@@ -145,23 +145,45 @@ fn base_name(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
 
-/// Process events carry the file name cut to 14 or 15 characters on some versions.
+/// Process events carry only the low byte of every UTF-16 unit of the file name, end it at the
+/// first unit whose low byte is zero, and cut it to 14 or 15 characters on some versions.
+/// Could `process`, such a name, mean `file`?
 fn same_program(file: &str, process: &str) -> bool {
-    let (f, p) = (file.as_bytes(), process.as_bytes());
-    !p.is_empty() && f.len() >= p.len() && f[..p.len()].eq_ignore_ascii_case(p) && (f.len() == p.len() || p.len() >= 14)
+    let low = |s: &str| s.encode_utf16().map(|u| u as u8).take_while(|&b| b != 0).collect::<Vec<u8>>();
+    let (f, p) = (low(file), low(process));
+    !file.is_empty() && (file == process || f.len() >= p.len() && f[..p.len()].eq_ignore_ascii_case(&p) && (f.len() == p.len() || p.len() >= 14))
 }
 
-/// The program at the start of a command line, if it is a full path.
-fn command_path(cmd: &str) -> Option<&str> {
+/// Bytes that cannot be meant as they are go here until we find the real name. The low byte stays.
+const GARBLED: u32 = 0xf700;
+
+fn short_name(b: &[u8]) -> String {
+    let printable = b.iter().all(|b| (0x20..0x7f).contains(b));
+    if printable && (b.starts_with(b"\\") || b.get(1..3) == Some(b":\\")) {
+        return b.iter().map(|&b| b as char).collect(); // a path, on old versions
+    }
+    let plain = |b: u8| (0x20..0x7f).contains(&b) && !b"\\/:*?\"<>|".contains(&b);
+    b.iter().map(|&b| if plain(b) { b as char } else { char::from_u32(GARBLED + b as u32).unwrap_or('?') }).collect()
+}
+
+fn is_garbled(name: &str) -> bool {
+    name.chars().any(|c| (GARBLED..GARBLED + 256).contains(&(c as u32)))
+}
+
+/// Of two names for the same program, the one that says more.
+fn better(a: String, b: String) -> String {
+    let rank = |s: &str| (!is_garbled(s), s.encode_utf16().count(), !s.is_ascii());
+    if rank(&b) > rank(&a) { b } else { a }
+}
+
+/// What the program at the start of a command line may be, with its path if that is given.
+/// Without quotes, a space or ".exe" can also be part of a folder's name.
+fn command_paths(cmd: &str) -> Vec<&str> {
     let cmd = cmd.trim_start();
-    let path = match cmd.strip_prefix('"') {
-        Some(q) => q.split('"').next()?,
-        None => {
-            let end = cmd.as_bytes().windows(4).position(|w| w.eq_ignore_ascii_case(b".exe"))?;
-            cmd.get(..end + 4)?
-        }
-    };
-    path.contains('\\').then_some(path)
+    match cmd.strip_prefix('"') {
+        Some(q) => q.split('"').take(1).collect(),
+        None => cmd.as_bytes().windows(4).enumerate().filter(|w| w.1.eq_ignore_ascii_case(b".exe")).filter_map(|w| cmd.get(..w.0 + 4)).take(8).collect(),
+    }
 }
 
 /// Thread and process numbers need no protection against chosen keys, only speed.
@@ -194,7 +216,15 @@ struct Waiting {
     at: usize,
     since: u64,
     maybe_io: bool,
+    /// It goes on with an earlier wait, whose time limit was no real one: index of the wake that ended that.
+    /// `None`: a wait of its own. `Some(None)`: a later round of asking again and again.
+    goes_on: Option<Option<usize>>,
 }
+
+/// A blocking `recv` begins with a wait of at most one tick of the clock (1/64 s). If nothing
+/// came, it waits again at once, now for as long as it takes. No thread does much in 0.05 ms.
+const TICK_US: u64 = 16_500;
+const AT_ONCE_US: u64 = 50;
 
 /// A wake-up from interrupt context whose cause is not known yet.
 struct Open {
@@ -209,6 +239,8 @@ struct Open {
 struct Cpu {
     /// Unknown until the first switch on this processor.
     running: Option<Tid>,
+    /// When it came.
+    since: u64,
     /// Wakes that happened before it.
     unknown: Vec<usize>,
     /// A routine is recorded when it ends, so after the wakes it caused.
@@ -243,6 +275,10 @@ struct Builder<'a> {
     open_io: HashMap<u64, (usize, Tid)>,
     waiting: Map<Waiting>,
     last_done: Map<u64>,
+    /// Threads whose time limit has just ended a wait; with the wake if that may have been the first slice only.
+    limits: Map<Option<usize>>,
+    /// Wakes that ended only the first slice of a wait, and the wake that ended the wait.
+    slices: Vec<(usize, usize)>,
     /// Whose wait a timer ends: the thread that set it, by the address of the timer.
     timers: HashMap<u64, Tid>,
     files: HashMap<u64, Cow<'a, [u8]>>,
@@ -303,12 +339,19 @@ impl<'a> Builder<'a> {
                 let at = self.push(t, kind);
                 self.waiting.remove(&next);
                 if matches!(off, Off::Wait(_)) && prev != 0 {
-                    self.waiting.insert(prev, Waiting { at, since: e.ts, maybe_io });
+                    let goes_on = self.limits.remove(&prev).filter(|_| {
+                        let since = self.cpus.get(e.cpu as usize).map_or(0, |c| c.since);
+                        off == Off::Wait(Why::Object) && since > 0 && e.ts.saturating_sub(since) <= self.us(AT_ONCE_US)
+                    });
+                    self.waiting.insert(prev, Waiting { at, since: e.ts, maybe_io, goes_on });
+                } else {
+                    self.limits.remove(&prev);
                 }
                 self.no_routine(e.cpu, u64::MAX);
                 self.forget(e.cpu);
                 let c = self.cpu(e.cpu);
                 c.expired.clear();
+                c.since = e.ts;
                 let broken = c.running.replace(next).is_some_and(|r| r != prev);
                 for w in std::mem::take(&mut c.unknown) {
                     self.set_waker(w, waker(prev));
@@ -321,6 +364,9 @@ impl<'a> Builder<'a> {
                 let t = self.ns(e.ts);
                 let at = self.push(t, Kind::Wake { target, by: by.unwrap_or(Waker::Unknown) });
                 let wait = self.waiting.remove(&target);
+                if let Some(Some(slice)) = wait.and_then(|w| w.goes_on) {
+                    self.slices.push((slice, at));
+                }
                 self.wake(e, at, target, by, wait);
             }
             TIMERS_START => {
@@ -462,6 +508,11 @@ impl<'a> Builder<'a> {
         &mut self.cpus[i]
     }
 
+    /// Microseconds in ticks of the clock.
+    fn us(&self, us: u64) -> u64 {
+        (self.freq as u128 * us as u128 / 1_000_000) as u64
+    }
+
     /// How close two events must be to belong together: 0.1 ms.
     fn near(&self) -> u64 {
         self.freq / 10_000
@@ -484,6 +535,10 @@ impl<'a> Builder<'a> {
             if own {
                 // Its time limit. What it was waiting for did not come.
                 self.set_waker(at, Waker::Timer);
+                if let Some(w) = wait {
+                    let short = w.goes_on.is_none() && e.ts.saturating_sub(w.since) <= self.us(TICK_US);
+                    self.limits.insert(target, short.then_some(at));
+                }
                 return;
             }
         }
@@ -654,6 +709,7 @@ impl<'a> Builder<'a> {
         }
         self.earlier.entry(tid).or_default().push((t, self.out.len(), other));
         self.waiting.remove(&tid);
+        self.limits.remove(&tid);
         self.last_done.remove(&tid);
     }
 
@@ -716,28 +772,31 @@ impl<'a> Builder<'a> {
             _ => sid + 4,
         };
         let text = d.b.get(at..)?;
-        let end = text.iter().position(|&c| c == 0).unwrap_or(text.len());
-        let mut name = String::from_utf8_lossy(&text[..end]).into_owned();
+        // The command line follows the name. A zero may also be a part of the name.
+        let ends = text.iter().enumerate().filter(|c| *c.1 == 0).map(|c| c.0).take(8);
+        let mut name = short_name(&text[..ends.clone().next().unwrap_or(text.len())]);
         if pid == 0 && name.is_empty() {
             name = "Idle".into();
         }
-        let command = if version >= 2 { wide_text(d.rest(at + end + 1)) } else { String::new() };
-        let mut path = command_path(&command).filter(|c| same_program(base_name(c), &name)).map(str::to_string);
+        let mut path = None;
+        for end in ends.filter(|_| version >= 2) {
+            let command = wide_text(text.get(end + 1..).unwrap_or(&[]));
+            if let Some(c) = command_paths(&command).into_iter().find(|c| same_program(base_name(c), &name)) {
+                name = better(name, base_name(c).to_string());
+                path = c.contains('\\').then(|| c.to_string());
+                break;
+            }
+        }
         if name.contains('\\') {
             path = Some(name.clone());
             name = base_name(&name).to_string();
-        }
-        if let Some(full) = path.as_deref().map(base_name).filter(|f| f.len() > name.len()) {
-            name = full.to_string();
         }
         let old = self.processes.remove(&pid).filter(|o| same_program(&o.name, &name) || same_program(&name, &o.name));
         let mut p = Process { name, path, parent };
         if let Some(old) = old {
             // The path from the loaded image is better than the one from the command line.
             p.path = old.path.or(p.path);
-            if old.name.len() > p.name.len() {
-                p.name = old.name;
-            }
+            p.name = better(p.name, old.name);
         }
         self.processes.insert(pid, p);
         Some(())
@@ -837,6 +896,28 @@ impl Drivers {
     }
 }
 
+/// Buffers that should be there and are not. Windows numbers them when it begins them. A ring that
+/// has gone round drops the ones that were finished first, but a quiet processor may still hold an
+/// old one. So a gap means nothing until some processor has a finished buffer that was kept.
+fn missing(buffers: &[crate::file::Buffer]) -> u64 {
+    let mut all: Vec<(u64, u16)> = buffers.iter().map(|b| (b.number, b.cpu)).collect();
+    all.sort_unstable();
+    if all.windows(2).any(|w| w[0].0 == w[1].0) {
+        return 0; // several recordings in one file
+    }
+    // The first buffer describes the recording and always stays.
+    let kept = &all[(all.first().is_some_and(|b| b.0 == 0)) as usize..];
+    let mut seen = std::collections::HashSet::new();
+    let (mut finished, mut n) = (false, 0u64);
+    for (i, b) in kept.iter().enumerate() {
+        if finished {
+            n = n.saturating_add(b.0 - kept[i - 1].0 - 1);
+        }
+        finished |= !seen.insert(b.1);
+    }
+    n
+}
+
 fn is_core(module: &str) -> bool {
     ["ntoskrnl.exe", "ntkrnlmp.exe", "ntkrnlpa.exe", "ntkrpamp.exe", "hal.dll"].iter().any(|k| k.eq_ignore_ascii_case(module))
 }
@@ -865,6 +946,8 @@ pub fn build(file: &mut File<'_>, known: &Known) -> Recording {
         open_io: HashMap::new(),
         waiting: Map::default(),
         last_done: Map::default(),
+        limits: Map::default(),
+        slices: vec![],
         timers: HashMap::new(),
         files: HashMap::new(),
         nameless: HashMap::new(),
@@ -878,6 +961,13 @@ pub fn build(file: &mut File<'_>, known: &Known) -> Recording {
     };
     file.each(|e, still| b.event(&e, still));
 
+    // The first slice of a wait ended for the same reason as the wait itself.
+    for (slice, end) in std::mem::take(&mut b.slices) {
+        if let Some(Kind::Wake { by, .. }) = b.out.get(end).map(|e| e.kind).filter(|k| !matches!(k, Kind::Wake { by: Waker::Timer, .. })) {
+            b.set_waker(slice, by);
+        }
+    }
+
     // Still waiting at the end: for the disk, if a request of theirs is still open.
     let busy: std::collections::HashSet<Tid> = b.open_io.values().map(|v| v.1).collect();
     for (tid, w) in std::mem::take(&mut b.waiting) {
@@ -889,6 +979,7 @@ pub fn build(file: &mut File<'_>, known: &Known) -> Recording {
     let seen = file.buffers.iter().map(|b| b.cpu as u32 + 1).max().unwrap_or(0);
     let lossy = file.buffers.iter().filter(|b| b.lossy).count() as u64;
     let lost = (info.events_lost as u64 + info.buffers_lost as u64).max(lossy) + file.damaged + b.malformed + b.broken;
+    let lost = lost.saturating_add(missing(&file.buffers));
 
     let drivers = Drivers::new(std::mem::take(&mut b.images), &known.drivers);
     let routines = std::mem::take(&mut b.routines);
@@ -931,12 +1022,15 @@ pub fn build(file: &mut File<'_>, known: &Known) -> Recording {
             Entry::Vacant(v) => drop(v.insert(k.clone())),
             Entry::Occupied(mut o) => {
                 let p = o.get_mut();
-                if p.path.is_none() && (same_program(&k.name, &p.name) || same_program(&p.name, &k.name)) {
-                    p.path = k.path.clone();
+                if same_program(&k.name, &p.name) || same_program(&p.name, &k.name) {
+                    p.path = p.path.take().or_else(|| k.path.clone());
+                    p.name = better(std::mem::take(&mut p.name), k.name.clone());
                 }
             }
         }
     }
+    // Better no name than a wrong one.
+    b.processes.values_mut().filter(|p| is_garbled(&p.name)).for_each(|p| p.name.clear());
     Recording {
         trace: Trace {
             events: b.out,
