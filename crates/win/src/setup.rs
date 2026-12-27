@@ -91,57 +91,66 @@ pub struct Folder(PathBuf);
 /// and is made again afterwards. Nothing is ever written into it, Windows only sets the room aside.
 pub struct Room {
     file: PathBuf,
-    bytes: u64,
+    /// The most a recording can need.
+    need: u64,
 }
 
 /// How this reason begins; the page has a sentence of its own for it.
 pub const FULL: &str = "the system disk is full";
 /// This much stays free on the disk whatever we do.
-pub const SPARE: u64 = 10 << 20;
+const SPARE: u64 = 10 << 20;
 /// Only who has this much left will not miss what we set aside.
 const PLENTY: u64 = 256 << 20;
+/// While we look the room is free for all, and somebody may take a bit of it.
+const LOSS: u64 = 2 << 20;
 
 impl Room {
-    pub fn new(bytes: u64) -> Room {
-        Room { file: all_data().join("room"), bytes }
+    pub fn new(need: u64) -> Room {
+        Room { file: all_data().join("room"), need }
     }
     fn free(&self) -> u64 {
         free_bytes(&format!("{}\\Temp\\x", windows())).unwrap_or(0)
     }
-    /// Makes the file if it is missing and if that leaves `rest` bytes free.
-    fn make(&self, rest: u64) {
-        if std::fs::metadata(&self.file).map_or(0, |m| m.len()) == self.bytes || self.free() < self.bytes + rest {
-            return;
-        }
+    fn size(&self) -> u64 {
+        std::fs::metadata(&self.file).map_or(0, |m| m.len())
+    }
+    fn make(&self, bytes: u64) {
         let _ = std::fs::create_dir_all(all_data());
-        if !std::fs::File::create(&self.file).is_ok_and(|f| f.set_len(self.bytes).is_ok()) {
+        if !std::fs::File::create(&self.file).is_ok_and(|f| f.set_len(bytes).is_ok()) {
             self.drop_it();
         }
     }
     pub fn keep(&self) {
-        self.make(PLENTY);
-    }
-    /// After a look that used it: we take back what we gave, however little is left.
-    pub fn take_back(&self) {
-        self.make(0);
+        let all = self.need + LOSS;
+        if self.size() < all && self.free() >= all + PLENTY {
+            self.make(all);
+        }
     }
     pub fn drop_it(&self) -> bool {
         std::fs::remove_file(&self.file).is_ok()
     }
-    /// May we write a recording now? `Ok(true)`: only because the file has given up its place. An error writes nothing.
-    pub fn ask(&self) -> Result<bool, String> {
-        let before = self.free();
-        if before >= self.bytes + SPARE {
-            return Ok(false);
+    /// After a look that used it: as much as we gave, but `before` stays free as it was.
+    pub fn take_back(&self, before: u64) {
+        let bytes = self.free().saturating_sub(before).min(self.need + LOSS);
+        if bytes >= self.need / 2 {
+            self.make(bytes);
         }
-        if self.drop_it() {
-            // What was free before must stay free, or somebody else was faster.
-            if self.free() + (1 << 20) >= before + self.bytes {
-                return Ok(true);
+    }
+    /// May we write a recording now? `Some`: only because the file has given up its place; so much was free before.
+    /// An error writes nothing.
+    pub fn ask(&self) -> Result<Option<u64>, String> {
+        let (before, ours) = (self.free(), self.size());
+        if before >= self.need + SPARE {
+            return Ok(None);
+        }
+        // Even the largest recording must fit into what we give and what is free.
+        if ours > 0 && self.drop_it() && before + ours >= self.need {
+            if self.free() + (1 << 20) >= before + ours {
+                return Ok(Some(before));
             }
-            self.take_back();
+            self.take_back(before); // somebody else was faster
         }
-        Err(format!("{FULL}: {} MB free, a recording needs {}", before >> 20, (self.bytes + SPARE) >> 20))
+        Err(format!("{FULL}: {} MB free, a recording needs {}", before >> 20, (self.need + SPARE) >> 20))
     }
 }
 

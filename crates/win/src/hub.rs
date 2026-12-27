@@ -314,8 +314,8 @@ struct Watch {
     closer: Option<Arc<Closer>>,
     /// The question (its beginning) that the closer looks at now. 0 = none.
     looking: u64,
-    /// The file that keeps room has given up its place for the look that goes on now.
-    gave: bool,
+    /// The file that keeps room has given up its place for the look that goes on now. So much was free before.
+    gave: Option<u64>,
     sessions: Option<Sessions>,
     state: State,
     last: u64,
@@ -349,7 +349,7 @@ impl Watch {
         let mut limits = Limits::default();
         limits.off = hub.cfg.no_limit;
         let closer = sessions.as_ref().and_then(|_| closer(&hub.cfg));
-        Watch { hub, hwnd, closer, looking: 0, gave: false, sessions, state: State::Away, last: 0, beats: 0, fronts: vec![], asked: 0, done: vec![], waiting: vec![], limits, second: None, notes: vec![], free: VecDeque::new(), note_us: 0, hung: None, lost: 0, checked: None }
+        Watch { hub, hwnd, closer, looking: 0, gave: None, sessions, state: State::Away, last: 0, beats: 0, fronts: vec![], asked: 0, done: vec![], waiting: vec![], limits, second: None, notes: vec![], free: VecDeque::new(), note_us: 0, hung: None, lost: 0, checked: None }
     }
 
     fn run(mut self) {
@@ -548,7 +548,7 @@ impl Watch {
 
     /// Room for a recording, in case the disk fills up.
     fn keep_room(&self) {
-        if self.hub.cfg.fake.is_none() && !self.gave && !self.hub.s.busy.load(Relaxed) {
+        if self.hub.cfg.fake.is_none() && self.gave.is_none() && !self.hub.s.busy.load(Relaxed) {
             self.hub.s.room.keep();
         }
     }
@@ -701,8 +701,8 @@ impl Watch {
         let (folder, file, stats) = match saved {
             Ok(x) => x,
             Err(e) => {
-                if std::mem::take(&mut self.gave) {
-                    self.hub.s.room.take_back();
+                if let Some(before) = self.gave.take() {
+                    self.hub.s.room.take_back(before);
                 }
                 return unexplained(&self.hub, self.hwnd, &found, &e);
             }
@@ -720,7 +720,7 @@ impl Watch {
         self.wait(queue(&mut found, new));
         let lost = [std::mem::replace(&mut self.lost, stats.lost), stats.lost];
         let (hub, hwnd, copy) = (self.hub.clone(), self.hwnd, found.clone());
-        let gave = std::mem::take(&mut self.gave);
+        let gave = self.gave.take();
         let closer = self.closer.as_ref().map(Arc::downgrade); // it ends with the watch, not with a look
         self.hub.s.busy.store(true, Relaxed);
         let spawned = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
@@ -729,8 +729,8 @@ impl Watch {
             }
             helper(&hub, hwnd, &file, lost, until, saved, note_us, &found, what);
             drop(folder); // and the recording in it
-            if gave {
-                hub.s.room.take_back();
+            if let Some(before) = gave {
+                hub.s.room.take_back(before);
             }
             hub.s.pace.store(qpc_ms(qpc().saturating_sub(saved.0), freq()), Relaxed);
             hub.s.busy.store(false, Relaxed);
@@ -756,8 +756,8 @@ impl Watch {
         let file = folder.file("look.etl");
         let mut saved = s.rec.save(&file);
         // Somebody has filled the disk meanwhile.
-        if !self.gave && saved.as_ref().is_err_and(|e| e.rc == ERROR_DISK_FULL) && room.drop_it() {
-            self.gave = true;
+        if self.gave.is_none() && saved.as_ref().is_err_and(|e| e.rc == ERROR_DISK_FULL) && room.drop_it() {
+            self.gave = Some(0);
             saved = s.rec.save(&file);
         }
         match saved {
