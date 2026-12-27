@@ -86,3 +86,18 @@ Run: https://github.com/mxuende/hitchhound/actions/runs/52033234682. Four people
 
 20 minutes of quiet use of real programs (https://github.com/mxuende/hitchhound/actions/runs/52033183422): 1 false alarm in the log, not shown.
 On Windows 11 for ARM and in the second rough round many freezes were not noticed ("not the window in front"); it is not clear yet whether the test or the program is at fault.
+
+## 2026-12-27: secret exam, round 2: failed, but wrong names became much rarer
+Engine 84fb3c4, Linux. New recordings nobody but the examiner had seen, with 5 new causes: 668 stalls from 516 separate incidents.
+
+| Pass line | Round 1 | Round 2 | |
+| --- | --- | --- | --- |
+| A1 right when it names a cause, at least 99% | 95.8% | 401 of 407, 98.5% (could be as low as 96.8%) | **failed** |
+| A2 innocents named, 0 | 9 of 636 | 4 of 668, all four the same mistake | **failed** |
+| A3 "not sure" although it could be known, at most 20% | 17.0% | 231 of 668, 34.6% | **failed** |
+| A4 self-freezes blamed on others, 0; said so in at least 95% | 7 of 78; 88.5% | 4 of 82; 91.5% | **failed** |
+
+The new caution has a price: twice as many "not sure". The examiner judges that about 190 of the 231 doubts could be answered from evidence in the recording (checked directly for 48 of them).
+Same stalls, other methods: our old prototype 66.0% right and 34.0% innocents; busiest program 40.3% and 59.7%.
+The next version, c1beb49, on the same set: 399 of 405, 4 innocents, 233 not sure, the same 6 mistakes.
+Not done yet: playing round 2 again without the troublemakers. Two recordings had overflowed and were made again before marking.
