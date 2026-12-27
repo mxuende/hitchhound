@@ -218,3 +218,7 @@ Private memory grew from about 3 to 4 MB within the hour on three of six machine
 
 ## 2026-12-27: rough treatment, open failures
 Runs: https://github.com/mxuende/hitchhound/actions/runs/52130321129, https://github.com/mxuende/hitchhound/actions/runs/52131899664. 0 wrong. Open: ten freezes in a row (answers up to 8.5 s late, limit changed since), clock changes (up to 4.4 s), files left behind when we are killed in the middle of a freeze (4 of 4), the icon does not come back after Explorer was restarted (one of three systems), a disk that fills up (one answer took 79 s). Switching the user in the middle of a freeze: the test itself does not manage it yet.
+
+## 2026-12-27: two contests with a fault in the test itself
+* Version 4c1fa89 (https://github.com/mxuende/hitchhound/actions/runs/52129626553), 33 freezes that count: 1 right, 3 right in kind, 14 "not sure", **15 wrong**. Five are the known mistake (a cold start called short memory). In the other ten, a dead network folder, the test program itself broke off the wait, and we said "it waited by itself": the scene was wrong, not the answer. It now waits until Windows gives up.
+* Version 5e9c2db on Windows 11 on ARM (https://github.com/mxuende/hitchhound/actions/runs/52165760409): 70 of 83 freezes not noticed, 0 wrong. In 68 of them the log says that the test window was not in front, and such windows are left out on purpose. The test has to be repeated with the window in front; until then nothing is known about these causes on ARM.
