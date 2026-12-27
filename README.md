@@ -27,7 +27,7 @@
 
 | | Goal | Latest result |
 | --- | --- | --- |
-| Right when it names a cause | at least 99% | 98.98% in the third secret exam (Linux). Real Windows: 88 of 90 in the last full run, and no wrong name in the runs with planted causes since then |
+| Right when it names a cause | at least 99% | 98.98% in the third secret exam (Linux). Real Windows: 88 of 90 in the last full run; since then one wrong cause in smaller runs (see below) |
 | Innocent programs blamed | 0 | 3 of 750 in the third secret exam (Linux). Real Windows: 2 of 152 in the last full run, both times Hitchhound blamed itself; 0 of 2,329 in one hour without a break on six machines |
 | Processor use of its own process | under 0.1% of one core | 0.02% while watching |
 | Memory | under 10 MB, plus at most 32 MB of buffers | 1.5 MB, plus 24 MB of buffers |
