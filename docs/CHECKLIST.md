@@ -38,10 +38,10 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 ## 3. Nobody feels it
 | Detail | State |
 | --- | --- |
-| Under 0.1% of one core | ✅ 0.0000% at rest, 0.038% to 0.081% while watching a fully busy computer, in three runs with 5 questions a second ([newest](https://github.com/mxuende/hitchhound/actions/runs/52129628078)) |
+| Under 0.1% of one core | ✅ 0.0000% at rest, 0.038% to 0.090% while watching a fully busy computer, in five runs with 5 questions a second; why it is more than at first is being measured |
 | At most 10 MB, plus at most 32 MB of buffers | ✅ 1.9 MB + 24 MB (same run), and 1.3 MB for the guard after the first freeze ([how](ETL.md)) |
 | No wake-ups when nobody uses the computer | ✅ 0 in 60 s, 6.5 minutes after the last input (same run); once 2, reason not found, since then the test says it |
-| Slows the computer by less than 1% | ❌ not proven: five runs gave -0.1%, 0.3%, 0.4%, 1.4% and 0.9%, together about 0.5%, give or take 0.5; longer runs are on their way. A job that only hands over between threads loses 6% to 15% ([how](WINDOWS.md#4-what-it-costs)) |
+| Slows the computer by less than 1% | ❌ not proven: seven of ten planned runs gave -0.1%, 0.3%, 0.4%, 1.4%, 0.9%, 0.4% and 0.3%, together about 0.5%. A job that only hands over between threads loses 6% to 15% ([how](WINDOWS.md#4-what-it-costs)) |
 | Writes nothing to the disk | ✅ while all is well; ❌ a look into a freeze writes a temporary file of up to 24 MB and deletes it; Windows offers no way without a file ([why](WINDOWS.md#1-the-recorder)). For about 0.1 s others wait for the disk because of it, 0.5 s before ([numbers](WINDOWS.md#what-a-look-does-to-the-disk)) |
 | The same cost after an hour and after a day | ❌ private memory grew from 3 to 4 MB within an hour on 3 of 6 machines ([run](https://github.com/mxuende/hitchhound/actions/runs/52131943817)); the version before was flat ([run](https://github.com/mxuende/hitchhound/actions/runs/52093160493)); ⬜ after a day |
 | Battery use on laptops | 👤 |
@@ -62,6 +62,7 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | --- | --- |
 | The note leaves the keyboard alone and stays away from full-screen video and presentations | ✅ Windows Server 2025 ([run](https://github.com/mxuende/hitchhound/actions/runs/52065403998)): goes by itself after 15 s, nothing left after 60 notes, stays away from a full-screen window. 👤 real videos and slide shows |
 | At most 3 notes a day, each kind can be switched off | 🔧 |
+| No note while somebody is typing | 🔧 9 of 26 came right into it ([run](https://github.com/mxuende/hitchhound/actions/runs/52128796053)); now it waits until mouse and keyboard rest for 2 s, to be repeated |
 | Every sentence is clear to a non-expert, natural in each language | 🔧 all combinations are checked automatically; 👤 real people have to read them |
 | "Not sure" still says what is known | ✅ test `not_sure_still_says_what_is_known` |
 | "The trouble came from inside this program" does not accuse the program itself; it may be an add-on | ✅ test `a_program_is_not_accused_of_what_an_add_on_may_have_done`; ❌ cannot name the add-on yet |
@@ -76,7 +77,8 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | Detail | State |
 | --- | --- |
 | Nothing is sent anywhere, proven and not only promised | 🔧 pages: ✅ test `nothing_is_fetched`; the whole program: a test exists, result to be recorded |
-| Other programs cannot misuse our administrator rights | ⬜ needs a security review of its own |
+| Other programs cannot misuse our administrator rights | 🔧 reviewed, five ways closed ([list](WINDOWS.md#5-security-of-the-administrator-part)); on real Windows only the recording folder is tested so far |
+| A full disk | 🔧 answers with 34 MB left or more, and with less by a file that kept the room; real Windows to follow ([how](WINDOWS.md#1-the-recorder)) |
 | Recordings can only be read by administrators and are deleted after use | 🔧 |
 | Damaged or malicious recordings do not crash it | ❌ crashes in the first round, changed since, to be repeated |
 | Program names cannot smuggle code into the page | ✅ test `names_from_the_computer_stay_text` |

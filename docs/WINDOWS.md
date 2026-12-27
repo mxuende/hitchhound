@@ -16,12 +16,13 @@ Every line says how sure we are:
 | 6 MB per processor, at least 24 MB, under 32 MB together with the second session | A look comes up to 6 s after a freeze began (see 2). Measured on 4 processors with everything busy: 16 MB held 5.3 s and 24 MB held 9.5 s (44,000 and 41,000 switches a second); with the large buffers 24 MB held 9.1 s, 7.9 s of them on every processor (34,000 a second). A quiet computer: minutes. | [W] |
 | Large buffers: 1024 KB up to 8 processors, then 512, 256, 128, so that every processor has at least three | Windows writes the ring buffer by buffer and waits for the disk after each, and meanwhile everybody else's small readings wait too. Measured with `disk` for 22 to 23 MB (Windows Server 2025, 4 processors, median): see [the table](#what-a-look-does-to-the-disk). It was 128 KB at first. [Microsoft][props] reserves at least two buffers per processor. | [W], up to 4 processors |
 | Whole only where every processor is | Every processor fills buffers of its own. When the ring has gone round, a busy one has lost its beginning while a quiet one still has it. A freeze that begins before the last processor's beginning is answered with "not sure". Events Windows could not record count only if they were lost since the look before. | [M] |
-| Saved with `ControlTrace(FLUSH)` and a file name; if that fails, with `UPDATE` | Both ways are documented ([FlushTrace][flush], [ControlTrace][control]). FLUSH worked every time, 2 to 40 ms for the call. An UPDATE must repeat EnableFlags, otherwise Windows switches the recording off. An error code means a torn file, which is deleted unread. Nothing is saved when the disk has less than 64 MB to spare. | FLUSH [W], UPDATE [D] |
+| Saved with `ControlTrace(FLUSH)` and a file name; if that fails, with `UPDATE` | Both ways are documented ([FlushTrace][flush], [ControlTrace][control]). FLUSH worked every time, 2 to 40 ms for the call. An UPDATE must repeat EnableFlags, otherwise Windows switches the recording off. An error code means a torn file, which is deleted unread. | FLUSH [W], UPDATE [D] |
 | Recorded: switches, wake-ups (ReadyThread), disk start and end, hard page faults, driver routines (DPC, interrupts), start and end of processes and threads, end of waits by the clock, network traffic | What the engine needs to follow a wait. The clock events are a group without a documented name (third word of the mask, 0x20000); without them "waited for its time limit" and "slept" look the same. Network events contain addresses; they stay in the private recording that is deleted after reading, no text of ours shows them. | [W] |
 | **Not** recorded: file names, loaded modules, hardware description | The names of files that are already open are written only [when a recording ends][fileio]; ours goes on, so a look would never contain them. The list of loaded modules is written [when it starts][image], and the ring overwrites it. We ask Windows for processes, threads and drivers at the moment of the look instead. | [D] |
 | If another tool ends one of our two sessions, it is started again: at once for the reports (Windows wakes our reader), within 10 s for the ring while somebody is there | Otherwise freezes would be missed until the next restart of the computer. Tried on Server 2022, 2 of 2. | [W] |
 | A recording left over from a crash is stopped and started again under the same fixed name | Windows allows only [eight][system] such recordings on a computer, so they must never pile up. | [W] |
 | Every snapshot gets a new folder that only administrators can open; both are deleted after reading. Folders of copies that were killed are deleted at the next start and before every look; at the end we try for 2 s | It shows what every program did. [Trace files take over the rights of their folder][props]. After 24 kills in the middle of recording, saving and reading nothing was left after the next start (Server 2022 and 2025, Windows 11 ARM). | [W] |
+| A full disk does not stop us. A look needs its own size (24 MB) and leaves at least 10 MB. For the time when there is less we keep an empty file of 24 MB, made while more than 256 MB are free; it gives its place to the recording and is made again afterwards | A full disk is one of the main reasons to ask why a computer is slow, and in the first contest with people drawn by lot 165 of 290 doubts were empty because of it: we refused below 88 MB. If the file is missing too, nothing is written. Then a freeze is "itself" only if the window's thread was on a processor for 90% of it by its own [processor time][times], and "not sure" with the reason otherwise. | [M], rules tested; real Windows to follow |
 | A look writes the whole ring to the disk, 24 MB, and we could not avoid it | Measured with `disk`: 5 looks = 118 MB of files = 119 MB more on the disk. A file marked as short-lived beforehand: 119 MB, Windows writes past its cache. A compressed folder: 88 MB, but saving takes 2.0 s instead of 0.4 s. Reading the ring without a file is not offered: in [buffering mode][modes] events "are not written to a log file or delivered in real-time", the mode must not be combined with real-time delivery, and [the snapshot goes to a file][props]. Real-time delivery instead of a ring would mean that we handle every event all day (not measured by us; it is what the ring is there to avoid). A file in a RAM disk needs a driver, and we install none. So nothing is written while all is well, and up to 24 MB for every look. The limit on looks (30 in an hour) is also the limit on writing: at most about 740 MB in the worst hour, by calculation. | [W], documentation |
 
 **Administrator rights.** Windows lets only administrators record what all programs do. The program explains this once, asks once, copies itself to Program Files and adds a scheduled task ([highest rights][runlevel], normal [priority][prio] 5; the default 7 would also slow down our disk access). The task may only point to a file that normal users cannot change, otherwise any program could use it to become administrator. Web pages are opened through Explorer, so that the browser does not run as administrator. No driver, nothing is injected into other programs, no global hook. [M]
@@ -48,7 +49,7 @@ Three reporters, because each one misses something. Compared on real Windows:
 
 **Left out on purpose:** windows not in front, programs held by a debugger, the first 10 s after sleep, freezes nobody was there to feel. Each of them leaves a line `skip` with the reason in the log. Full-screen games are not treated specially yet.
 
-**Limits.** One look in 10 s, of which two may come close together (30 in an hour at most), and the more looks in an hour, the longer a freeze must be for the next one. Freezes often come in a row: the first is looked at at once; the second look waits up to 1 s for others, as long as the answer can still be there within 2 s, and explains everything until then, up to 16 freezes. Three freezes in a row are all answered within 2 s with two looks, of ten in a row the later ones wait for the third look (see 5). [W] At most 3 notes a day, only for freezes of 0.4 s or more, none when unsure, none twice for the same culprit on a day. All freezes that were looked at are in the history.
+**Limits.** One look in 5 s, of which three may come close together (30 in an hour at most); after every ten looks in an hour a freeze must be twice as long for the next one. Freezes often come in a row: the first is looked at at once; the second look waits up to 1 s for others, as long as the answer can still be there within 2 s, and explains everything until then, up to 16 freezes. Three freezes in a row are all answered within 2 s, of ten in a row some still wait longer (see 6). At most 3 notes a day, only for freezes of 0.4 s or more, none when unsure, none twice for the same culprit on a day. A note waits until mouse and keyboard have rested for 2 s, for a minute at most: after a freeze people go on typing at once, and 9 of 26 notes came right into it. All freezes that were looked at are in the history.
 
 ## 3. Reading and judging
 A second process of our own at low priority reads the file, answers and ends. So all its memory goes back to Windows, and a damaged file cannot take the main program down with it. If it crashes, the recording goes on, and the freeze is told as "not sure" (tried with 24 kills). [W]
@@ -61,7 +62,7 @@ It starts with low priority. If it is not done after 0.3 s, the computer is busy
 ## 4. What it costs
 
 `cost` and `slowdown` measure this; the numbers are in [RESULTS.md](RESULTS.md).
-* C2, the slowdown of a computer that is busy on all processors, five runs of 100 pairs on different machines (Windows Server 2025, 4 processors): -0.14%, 0.26%, 0.43%, 1.45% and 0.86% (2 x standard error 0.45, 0.63, 0.51, 0.73, 0.83). **Not proven to be under 1%.** The runs differ more from each other than their errors allow (chance 0.4%), so the machines differ, or the error is larger than it looks. Taken together with that spread it is about 0.5%, give or take 0.5. The test now goes on until the error is small enough, to be repeated on several machines. A fixed piece of work, in pairs with and without recording, in the order AB BA; no pair is thrown out. The program says "not measured well enough" when the error is too large, instead of passing.
+* C2, the slowdown of a computer that is busy on all processors, seven of ten planned runs of 100 pairs, the last one 300, on different machines (Windows Server 2025, 4 processors): -0.14%, 0.26%, 0.43%, 1.45%, 0.86%, 0.43% and 0.34% (2 x standard error 0.45, 0.63, 0.51, 0.73, 0.83, 0.30, 1.13). Mean 0.52%. **Not proven yet:** the runs differ more from each other than their errors allow, so the machines differ, or the error is larger than it looks. The number of pairs and runs was fixed beforehand, and every run counts. A fixed piece of work, in pairs with and without recording, in the order AB BA; no pair is thrown out. The program says "not measured well enough" when the error is too large, instead of passing.
 * Honest limit: recording costs about 0.1 millionth of a second at **every** switch between threads. A job that does nothing but hand over became **7.2% slower** at 740,000 hand-overs a second (standard error 0.4) and 14.5% at 1,240,000 (standard error 4.3); one that does nothing but send single bytes over the computer's own network 8.5% and 4.4% (standard errors 3.0 and 4.7). Real programs are far below that rate, but the cost is not zero. Without the clock and network events the busy computer was not faster (0.22% and 0.65%, errors 0.17 and 0.23).
 * C1: 0.0000% of one core with nobody there and no wake-up in 60 s; on a fully busy computer with everything always on 0.038%, 0.056% and 0.081% in three runs with five questions a second. The memory note takes 1.3 to 1.4 ms once a minute, 0.002%.
 
@@ -77,14 +78,42 @@ Medians of 5 looks each with 21 to 24 MB, on two computers with Windows Server 2
 
 Reading the file back fell from 0.2 to 1.9 s to under 0.1 s as well. So the bad moment is short now, but not gone: for about 0.1 s after a freeze others wait for the disk because of us (longest reading 0.16 s).
 
-## 5. Known gaps
+### What a row of freezes costs others
+Ten freezes in 12 s, Windows Server 2025, one run ([log](https://github.com/mxuende/hitchhound/actions/workflows/cost.yml)). "Before": pieces of 128 KB, two looks at once, then one in 10 s. "Now": 1024 KB, three looks, then one in 5 s. Another program reads 4 KB again and again; a window draws 60 pictures a second.
+
+| | looks | all readings over 20 ms together | longest reading | late pictures |
+| --- | --- | --- | --- | --- |
+| quiet disk, nobody looks | 0 | 107 ms | 84 ms | 0 of 720 |
+| quiet disk, before | 3, 3 | 1328, 1345 ms | 353, 375 ms | 0 |
+| quiet disk, now | 5, 5 | 771, 860 ms | 100, 104 ms | 0 |
+| flooded disk, nobody looks | 0 | 1325 ms | 38 ms | 0 |
+| flooded disk, before | 3, 3 | 2535, 5277 ms | 368, 1438 ms | 0 |
+| flooded disk, now | 5, 5 | 2084, 2425 ms | 160, 159 ms | 0 |
+
+So more looks cost less than fewer did before, but more than none.
+
+## 5. Security of the administrator part
+The program runs with administrator rights, so the question is what an ordinary program of the same user could make it do.
+
+| Way | What we do | |
+| --- | --- | --- |
+| Exchange the program the task starts | It lies in Program Files, where only administrators write. The task belongs to one user by his number (SID), not by a name that could be given away. | [M] |
+| Put a library beside our .exe | Libraries come only from System32: the linker setting `/DEPENDENTLOADFLAG:0x800` and `SetDefaultDllDirectories` at the start; `check` fails if one from elsewhere is loaded. | [M] |
+| Lead our settings, history or page to another file by a link | They no longer lie in %LOCALAPPDATA%, but in `Program Files\Hitchhound\data\<SID>`: the user may read them, only administrators write. | [M] |
+| Put a folder with one of our names into Windows\Temp, or a link in place of one, so that we delete something else | A leftover is deleted only if it is a real folder (no link) that belongs to Administrators or SYSTEM, and then only files of ours directly in it. In Wine a link to another folder and a foreign folder stayed untouched. | [M] |
+| Read our recording, which shows what every program does | It lies in a new folder that only administrators can open, and is deleted after reading. | [W] |
+| Make us start something | The browser and the settings are opened through Explorer, with the user's rights. We take no commands from other programs except "show the page". | [M] |
+
+What remains: whoever can exchange the .exe in the Downloads folder before it is started the first time gets the administrator rights the user grants it; without a signature Windows cannot tell the two apart. And a user without administrator rights cannot use the program: the task would belong to the administrator who typed his password.
+
+## 6. Known gaps
 * The answer within 2 s depends on the disk. On Windows Server 2022 at GitHub saving 24 MB took 1.1 to 2.4 s in the worst cases and reading it back up to 0.9 s (4.6 MB once 1.6 s, with 31 ms of processor time: waiting for the disk); 7 answers took more than 2 s, the longest 3.4 s. On Server 2025 saving took 0.07 to 0.8 s.
 * Two people logged in at the same time share one recording. If one logs off, the other's program notices at its next look and starts again; that one freeze is lost.
-* On a computer with 60,000 switches a second the memory reaches back only 6.4 s (measured). A second freeze that has to wait 10 s for its look is then told without a cause.
-* An answer after more than 2 s has had three reasons so far. A row of freezes: from the third on they wait for the next look (one in 10 s); on real Windows three in a row are answered within 1.2 s (18 of 18 right), of ten in a row the last ones after up to 8.2 s (37 right, 5 not sure, 0 wrong). A slow disk: see above. And a clock that was changed looked like a third one (5.4 s once), but 4.6 s of that were spent on reading our own file back, so it is the disk again.
+* On a computer with 60,000 switches a second the memory reaches back only 6.4 s (measured). A freeze that has to wait longer than that for its look is then told without a cause.
+* An answer after more than 2 s has had three reasons so far. A row of freezes: those that come after the third look wait for the next one (one in 5 s). With the earlier limit (two looks, one in 10 s) three in a row were answered within 1.2 s on real Windows (18 of 18 right), and of ten in a row the last ones after up to 8.2 s (37 right, 5 not sure, 0 wrong). With the present limit it should be about 5 s at worst, calculated, not measured. **Ten in a row still miss the 2 s.** A slow disk: see above. And a clock that was changed looked like a third one (5.4 s once), but 4.6 s of that were spent on opening and reading our own file. It happens again and again after a changed clock (2.5 to 4.2 s, all answers right), although reading back takes only 20 to 30 ms on a flooded disk. The cause is not known yet.
 * If eight other programs already record, ours cannot start; it says so.
 
-## 6. Still to be verified on real Windows
+## 7. Still to be verified on real Windows
 From an administrator prompt. "GitHub" = possible there, "PC" = needs a real computer with a screen and a person.
 
 | Question | How | Where |
@@ -92,7 +121,7 @@ From an administrator prompt. "GitHub" = possible there, "PC" = needs a real com
 | Films, calls and games with a controller count as somebody watching | `watch --log w.jsonl --seconds 40`, then `freeze.exe --film --every 12000 --count 2` without touching anything: `"state":"Quiet"` must not appear and both freezes must be there; then a real browser video and a real game | GitHub, PC |
 | Ctrl+C and Ctrl+Break end `watch` and its recording | press it, then `logman query -ets` | PC |
 | Driver names on Windows 11 24H2 and later (addresses need a [special right][drivers]) | `record --seconds 5 --out x.etl`, then `explain x.etl` and count `drivers` in the answer of `record` (0 = failed; 257 seen on Server 2025) | [W] for Server, PC for Windows 11 |
-| Install asks once, starts at log-on without asking, uninstall leaves nothing | start the program, log off and on, `lagcam.exe uninstall`; then no task, no folder in Program Files after a restart, no folder in %LOCALAPPDATA% | PC |
+| Install asks once, starts at log-on without asking, uninstall leaves nothing | start the program, log off and on, `lagcam.exe uninstall`; then no task, no folder in Program Files after a restart, nothing left in Program Files | PC |
 | The browser opened from the menu does not run as administrator, and the page opens at the right place | Task Manager, column "Elevated" | PC |
 | First input after 5 minutes wakes the watcher; also touch and pen | `watch --log w.jsonl`, wait 6 minutes, move the mouse, look for `"state":"Busy"` | PC |
 | Sleep and wake-up, fast start-up | sleep for a minute; no freeze may be reported for the first 10 s, and `check` must still work | PC |
@@ -111,4 +140,5 @@ From an administrator prompt. "GitHub" = possible there, "PC" = needs a real com
 [power]: https://github.com/MicrosoftDocs/sdk-api/blob/docs/sdk-api-src/content/powerbase/nf-powerbase-callntpowerinformation.md
 [memstat]: https://github.com/MicrosoftDocs/sdk-api/blob/docs/sdk-api-src/content/sysinfoapi/ns-sysinfoapi-memorystatusex.md
 [raw]: https://github.com/MicrosoftDocs/win32/blob/docs/desktop-src/inputdev/about-raw-input.md
+[times]: https://github.com/MicrosoftDocs/sdk-api/blob/docs/sdk-api-src/content/processthreadsapi/nf-processthreadsapi-getthreadtimes.md
 [drivers]: https://github.com/MicrosoftDocs/sdk-api/blob/docs/sdk-api-src/content/psapi/nf-psapi-enumdevicedrivers.md
