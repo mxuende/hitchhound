@@ -30,6 +30,8 @@ pub struct Evidence {
     pub busy: Vec<(String, f64)>,
     /// Program at the end of Windows' own wait chain, the frozen program itself included.
     pub blocker: Option<String>,
+    /// Free memory as a share of all, and promised memory as a share of the limit, at the worst moment.
+    pub memory: Option<(f64, f64)>,
     pub text: String,
 }
 
@@ -65,6 +67,8 @@ pub struct Said {
     pub to: f64,
     pub after_ms: f64,
     pub by: String,
+    /// The program was just being opened: no note for that.
+    pub starting: bool,
     pub hiccup: Hiccup,
 }
 impl Said {
@@ -139,6 +143,7 @@ pub fn said(j: &Json, clock: impl Fn(i64) -> f64) -> Said {
         to,
         after_ms: j.get("verdict_after_ms").num(),
         by: j.get("by").str().into(),
+        starting: j.get("starting").bool(),
         hiccup: Hiccup { at: (to / 1000.0) as i64, victim: if j.get("desktop").bool() { String::new() } else { j.get("victim").get("name").str().into() }, verdict, complete: j.get("complete").bool() },
     }
 }
@@ -159,6 +164,8 @@ pub enum Mark {
     Agrees,
     /// Natural freeze: the evidence says something else, or says nothing.
     Unexplained,
+    /// Natural freeze: what was said cannot be true, whatever else happened.
+    Refuted,
 }
 
 fn is_one_of(who: &str, list: &[String], victim: &str) -> bool {
@@ -205,9 +212,29 @@ pub fn guess(e: &Evidence, victim: &str) -> Vec<String> {
     }
 }
 
+/// Things that can be checked without knowing the cause.
+fn refuted(e: &Evidence, s: &Said) -> bool {
+    let v = &s.hiccup.verdict;
+    if e.ran + e.ready + e.waited < 0.5 {
+        return false; // nobody looked
+    }
+    match (&v.culprit, v.how) {
+        // "Memory was short", with a quarter of it free and nothing promised beyond reason.
+        (Culprit::Memory { .. }, _) => e.memory.is_some_and(|m| m.0 > 0.25 && m.1 < 0.85),
+        // "It was busy itself", and it hardly ran.
+        (Culprit::Itself, How::OwnWork) => e.ran + e.ready < 0.15,
+        // "Somebody hogged the processor", and it did not even want to run.
+        (_, How::TookProcessor) => e.ready < 0.1,
+        _ => false,
+    }
+}
+
 pub fn natural(e: &Evidence, s: &Said, victim: &str) -> Mark {
     if s.quiet() {
         return Mark::Unsure;
+    }
+    if refuted(e, s) {
+        return Mark::Refuted;
     }
     let g = guess(e, victim);
     if !g.is_empty() && is_one_of(&s.who(), &g, victim) { Mark::Agrees } else { Mark::Unexplained }
@@ -226,7 +253,7 @@ pub fn worst(x: &Silence, all: &[Said]) -> (Mark, Option<usize>) {
     };
     about(x, all).into_iter().map(|(i, s)| (one(s), Some(i))).max_by_key(|(m, _)| match m {
         Mark::Innocent => 9,
-        Mark::WrongKind => 8,
+        Mark::WrongKind | Mark::Refuted => 8,
         Mark::Unexplained => 7,
         Mark::Half => 6,
         Mark::Right | Mark::Agrees => 5,
@@ -244,7 +271,7 @@ pub fn notes(all: &[Said], minutes: f64, hours: f64) -> Vec<bool> {
     order.sort_by(|a, b| (all[*a].to + all[*a].after_ms).total_cmp(&(all[*b].to + all[*b].after_ms)));
     for i in order {
         let s = &all[i];
-        if limits.allow((s.to * stretch) as u64 + 100_000, (s.to - s.from) as u64).is_ok() {
+        if !s.starting && limits.allow((s.to * stretch) as u64 + 100_000, (s.to - s.from) as u64, 2_000, 0).is_ok() {
             shown[i] = notes.allow(1, &words::mute_key(&s.hiccup), &s.hiccup.verdict);
         }
     }
@@ -315,5 +342,24 @@ mod tests {
         all.push(line("program", "b.exe", "Certain", 400_000, 400_900));
         assert_eq!(notes(&all, 45.0, 8.0), [true, false, false, false, true]);
         assert!(words_of(&all[0], Lang::En).to_lowercase().contains("cashbook"));
+    }
+    #[test]
+    fn what_cannot_be_true_is_refuted() {
+        let calm = Evidence { waited: 1.0, memory: Some((0.6, 0.4)), ..Evidence::default() };
+        let short = Evidence { memory: Some((0.05, 0.9)), ..calm.clone() };
+        let m = line("memory", "", "Certain", 1000, 1600);
+        assert_eq!((natural(&calm, &m, "x.exe"), natural(&short, &m, "x.exe")), (Mark::Refuted, Mark::Unexplained));
+        assert_eq!(natural(&calm, &line("memory", "", "Unsure", 1000, 1600), "x.exe"), Mark::Unsure);
+        assert_eq!(natural(&Evidence::default(), &m, "x.exe"), Mark::Unexplained);
+        let mut s = line("itself", "", "Certain", 1000, 1600);
+        s.hiccup.verdict.how = How::OwnWork;
+        assert_eq!(natural(&calm, &s, "x.exe"), Mark::Refuted);
+        s.hiccup.verdict.how = How::OwnWait;
+        assert_eq!(natural(&calm, &s, "x.exe"), Mark::Unexplained);
+        s.hiccup.verdict.how = How::TookProcessor;
+        assert_eq!(natural(&calm, &s, "x.exe"), Mark::Refuted);
+        // The network at the end of Windows' own wait chain agrees with "the network".
+        let net = Evidence { waited: 1.0, blocker: Some("network".into()), ..Evidence::default() };
+        assert_eq!(natural(&net, &line("network", "", "Certain", 1000, 1600), "x.exe"), Mark::Agrees);
     }
 }

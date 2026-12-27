@@ -1009,6 +1009,9 @@ fn rows(s: &mut Stage, r: &mut Report) {
                     v.p.tell("sleep 500");
                     let t = v.truth(8000);
                     sleep(300);
+                    if !t.front {
+                        v.ready();
+                    }
                     t
                 })
                 .collect();
@@ -1019,7 +1022,7 @@ fn rows(s: &mut Stage, r: &mut Report) {
                 let l = w.answer(t, 0).unwrap_or_default();
                 after.push(number(&l, "", "verdict_after_ms"));
                 // answers from one look share its recording
-                looks.insert((number(&l, "", "file_bytes"), number(&l, "", "helper_ms")));
+                looks.insert(number(&l, "", "file_bytes"));
             }
             r.check(&format!("{name}-{again}"), sum.wrong == 0 && sum.silent == 0 && sum.slowest <= 2000, format!("looks={} answered_after_ms={after:?} {} (A5: 2000 ms)", looks.len(), sum.text()));
             clean_end(s, r, &format!("{name}-{again}-clean-end"), w);

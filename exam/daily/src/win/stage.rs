@@ -268,6 +268,17 @@ fn notes(stop: Arc<AtomicBool>, out: Arc<Mutex<Vec<(i64, Seen)>>>) {
     }
 }
 
+/// Windows keeps quiet in the first hour of a new user, and every one of these computers is new. Let the clock go on, so that
+/// notes come up as they do on any other day.
+fn notes_allowed() {
+    let why = || lagcam_face::note::obstacle(false);
+    if let Some(w) = why() {
+        ps("Stop-Service w32time -Force; Set-Date (Get-Date).AddHours(3) | Out-Null");
+        sleep(2_000);
+        say(&format!("notes would not come up: {w}; with the clock 3 hours on: {}", why().unwrap_or_else(|| "they would".into())));
+    }
+}
+
 /// Takes physical memory away, so that this computer looks like an old one. Runs as the system, which may do that.
 pub fn balloon(mb: usize) {
     unsafe {
@@ -317,7 +328,7 @@ fn computer(life: &Life, dir: &Path) {
             }
         }
     }
-    let room = [0u64, 400, 40][usize::from(life.level("disk"))];
+    let room = [0u64, 1_200, 40][usize::from(life.level("disk"))];
     if room > 0 {
         say(&format!("disk: {}", ps(&format!("$f = (Get-PSDrive C).Free; fsutil file createnew C:\\dayfill.bin ($f - {room}MB) | Out-Null; [string][int]((Get-PSDrive C).Free / 1MB) + ' MB left on C:'"))));
     }
@@ -332,7 +343,7 @@ fn computer(life: &Life, dir: &Path) {
     }
     if life.level("network") > 0 {
         let d = dir.join("links").display().to_string();
-        ps(&format!("New-Item -Force -ItemType Directory '{d}' | Out-Null; $s = New-Object -ComObject WScript.Shell; 1..12 | % {{ $l = $s.CreateShortcut(\"{d}\\old $_.lnk\"); $l.TargetPath = \"\\\\192.0.2.$_\\files\\a.exe\"; $l.IconLocation = \"\\\\192.0.2.$_\\files\\a.ico,0\"; $l.Save() }}"));
+        ps(&format!("New-Item -Force -ItemType Directory '{d}' | Out-Null; 1..12 | % {{ [IO.File]::WriteAllText(\"{d}\\old $_.url\", \"[InternetShortcut]`r`nURL=file://192.0.2.$_/files/a.txt`r`nIconFile=\\\\192.0.2.$_\\files\\a.ico`r`nIconIndex=0`r`n\") }}"));
     }
 }
 fn new_again() {
@@ -362,6 +373,7 @@ impl Day {
         if life.word("ours") == "in Chinese" {
             let _ = std::fs::create_dir_all(&settings).and_then(|()| std::fs::write(settings.join("settings.txt"), "lang=zh\n"));
         }
+        notes_allowed();
         let mut tested = Tested::new(&self.program, &dir);
         let total = life.minutes * 60_000;
         let events: Vec<(u64, &str)> = match life.word("ours") {
@@ -374,6 +386,7 @@ impl Day {
         if events.first().is_none_or(|e| e.1 != "start") {
             tested.start()?;
         }
+        step("the computer", 300);
         computer(life, &dir);
         let job = Job::new();
         step("starting the household programs", 90);

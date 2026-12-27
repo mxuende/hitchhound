@@ -170,8 +170,10 @@ impl Day {
             let kind = x.truth.as_ref().map_or("natural", |t| t.kind.as_str());
             let group = if x.starting { format!("{kind} (starting)") } else { kind.to_string() };
             *table.entry(group.clone()).or_default().entry(m).or_default() += 1;
-            if let (Some(t), Mark::Innocent | Mark::WrongKind) = (&x.truth, m) {
-                wrong.push(format!("{m:?} {} {}", t.kind, t.index));
+            match (&x.truth, m) {
+                (Some(t), Mark::Innocent | Mark::WrongKind) => wrong.push(format!("{m:?} {} {}", t.kind, t.index)),
+                (_, Mark::Refuted) => wrong.push(format!("Refuted {}", i.map_or(String::new(), |i| self.said[i].who()))),
+                _ => {}
             }
             let a = i.map(|i| &self.said[i]);
             let truth = x.truth.as_ref().map_or_else(|| format!("evidence says {:?}", guess(&x.evidence, &x.name)), |t| format!("truth {:?}", t.right));

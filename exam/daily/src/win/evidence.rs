@@ -133,6 +133,34 @@ struct Table {
     programs: HashMap<u32, (String, i64, i64)>,
     /// The thread we ask for: processor time in 100 ns, state, reason of the wait.
     thread: Option<(i64, u32, u32)>,
+    room: Room,
+}
+
+/// Free memory in MB, promised memory as a share of the limit, pages fetched from the disk since the start.
+#[derive(Clone, Copy, Default)]
+struct Room {
+    free_mb: f64,
+    free: f64,
+    promised: f64,
+    fetched: u32,
+}
+fn room() -> Room {
+    let mut b = [0u32; 128];
+    let mut need = 0;
+    let pages = {
+        static ALL: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+        *ALL.get_or_init(|| unsafe {
+            let mut m: windows_sys::Win32::System::SystemInformation::MEMORYSTATUSEX = std::mem::zeroed();
+            m.dwLength = std::mem::size_of_val(&m) as u32;
+            windows_sys::Win32::System::SystemInformation::GlobalMemoryStatusEx(&mut m);
+            m.ullTotalPhys as f64 / 4096.0
+        })
+    };
+    // The memory taken away to make this computer small does not count as its memory: free pages say enough.
+    if unsafe { NtQuerySystemInformation(2, b.as_mut_ptr().cast(), 512, &mut need) } < 0 {
+        return Room { free: 1.0, ..Room::default() };
+    }
+    Room { free_mb: f64::from(b[11]) / 256.0, free: f64::from(b[11]) / pages.max(1.0), promised: f64::from(b[12]) / f64::from(b[13].max(1)), fetched: b[20] }
 }
 
 fn table(buffer: &mut Vec<u64>, tid: u32) -> Option<Table> {
@@ -148,7 +176,7 @@ fn table(buffer: &mut Vec<u64>, tid: u32) -> Option<Table> {
     let u32_at = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     let i64_at = |at: usize| bytes.get(at..at + 8).map(|b| i64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]));
     let base = bytes.as_ptr() as usize;
-    let mut t = Table { at: qpc(), ..Table::default() };
+    let mut t = Table { at: qpc(), room: room(), ..Table::default() };
     let mut p = 0;
     loop {
         let (next, threads) = (u32_at(p)? as usize, u32_at(p + 4)? as usize);
@@ -195,6 +223,9 @@ fn wait_chain(session: *const core::ffi::c_void, tid: u32) -> (String, Option<St
             let name = if t.ProcessId == 0 { "?".into() } else { name_of(t.ProcessId) };
             words.push(format!("{name}:{}{}", t.ThreadId, if x.ObjectStatus == WctStatusBlocked { "" } else { " runs" }));
             end = (t.ProcessId != 0).then_some(name);
+        } else if matches!(x.ObjectType, 11 | 12) {
+            words.push(["socket", "smb"][x.ObjectType as usize - 11].into());
+            end = Some("network".into());
         } else {
             let kind = ["", "critical section", "sendmessage", "mutex", "alpc", "com", "thread wait", "process wait", "thread", "com activation", "unknown", "socket", "smb"].get(x.ObjectType as usize).copied().unwrap_or("?");
             words.push(kind.to_string());
@@ -267,7 +298,8 @@ fn sampler(s: &Shared) {
         let Some(after) = table(&mut buffer, w.tid) else { continue };
         // The last table before the silence is at most 0.6 s older than its beginning.
         let first = before.as_ref().filter(|b| b.at <= from && b.thread.is_some() && b.programs.contains_key(&w.pid)).or(samples.first());
-        let mut e = Evidence { blocker: chain.1.clone(), ..Evidence::default() };
+        let low = samples.iter().chain([&after]).map(|t| t.room).min_by(|a, b| a.free.total_cmp(&b.free)).unwrap_or_default();
+        let mut e = Evidence { blocker: chain.1.clone(), memory: Some((low.free, low.promised)), ..Evidence::default() };
         if let Some(b) = first {
             let time = ms(after.at - b.at).max(1.0);
             let ran = match (after.thread, b.thread) {
@@ -298,11 +330,11 @@ fn sampler(s: &Shared) {
             let mut st: Vec<_> = states.iter().collect();
             st.sort_by_key(|x| std::cmp::Reverse(x.1));
             e.text = format!(
-                "states {}; over {time:.0} ms: cpu {}; disk {}; chain {}",
+                "states {}; over {time:.0} ms: cpu {}; disk {}; memory {:.0} MB free, {:.0}% promised, {} pages fetched; chain {}",
                 st.iter().take(3).map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(" "),
                 list.iter().take(5).map(|(n, t)| format!("{n} {t:.0}")).collect::<Vec<_>>().join(" "),
                 disk.iter().take(3).filter(|d| d.1 > 1 << 20).map(|(n, b)| format!("{n} {} MB", b >> 20)).collect::<Vec<_>>().join(" "),
-                chain.0
+                low.free_mb, low.promised * 100.0, after.room.fetched.wrapping_sub(b.room.fetched), chain.0
             );
             e.busy = list;
         }

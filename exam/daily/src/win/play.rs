@@ -659,6 +659,7 @@ impl Player {
             if !reacted && watch.silent() > patience {
                 reacted = true;
                 self.react(w, key);
+                calm = qpc();
             }
             sleep(50);
         }
