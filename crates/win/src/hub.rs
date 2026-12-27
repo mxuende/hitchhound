@@ -70,6 +70,8 @@ pub struct Cfg {
     /// Behave as if somebody used the computer all the time (tests without a screen).
     pub always: bool,
     pub no_limit: bool,
+    /// Test only: look at every freeze a second time so many ms later, to see whether a later recording knows more.
+    pub twice_ms: u64,
     pub win32k: bool,
     pub heartbeat: bool,
     pub ask: bool,
@@ -304,6 +306,8 @@ struct Watch {
     /// Found, but we may not look yet.
     waiting: Vec<Found>,
     limits: Limits,
+    /// Test only: what is looked at a second time, and when.
+    second: Option<(Vec<Found>, u64)>,
     /// Who had how much memory, the last two notes, and how long the last one took.
     notes: Vec<Note>,
     note_us: u64,
@@ -319,7 +323,7 @@ impl Watch {
     fn new(hub: Hub, hwnd: isize, sessions: Option<Sessions>) -> Watch {
         let mut limits = Limits::default();
         limits.off = hub.cfg.no_limit;
-        Watch { hub, hwnd, sessions, state: State::Away, last: 0, beats: 0, fronts: vec![], asked: 0, done: vec![], waiting: vec![], limits, notes: vec![], note_us: 0, hung: None, lost: 0, checked: None }
+        Watch { hub, hwnd, sessions, state: State::Away, last: 0, beats: 0, fronts: vec![], asked: 0, done: vec![], waiting: vec![], limits, second: None, notes: vec![], note_us: 0, hung: None, lost: 0, checked: None }
     }
 
     fn run(mut self) {
@@ -462,7 +466,7 @@ impl Watch {
         self.check();
         self.remember_memory();
         let hung = self.look_for_hung();
-        if !hung && self.waiting.is_empty() && !self.hub.cfg.always && nobody_for_ms() > QUIET_MS {
+        if !hung && self.waiting.is_empty() && self.second.is_none() && !self.hub.cfg.always && nobody_for_ms() > QUIET_MS {
             self.state = State::Quiet;
         }
     }
@@ -581,6 +585,11 @@ impl Watch {
 
     /// Looks at what waits, if we may by now.
     fn proceed(&mut self) {
+        if !self.hub.s.busy.load(Relaxed) {
+            if let Some((found, _)) = self.second.take_if(|s| awake_clock_ms() >= s.1) {
+                self.look(found, "second look");
+            }
+        }
         let Some(longest) = self.waiting.iter().map(|f| f.ms(freq())).max() else { return };
         let first = self.waiting.iter().map(|f| f.to).min().unwrap_or(0);
         let waits = qpc_ms(qpc().saturating_sub(first), freq());
@@ -589,7 +598,8 @@ impl Watch {
         match no {
             Ok(()) => {
                 let found = std::mem::take(&mut self.waiting);
-                self.look(found);
+                self.second = (self.hub.cfg.twice_ms > 0).then(|| (found.clone(), awake_clock_ms() + self.hub.cfg.twice_ms));
+                self.look(found, "stall");
                 self.last = awake_clock_ms(); // saving took time; that was us, not a hiccup
             }
             Err(No::Later) => self.state = State::Busy, // the heartbeat asks again; it stops when nothing waits any more
@@ -602,7 +612,8 @@ impl Watch {
     }
 
     /// Saves the ring and hands it to a helper.
-    fn look(&mut self, mut found: Vec<Found>) {
+    /// `what`: how the answers are called in the log.
+    fn look(&mut self, mut found: Vec<Found>, what: &'static str) {
         crate::setup::sweep();
         let (started, until) = (qpc(), now_file_time());
         let (memory, names) = tables::memory(true); // now, because whoever took it may soon be gone
@@ -631,7 +642,7 @@ impl Watch {
         let (hub, hwnd, copy) = (self.hub.clone(), self.hwnd, found.clone());
         self.hub.s.busy.store(true, Relaxed);
         let spawned = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
-            helper(&hub, hwnd, &file, lost, until, saved, note_us, &found);
+            helper(&hub, hwnd, &file, lost, until, saved, note_us, &found, what);
             drop(folder); // and the recording in it
             hub.s.pace.store(qpc_ms(qpc().saturating_sub(saved.0), freq()), Relaxed);
             hub.s.busy.store(false, Relaxed);
@@ -684,7 +695,7 @@ fn found_json(f: &Found) -> String {
 
 /// The heavy part runs in a second process of our own, at low priority to begin with: it uses a few hundred MB for a second,
 /// and when it ends Windows has every byte back. A damaged recording cannot take the main program down either.
-fn helper(hub: &Hub, hwnd: isize, file: &str, lost: [u64; 2], until: u64, saved: (u64, u64), note_us: u64, found: &[Found]) {
+fn helper(hub: &Hub, hwnd: isize, file: &str, lost: [u64; 2], until: u64, saved: (u64, u64), note_us: u64, found: &[Found], what: &str) {
     let run = || -> Result<String, String> {
         let mut c = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
         c.arg("analyze").arg(file).args(lost.map(|n| n.to_string())).arg(hub.cfg.ring.kb.to_string()).arg(until.to_string()).arg(std::process::id().to_string());
@@ -721,7 +732,7 @@ fn helper(hub: &Hub, hwnd: isize, file: &str, lost: [u64; 2], until: u64, saved:
                 // The freeze ended, we decided to look, the recording was saved, the helper was done.
                 let after = |t: u64| qpc_ms(t.saturating_sub(f.to), freq());
                 let (look, saved_at, done) = (after(saved.0), after(saved.1), after(qpc()));
-                hub.cfg.log(&format!("{{\"t\":\"stall\",\"stall\":{n},\"verdict_after_ms\":{done},\"look_after_ms\":{look},\"saved_ms\":{},\"note_us\":{note_us},{},{json}}}", saved_at - look, found_json(f)));
+                hub.cfg.log(&format!("{{\"t\":\"{what}\",\"stall\":{n},\"verdict_after_ms\":{done},\"look_after_ms\":{look},\"saved_ms\":{},\"note_us\":{note_us},{},{json}}}", saved_at - look, found_json(f)));
             }
             Some(("S", rest)) => {
                 let Some((n, why)) = rest.split_once('\t') else { continue };
@@ -738,7 +749,9 @@ fn helper(hub: &Hub, hwnd: isize, file: &str, lost: [u64; 2], until: u64, saved:
             _ => {}
         }
     }
-    tell(hwnd, fresh);
+    if what == "stall" {
+        tell(hwnd, fresh);
+    }
 }
 
 /// Something went wrong on our side. The freeze was real, so it is told all the same, without a name.

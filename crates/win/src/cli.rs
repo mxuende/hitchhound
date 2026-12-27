@@ -24,7 +24,7 @@ uninstall                             remove it together with its history
 For tests, from an administrator prompt:
 check                                 can this computer record? exit code 0 = yes
 watch [--log f.jsonl] [--seconds N]   the whole program without windows; prints \"ready\"
-      [--always] [--no-limit] [--detector win32k|heartbeat|ask|both|all]
+      [--always] [--no-limit] [--twice MS] [--detector win32k|heartbeat|ask|both|all]
 record --seconds N --out x.etl        save what the memory ring holds after N seconds; names go to x.etl.names
        [--load]                       meanwhile keep all processors busy with short work that waits for each other
        [--ring-kb N] [--buffer-kb N]  record, watch: another size of the memory, to lose events on purpose;
@@ -294,6 +294,7 @@ fn settings(args: &[String], real: bool) -> Result<Cfg, String> {
         log,
         always: has("--always"),
         no_limit: has("--no-limit"),
+        twice_ms: option(args, "--twice").and_then(|s| s.parse().ok()).unwrap_or(0),
         win32k: matches!(which, "win32k" | "both" | "all"),
         heartbeat: matches!(which, "heartbeat" | "both" | "all"),
         ask: matches!(which, "ask" | "all"),
