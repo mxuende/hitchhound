@@ -279,7 +279,9 @@ fn the_note_can_be_read() {
         let real = unsafe { GetDpiForWindow(h) };
         let dpi = if screen > 0 { screen } else { real };
         if screen > 0 {
-            unsafe { SendMessageW(h, 0x2e0, (dpi | dpi << 16) as usize, 0) };
+            // With the place that Windows suggests, as always: without it real Windows does not deliver the message.
+            let place = rect(h);
+            unsafe { SendMessageW(h, 0x2e0, (dpi | dpi << 16) as usize, &place as *const Rect as isize) };
         }
         ms(300);
         let r = rect(h);
