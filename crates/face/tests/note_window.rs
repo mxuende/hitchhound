@@ -147,7 +147,7 @@ fn up(n: Note) -> (JoinHandle<Choice>, Handle) {
             ms(60);
             return (t, h);
         }
-        assert!(Instant::now() < until && !t.is_finished(), "no note came up");
+        assert!(Instant::now() < until && !t.is_finished(), "no note came up, in the way: {:?}", note::obstacle());
         ms(5);
     }
 }
@@ -408,5 +408,5 @@ fn the_note_behaves() {
     let front = Front::new(true);
     assert!(front.has_the_keyboard());
     assert_eq!(note::show(&example(), Lang::Zh), Choice::NotShown);
-    println!("full screen: ok");
+    println!("full screen: ok, {}", note::obstacle().unwrap());
 }

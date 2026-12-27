@@ -107,9 +107,8 @@ const FROM: usize = 2;
 
 unsafe fn run(note: &Note, lang: Lang, before: u32) -> Choice {
     let front = GetForegroundWindow();
-    let monitor = MonitorFromWindow(front, MONITOR_DEFAULTTOPRIMARY);
-    let mut m = MonitorInfo { size: size_of::<MonitorInfo>() as u32, all: Rect::default(), work: Rect::default(), flags: 0 };
-    if GetMonitorInfoW(monitor, &mut m) == 0 || !welcome(front, &m) {
+    let Some(m) = screen(front) else { return Choice::NotShown };
+    if in_the_way(front, &m).is_some() {
         return Choice::NotShown;
     }
 
@@ -198,33 +197,59 @@ unsafe fn talk(mut w: Window, note: &Note, work: Rect, keys: bool, before: u32) 
     w.choice.get().or((!hwnd.is_null()).then_some(Choice::Closed))
 }
 
-/// May a note come up now?
-unsafe fn welcome(front: Handle, m: &MonitorInfo) -> bool {
+/// Why a note would not come up now, in plain words for a log. `None`: it would.
+pub fn obstacle() -> Option<String> {
+    unsafe {
+        let old = SetThreadDpiAwarenessContext(-4isize as Handle);
+        let front = GetForegroundWindow();
+        let r = screen(front).map_or(Some("no screen".into()), |m| in_the_way(front, &m));
+        SetThreadDpiAwarenessContext(old);
+        r
+    }
+}
+
+/// The screen the user is looking at.
+unsafe fn screen(front: Handle) -> Option<MonitorInfo> {
+    let mut m = MonitorInfo { size: size_of::<MonitorInfo>() as u32, all: Rect::default(), work: Rect::default(), flags: 0 };
+    (GetMonitorInfoW(MonitorFromWindow(front, MONITOR_DEFAULTTOPRIMARY), &mut m) != 0).then_some(m)
+}
+
+unsafe fn in_the_way(front: Handle, m: &MonitorInfo) -> Option<String> {
     let mut state = 0;
-    // 1: locked or away, 2 and 3: full screen, 4: presentation, 6: the quiet first hour of a new Windows.
-    if SHQueryUserNotificationState(&mut state) >= 0 && matches!(state, 1..=4 | 6) {
-        return false;
+    let known = SHQueryUserNotificationState(&mut state) >= 0;
+    let why = match state {
+        1 => "nobody is there, or the screen is locked",
+        2 => "a full-screen program (Windows says so)",
+        3 => "a full-screen game",
+        4 => "a presentation",
+        6 => "the quiet first hour of a new Windows",
+        _ => "",
+    };
+    if known && !why.is_empty() {
+        return Some(why.into());
     }
     // The question above does not find every full-screen program, so look at the one in front and the one the note would cover.
     let spot = Point { x: m.work.right - 60, y: m.work.bottom - 60 };
-    !full_screen(front, m) && !full_screen(GetAncestor(WindowFromPoint(spot), GA_ROOT), m)
+    let name = full_screen(front, m).or_else(|| full_screen(GetAncestor(WindowFromPoint(spot), GA_ROOT), m))?;
+    Some(format!("the full-screen window {name}"))
 }
 
-unsafe fn full_screen(hwnd: Handle, m: &MonitorInfo) -> bool {
+/// The kind of window, if it covers the whole screen.
+unsafe fn full_screen(hwnd: Handle, m: &MonitorInfo) -> Option<String> {
     let mut r = Rect::default();
     if hwnd.is_null() || GetWindowRect(hwnd, &mut r) == 0 {
-        return false;
+        return None;
     }
     let covers = r.left <= m.all.left && r.top <= m.all.top && r.right >= m.all.right && r.bottom >= m.all.bottom;
     // A maximised window can cover the whole screen too when the taskbar hides itself, but it keeps its title bar.
     if !covers || GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION {
-        return false;
+        return None;
     }
     let mut name = [0u16; 64];
     let n = GetClassNameW(hwnd, name.as_mut_ptr(), 64).clamp(0, 64) as usize;
     let name = String::from_utf16_lossy(&name[..n]);
     // The desktop itself covers everything.
-    !["Progman", "WorkerW", "Shell_TrayWnd", "#32769"].contains(&name.as_str())
+    (!["Progman", "WorkerW", "Shell_TrayWnd", "#32769"].contains(&name.as_str())).then_some(name)
 }
 
 /// Sizes and places everything for this many dots per inch.
