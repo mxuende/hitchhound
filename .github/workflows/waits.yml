@@ -94,7 +94,7 @@ jobs:
       matrix:
         windows: ${{ fromJSON(inputs.windows) }}
     runs-on: ${{ matrix.windows }}
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -113,9 +113,29 @@ jobs:
           cp waits/planted/sleeper.dll waits/own.dll
           cp waits/planted/sleeper.dll /c/Windows/System32/hhplant.ime
 
+      - name: Build a 32-bit program with 32-bit DLLs
+        if: "!contains(matrix.windows, 'arm')"
+        timeout-minutes: 5
+        working-directory: .
+        run: |
+          rustup target add i686-pc-windows-msvc
+          cargo build --release --locked --manifest-path crates/etl/Cargo.toml --example stacks --target i686-pc-windows-msvc
+          mkdir -p waits/x86 waits/planted32
+          cp target/i686-pc-windows-msvc/release/examples/stacks.exe waits/x86/victim.exe
+          for d in sleeper cruncher asker through innocent; do
+            rustc --edition 2021 -O --target i686-pc-windows-msvc --crate-type cdylib --crate-name $d -o waits/planted32/$d.dll crates/etl/examples/planted/planted.rs
+          done
+          cp waits/planted32/sleeper.dll waits/x86/own.dll
+          cp waits/planted32/sleeper.dll /c/Windows/SysWOW64/hhplant.ime
+
       - name: Quiet computer
-        timeout-minutes: 7
+        timeout-minutes: 8
         run: ./stacks.exe planted $ROUNDS 2>&1 | cut -c1-420
+
+      - name: A 32-bit program
+        if: "!cancelled() && !contains(matrix.windows, 'arm')"
+        timeout-minutes: 7
+        run: ./stacks.exe planted32 $ROUNDS --victim=x86/victim.exe 2>&1 | cut -c1-420
 
       - name: Busy computer
         if: always()

@@ -27,7 +27,7 @@ fn compute(ms: u32) {
 
 /// `back`: a function of the program; `h`: something of the program to wait for.
 #[no_mangle]
-pub extern "system" fn work(how: u32, ms: u32, back: extern "system" fn(u32), h: isize) -> u32 {
+pub extern "C" fn work(how: u32, ms: u32, back: extern "C" fn(u32), h: isize) -> u32 {
     match how {
         1 => unsafe { Sleep(ms) },
         2 => compute(ms),
@@ -52,7 +52,7 @@ pub extern "system" fn work(how: u32, ms: u32, back: extern "system" fn(u32), h:
 /// WH_GETMESSAGE: sees every message of the window it is hooked to.
 #[no_mangle]
 pub extern "system" fn hook(code: i32, removed: usize, msg: *const usize) -> isize {
-    // MSG on 64-bit Windows: window, message, first value.
+    // MSG: window, message, first value.
     let (what, ms) = unsafe { (*msg.add(1) as u32, *msg.add(2) as u32) };
     if code >= 0 && removed == 1 && what == 0x8000 + 77 {
         unsafe { Sleep(ms) };
