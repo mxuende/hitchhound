@@ -67,20 +67,31 @@ pub fn known(until: u64) -> Known {
     Known { processes, threads: a.threads, drivers: drivers() }
 }
 
-/// How often the threads of a process were put on a processor so far (living threads only).
-/// SystemProcessInformation: process id at 80, thread count at 4, threads of 80 bytes from 256, their switch count at 64.
-pub fn switches(pid: u32) -> Option<u64> {
-    let b = system_info(5);
+/// Where the program `pid` stands in the answer of SystemProcessInformation: process id at 80, its parent at 88, threads at 4,
+/// handles at 96, private bytes at 200, then 80 bytes per thread from 256.
+fn entry(b: &[u8], pid: u32) -> Option<&[u8]> {
     let mut i = 0;
     loop {
-        if u64_at(&b, i + 80) == pid as u64 {
-            let threads = u32_at(&b, i + 4) as usize;
-            return Some((0..threads).map(|t| u32_at(&b, i + 256 + 80 * t + 64) as u64).sum());
+        if u64_at(b, i + 80) == pid as u64 {
+            return b.get(i..);
         }
-        match u32_at(&b, i) {
+        match u32_at(b, i) {
             0 => return None,
             n => i += n as usize,
         }
     }
 }
 
+/// How often the threads of a process were put on a processor so far (living threads only).
+pub fn switches(pid: u32) -> Option<u64> {
+    let b = system_info(5);
+    let e = entry(&b, pid)?;
+    Some((0..u32_at(e, 4) as usize).map(|t| u32_at(e, 256 + 80 * t + 64) as u64).sum())
+}
+
+/// What the program that started us holds: threads, handles, private KB. In the log, so that a long run shows a leak.
+pub fn parent() -> [u64; 3] {
+    let b = system_info(5);
+    let mine = entry(&b, std::process::id()).map_or(0, |e| u64_at(e, 88));
+    entry(&b, mine as u32).map_or([0; 3], |e| [u32_at(e, 4) as u64, u32_at(e, 96) as u64, u64_at(e, 200) / 1024])
+}

@@ -439,9 +439,11 @@ impl Watch {
             });
         }
         self.beats += 1;
+        if self.beats % 2 == 0 {
+            unsafe { SetEvent(self.hub.s.ask.0) };
+        }
         if self.beats % 3 == 0 {
             self.flush(); // Windows itself would hand over its reports only once a second
-            unsafe { SetEvent(self.hub.s.ask.0) };
         }
         if self.beats % 10 != 0 {
             return;
@@ -719,8 +721,9 @@ fn tell(hwnd: isize, fresh: Vec<Fresh>) {
 
 /// Windows reports a thread that did not come back for its messages in time. It does not report one that waits for
 /// messages, is woken and gets no processor (measured: a window was silent for 0.7 s, and no report), unless input was
-/// waiting for it. So we ask as well: an empty message to the window in front, three times a second while somebody is
-/// there. Without a timer of its own: the heartbeat says when.
+/// waiting for it. So we ask as well: an empty message to the window in front, five times a second while somebody is
+/// there. (Windows 10 and Server 2022 report nothing below about 0.5 s at all.) Without a timer of its own: the heartbeat
+/// says when.
 fn ask(hub: Hub) {
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
     let me = unsafe { GetCurrentThreadId() };
@@ -746,6 +749,7 @@ fn ask(hub: Hub) {
         let to = qpc();
         if answered && qpc_ms(to - from, freq()) >= MIN_MS {
             hub.push(Found { pid, tid, from, to, by: By::Ask, front: true, name: String::new(), raw: String::new(), asker: me, starting: false, again: false });
+            unsafe { SetEvent(hub.s.bell.0) }; // there may be no heartbeat any more
         }
     }
 }

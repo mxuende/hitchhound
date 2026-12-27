@@ -126,13 +126,14 @@ fn analyze(args: &[String]) -> Result<Vec<String>, String> {
         let ms = began.elapsed().as_millis();
         all.push(explain::Told { n, desktop, name: f.get(6).unwrap_or(&"").to_string(), a, x, ms });
     }
+    let parent = tables::parent();
     for t in &all {
         if let Some(why) = explain::twice(t, &all) {
             out.push(format!("S\t{}\t{why}", t.n));
             continue;
         }
         let (n, a, x) = (t.n, &t.a, &t.x);
-        out.push(format!("J\t{n}\t{},\"complete\":{},\"file_bytes\":{size},\"helper_peak_mb\":{:.0},\"helper_ms\":{},\"steps_ms\":{steps:?},\"helper_cpu_ms\":{},\"recording\":{{{}}}", verdict_json(&x.verdict), x.complete, peak_mb(), t.ms, my_cpu_ms(), explain::summary(&r)));
+        out.push(format!("J\t{n}\t{},\"complete\":{},\"file_bytes\":{size},\"helper_peak_mb\":{:.0},\"helper_ms\":{},\"steps_ms\":{steps:?},\"helper_cpu_ms\":{},\"threads_handles_kb\":{:?},\"recording\":{{{}}}", verdict_json(&x.verdict), x.complete, peak_mb(), t.ms, my_cpu_ms(), parent, explain::summary(&r)));
         // An empty name means the whole computer. A program that has ended is still in the recording.
         let named = || r.r.trace.processes.get(&a.pid).map_or("?".to_string(), |p| p.name.clone());
         let victim = match (t.desktop, t.name.as_str()) {
