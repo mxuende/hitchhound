@@ -73,8 +73,10 @@ pub struct Said {
     pub by: String,
     /// The program was just being opened: no note for that.
     pub starting: bool,
-    /// Why the answer has no evidence at all. Empty = it has some.
+    /// What our program itself says about its doubt.
     pub why: String,
+    /// Neither a chain nor shares: nothing was recorded or saved.
+    pub empty: bool,
     pub hiccup: Hiccup,
 }
 impl Said {
@@ -91,6 +93,14 @@ impl Said {
             Culprit::Network => "network".into(),
             Culprit::System => "system".into(),
             Culprit::Unknown => "unknown".into(),
+        }
+    }
+    /// For the diary: why there is doubt, in its own words.
+    pub fn doubt(&self) -> String {
+        match (self.empty, self.why.is_empty()) {
+            (true, _) => format!("; EMPTY: {}", self.why),
+            (_, true) => String::new(),
+            _ => format!("; doubt: {}", self.why.chars().take(200).collect::<String>()),
         }
     }
     pub fn quiet(&self) -> bool {
@@ -150,11 +160,12 @@ pub fn said(j: &Json, clock: impl Fn(i64) -> f64) -> Said {
         after_ms: j.get("verdict_after_ms").num(),
         by: j.get("by").str().into(),
         starting: j.get("starting").bool(),
-        why: match j.get("why").str() {
-            "" if j.get("shares").arr().is_empty() && j.get("chain").arr().is_empty() => "nothing found, and no reason given".into(),
-            w => w.into(),
+        why: match j.get("why") {
+            Json::Arr(a) => a.iter().map(Json::str).collect::<Vec<_>>().join("; "),
+            w => w.str().into(),
         },
-        hiccup: Hiccup { at: (to / 1000.0) as i64, victim: if j.get("desktop").bool() { String::new() } else { j.get("victim").get("name").str().into() }, verdict, complete: j.get("complete").bool() },
+        empty: j.get("shares").arr().is_empty() && j.get("chain").arr().is_empty(),
+        hiccup: Hiccup { at: (to / 1000.0) as i64, victim: if j.get("desktop").bool() { String::new() } else { j.get("victim").get("name").str().into() }, verdict, complete: j.get("complete").bool(), no_room: j.get("why").str().starts_with("the system disk is full") },
     }
 }
 
@@ -219,6 +230,18 @@ pub fn guess(e: &Evidence, victim: &str) -> Vec<String> {
     match &e.blocker {
         Some(b) if e.waited >= 0.6 => vec![if b == victim { "itself".into() } else { b.clone() }],
         _ => vec![],
+    }
+}
+
+/// Trouble that hits whatever is in front (a hog, a crowd, no memory) hits it only if it shows: otherwise the freeze of that
+/// moment is somebody else's.
+pub fn shows(kind: &str, e: &Evidence, ms: f64) -> bool {
+    match kind {
+        "burst" | "hog" | "swarm" => e.ready + e.ran >= 0.3 && e.ready >= 0.15,
+        "memory" => e.memory.is_some_and(|m| m.0 < 0.15 || m.1 > 0.9),
+        // How long a dead folder holds up a window is up to Windows, and opening the dialog takes time as well.
+        "share-gone" => e.io >= 0.7 && ms >= 1_000.0,
+        _ => true,
     }
 }
 
@@ -373,5 +396,12 @@ mod tests {
         // The network at the end of Windows' own wait chain agrees with "the network".
         let net = Evidence { waited: 1.0, blocker: Some("network".into()), ..Evidence::default() };
         assert_eq!(natural(&net, &line("network", "", "Certain", 1000, 1600), "x.exe"), Mark::Agrees);
+    }
+    #[test]
+    fn a_trouble_for_everybody_must_show() {
+        let e = |ready, free| Evidence { ready, waited: 1.0 - ready, memory: Some((free, 0.5)), ..Evidence::default() };
+        assert!(shows("hog", &e(0.8, 0.5), 300.0) && !shows("hog", &e(0.0, 0.5), 300.0));
+        assert!(shows("memory", &e(0.0, 0.05), 300.0) && !shows("memory", &e(0.0, 0.5), 300.0));
+        assert!(!shows("share-gone", &Evidence::default(), 400.0) && shows("lock", &Evidence::default(), 400.0));
     }
 }

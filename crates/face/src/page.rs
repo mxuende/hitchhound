@@ -163,6 +163,7 @@ fn sample(now: i64, lang: Lang) -> Hiccup {
         at: now,
         victim: a.into(),
         complete: true,
+        no_room: false,
         verdict: Verdict {
             culprit: Culprit::Program { name: c.into(), pid: 0 },
             how: How::HeldLock,
@@ -235,9 +236,13 @@ fn lanes(h: &Hiccup, lang: Lang) -> Vec<Lane> {
 fn last(o: &mut String, h: &Hiccup, now: i64, state: State, lang: Lang) {
     let v = &h.verdict;
     let (day, clock) = (when::day_said(when::day_of(h.at), when::day_of(now), lang), when::clock(h.at));
-    let sure = if h.complete { words::sureness(h, lang) } else { text(lang, "sureness.gaps") };
+    let sure = match h.complete {
+        true => words::sureness(h, lang),
+        false => text(lang, if h.no_room { "sureness.no_room" } else { "sureness.gaps" }),
+    };
     // Good news belongs here too, as far as we know.
     let since = match when::day_of(now).saturating_sub(when::day_of(h.at)) {
+        _ if h.no_room && words::sure(h) > Sure::Unsure => text(lang, "next.no_room"),
         1.. if state == State::Watching => text(lang, "page.none_since"),
         _ => "",
     };
@@ -285,10 +290,14 @@ fn known(o: &mut String, h: &Hiccup, lang: Lang) {
     if let Some(clue) = words::seen(h.verdict.how, lang) {
         sure = join(lang, &sure, &say(lang, "known.clue", &[("clue", clue)]));
     }
-    let gap = if h.complete { "" } else { text(lang, "open.gap") };
+    let gap = match h.complete {
+        true => "",
+        false => text(lang, if h.no_room { "open.no_room" } else { "open.gap" }),
+    };
+    let next = text(lang, if h.no_room { "next.no_room" } else { "next.text" });
     let open = join(lang, words::missing(h.verdict.how, lang), gap);
     let _ = writeln!(o, "<dl class=\"facts\">");
-    for (title, b) in [("known.title", sure.as_str()), ("open.title", open.as_str()), ("next.title", text(lang, "next.text"))] {
+    for (title, b) in [("known.title", sure.as_str()), ("open.title", open.as_str()), ("next.title", next)] {
         let _ = writeln!(o, "<div><dt>{}</dt><dd>{}</dd></div>", t(lang, title), esc(b));
     }
     o.push_str("</dl>\n");
@@ -517,7 +526,8 @@ fn row(h: &Hiccup, lang: Lang) -> String {
 }
 
 fn blame(h: &Hiccup, lang: Lang) -> String {
-    words::who_did(h, lang).unwrap_or_else(|| match words::seen(h.verdict.how, lang) {
+    let clue = if h.no_room { Some(text(lang, "clue.no_room")) } else { words::seen(h.verdict.how, lang) };
+    words::who_did(h, lang).unwrap_or_else(|| match clue {
         None => text(lang, "list.unclear").into(),
         Some(clue) => say(lang, "list.unclear_clue", &[("clue", clue)]),
     })
@@ -820,6 +830,29 @@ mod tests {
                 assert!(html.contains(&esc(words::missing(h.verdict.how, lang))));
                 assert_eq!(html.contains(lang.pick("缺了一段", "is missing")), !h.complete);
             }
+        }
+    }
+
+    /// A full disk is told as the reason, with what to do; nobody gets a name for it.
+    #[test]
+    fn a_full_disk_is_told_as_the_reason() {
+        let h = |culprit, how, sure| Hiccup { complete: false, no_room: true, ..hiccup("WeChat.exe", culprit, how, sure, &[]) };
+        for lang in Lang::all() {
+            let has = |html: &str, key: &str| html.contains(&*esc(text(lang, key)));
+            for how in words::tests::HOWS {
+                let unsure = h(program("OneDrive.exe"), how, Sure::Unsure);
+                let html = told(&[unsure.clone()], lang);
+                for key in ["unsure.no_room", "sureness.no_room", "open.no_room", "next.no_room", "clue.no_room"] {
+                    assert!(has(&html, key), "{key} {html}");
+                }
+                assert!(!has(&html, "open.gap") && !has(&html, "next.text") && !html.contains("OneDrive"), "{html}");
+                assert!(!has(&told(&[Hiccup { no_room: false, ..unsure }], lang), "next.no_room"));
+            }
+            // Its own work is proven by the processor time, without a recording.
+            let own = h(Culprit::Itself, How::OwnWork, Sure::Likely);
+            let html = told(&[own.clone()], lang);
+            assert!(html.contains(&*esc(&words::explain(&own, lang))) && has(&html, "sureness.no_room") && has(&html, "next.no_room"), "{html}");
+            assert_eq!(words::explain(&own, lang), words::explain(&Hiccup { no_room: false, ..own.clone() }, lang));
         }
     }
 

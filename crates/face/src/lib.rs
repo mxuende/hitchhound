@@ -29,6 +29,8 @@ pub struct Hiccup {
     pub verdict: Verdict,
     /// The recording covers the whole freeze and nothing was lost.
     pub complete: bool,
+    /// The system disk was too full to record anything. Goes together with `complete: false`.
+    pub no_room: bool,
 }
 
 pub struct Report<'a> {

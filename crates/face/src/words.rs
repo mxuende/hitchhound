@@ -195,6 +195,7 @@ pub fn explain(h: &Hiccup, lang: Lang) -> String {
     let level = match sure(h) {
         Sure::Unsure => {
             return match seen(v.how, lang) {
+                _ if h.no_room => text(lang, "unsure.no_room").into(),
                 Some(clue) => say(lang, "unsure.clue", &[("clue", clue)]),
                 None => text(lang, "unsure.no_clue").into(),
             }
@@ -358,7 +359,7 @@ pub(crate) mod tests {
         let all: Vec<&str> = [victim].iter().chain(mid).copied().chain([end.as_str()]).collect();
         let n = all.len();
         let chain = all.windows(2).enumerate().map(|(i, w)| Link { who: w[0].into(), on: w[1].into(), how: if i + 2 == n { how } else { How::SlowAnswer }, took: 1_200_000_000 - i as u64 * 50_000_000 }).collect();
-        Hiccup { at: 1_798_295_521, victim: victim.into(), complete: true, verdict: Verdict { culprit, how, sure, chain, shares: vec![], took: 1_200_000_000 } }
+        Hiccup { at: 1_798_295_521, victim: victim.into(), complete: true, no_room: false, verdict: Verdict { culprit, how, sure, chain, shares: vec![], took: 1_200_000_000 } }
     }
 
     pub fn program(name: &str) -> Culprit {

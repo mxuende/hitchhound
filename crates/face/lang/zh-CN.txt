@@ -62,6 +62,7 @@ verdict.computer.likely_chain = 看样子是这样：{story}。{chain}。
 
 unsure.clue = 没查清是谁干的，所以不点名。只看到{clue}。
 unsure.no_clue = 没查清是谁干的，所以不点名。当时没留下有用的线索。
+unsure.no_room = 没查清是谁干的，所以不点名。装 Windows 的硬盘（一般是 C 盘）满了，没地方存那段能查出原因的记录。
 clue.processor = 当时处理器一直没空下来
 clue.disk = 当时硬盘特别忙
 clue.in_use = 它在等别人放手
@@ -70,6 +71,7 @@ clue.memory = 当时内存很紧张
 clue.hardware = 当时处理器被硬件占着
 clue.busy = 它自己一直在忙
 clue.stood_still = 它停着没动
+clue.no_room = 硬盘太满，没地方存记录
 
 inside.sure = 问题出在{program}里面：{what}。是它自己，还是装在它里面的插件，现在还看不出来。
 inside.likely = 问题多半出在{program}里面：{what}。是它自己，还是装在它里面的插件，现在还看不出来。
@@ -148,6 +150,7 @@ sureness.inside = 只能查到这一步
 sureness.likely = 多半是这样，但不敢打包票
 sureness.unsure = 这次没查清
 sureness.gaps = 这次没录全，说法只能参考
+sureness.no_room = 这次没地方存记录，说法只能参考
 
 note.advice = 怎么办
 note.mute = 不再提醒这个
@@ -227,8 +230,10 @@ open.busy = 它是在忙自己的事，还是在替别人干活。
 open.stood_still = 它停下来等什么。
 open.unknown = 它为什么停下来。
 open.gap = 这次的记录缺了一段。
+open.no_room = 硬盘满了，没地方存能查出原因的记录。
 next.title = 接下来
 next.text = 你什么都不用做。下次再卡，会从头再查一遍。没有把握的时候，宁可说不知道，也不冤枉谁。
+next.no_room = 在装 Windows 的硬盘（一般是 C 盘）上腾出几百 MB，例如在“设置 > 系统 > 存储”里清一清，下次卡住就又能记录了。
 
 bar.stood_still = 停着不动
 bar.somebody = 不知道是谁

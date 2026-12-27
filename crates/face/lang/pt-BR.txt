@@ -87,6 +87,7 @@ verdict.computer.likely_chain = Parece que foi assim: {story}. {chain}.
 # When nobody can be named. {clue} is one of the clues below.
 unsure.clue = Não conseguimos descobrir quem foi, por isso não apontamos ninguém. Só vimos isto: {clue}.
 unsure.no_clue = Não conseguimos descobrir quem foi, por isso não apontamos ninguém. Não havia pistas úteis.
+unsure.no_room = Não conseguimos descobrir quem foi, por isso não apontamos ninguém. O disco do Windows (geralmente C:) estava cheio e não havia espaço para a gravação curta que mostra a causa.
 # "it" is the program that froze.
 clue.processor = o processador não tinha folga
 clue.disk = o disco estava muito ocupado
@@ -96,6 +97,7 @@ clue.memory = havia pouca memória
 clue.hardware = algum hardware ocupava o processador
 clue.busy = o programa estava trabalhando
 clue.stood_still = o programa estava parado
+clue.no_room = o disco estava cheio demais para gravar
 
 # When the trouble was inside the frozen program. We cannot see whether the program did it or an add-on in it, so please
 # do not blame the program. {what} is one of the four below.
@@ -189,6 +191,7 @@ sureness.inside = Só conseguimos ver até aqui
 sureness.likely = É provável, mas não é certo
 sureness.unsure = Desta vez não temos certeza
 sureness.gaps = A gravação tem falhas, então leia com cautela
+sureness.no_room = Não havia espaço para gravar, então leia com cautela
 
 # The buttons of the note. Keep them short.
 note.advice = O que posso fazer?
@@ -260,9 +263,9 @@ fact.icon_text = O ícone pequeno no canto inferior direito, às vezes escondido
 sample.title = O que você verá depois de um travamento
 sample.mark = Este exemplo é inventado, não é o seu computador.
 # Made-up programs. No real product, please.
-sample.chat = App de conversa
-sample.keyboard = Ajudante de teclado
-sample.drive = Disco na nuvem
+sample.chat = o app de conversa
+sample.keyboard = o app de teclado
+sample.drive = o disco na nuvem
 
 # When we are not sure: what we know and what we do not.
 known.title = O que sabemos
@@ -279,12 +282,14 @@ open.busy = Se o programa trabalhava para si mesmo ou para outro.
 open.stood_still = O que o programa estava esperando.
 open.unknown = Por que o programa parou.
 open.gap = Falta uma parte desta gravação.
+open.no_room = Não havia espaço para a gravação que teria mostrado isso.
 next.title = O que acontece agora
 next.text = Você não precisa fazer nada. O próximo travamento é examinado do zero. Sem provas, preferimos dizer que não sabemos a culpar o programa errado.
+next.no_room = Libere algumas centenas de MB no disco do Windows (geralmente C:), por exemplo em Configurações > Sistema > Armazenamento. Assim o próximo travamento poderá ser gravado de novo.
 
 # The drawing: one bar for each program, with its name above and one of these below. Keep them short.
 bar.stood_still = não avançava
-bar.somebody = Alguém desconhecido
+bar.somebody = Desconhecido
 bar.no_proof = faltam provas para dar um nome
 bar.no_turn = ficou sem a sua vez
 bar.disk_line = esperava na fila do disco

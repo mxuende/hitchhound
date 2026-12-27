@@ -861,7 +861,7 @@ fn unexplained(hub: &Hub, hwnd: isize, found: &[Found], why: &str) {
         let after = qpc_ms(qpc().saturating_sub(f.to), freq());
         hub.cfg.log(&format!("{{\"t\":\"stall\",\"stall\":0,{},{},\"complete\":false,\"why\":{},\"verdict_after_ms\":{after}}}", found_json(f), verdict_json(&verdict), quote(why)));
         let victim = if f.name.is_empty() { "?".into() } else { f.name.clone() }; // empty would mean the whole computer
-        let hiccup = Hiccup { at: local_now() - (after / 1000) as i64, victim, verdict, complete: false };
+        let hiccup = Hiccup { at: local_now() - (after / 1000) as i64, victim, verdict, complete: false, no_room: why.starts_with("the system disk is full") };
         fresh.push(Fresh { hiccup, starting: f.starting, again: f.again });
     }
     tell(hwnd, fresh);

@@ -86,6 +86,7 @@ verdict.computer.likely_chain = 확실하지는 않지만 이렇게 보입니다
 # When nobody can be named. {clue} is one of the clues below.
 unsure.clue = 무엇 때문인지 알아내지 못해서 이름을 밝히지 않습니다. 확인된 것은 이것뿐입니다: {clue}.
 unsure.no_clue = 무엇 때문인지 알아내지 못해서 이름을 밝히지 않습니다. 쓸 만한 단서도 없었습니다.
+unsure.no_room = 무엇 때문인지 알아내지 못해서 이름을 밝히지 않습니다. Windows가 있는 디스크(보통 C:)가 가득 차서, 원인을 보여 주는 짧은 기록을 남길 자리가 없었습니다.
 # "it" is the program that froze.
 clue.processor = 프로세서에 여유가 없었습니다
 clue.disk = 디스크가 매우 바빴습니다
@@ -95,6 +96,7 @@ clue.memory = 메모리가 부족했습니다
 clue.hardware = 하드웨어가 프로세서를 쓰고 있었습니다
 clue.busy = 프로그램 스스로 바빴습니다
 clue.stood_still = 프로그램이 가만히 멈춰 있었습니다
+clue.no_room = 디스크가 가득 차서 기록할 수 없었습니다
 
 # When the trouble was inside the frozen program. We cannot see whether the program did it or an add-on in it, so please
 # do not blame the program. {what} is one of the four below.
@@ -188,6 +190,7 @@ sureness.inside = 여기까지만 알 수 있습니다
 sureness.likely = 그럴 가능성이 크지만 확실하지는 않습니다
 sureness.unsure = 이번 것은 확실하지 않습니다
 sureness.gaps = 기록에 빠진 부분이 있으니 참고만 하세요
+sureness.no_room = 기록을 남길 자리가 없었으니 참고만 하세요
 
 # The buttons of the note. Keep them short.
 note.advice = 어떻게 하면 되나요?
@@ -261,7 +264,7 @@ sample.mark = 지어낸 예시이며 이 컴퓨터의 기록이 아닙니다.
 # Made-up programs. No real product, please.
 sample.chat = 채팅 앱
 sample.keyboard = 키보드 도우미
-sample.drive = 클라우드 드라이브
+sample.drive = 클라우드
 
 # When we are not sure: what we know and what we do not.
 known.title = 알아낸 것
@@ -278,8 +281,10 @@ open.busy = 자기 일이었는지, 다른 곳에서 맡긴 일이었는지.
 open.stood_still = 무엇을 기다리고 있었는지.
 open.unknown = 왜 멈췄는지.
 open.gap = 이번 기록은 일부가 빠져 있습니다.
+open.no_room = 그것을 보여 줄 기록을 남길 자리가 없었습니다.
 next.title = 앞으로는
 next.text = 아무것도 하지 않아도 됩니다. 다음에 멈추면 처음부터 다시 조사합니다. 증거가 없으면 엉뚱한 프로그램을 탓하기보다 모른다고 말씀드립니다.
+next.no_room = Windows가 있는 디스크(보통 C:)에 몇백 MB를 비워 주세요. 설정 > 시스템 > 저장소에서 할 수 있습니다. 그러면 다음 멈춤은 다시 기록할 수 있습니다.
 
 # The drawing: one bar for each program, with its name above and one of these below. Keep them short.
 bar.stood_still = 멈춰 있었습니다

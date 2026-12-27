@@ -141,7 +141,7 @@ fn fill(lang: Lang, text: &str, with: &[(&str, &str)], start: bool) -> String {
 pub(crate) fn starting(lang: Lang, name: &str) -> String {
     let ours = |t: &str| t == name || t.split_once('{').is_some_and(|(before, _)| !before.is_empty() && name.starts_with(before));
     let first = name.chars().next().map_or(0, char::len_utf8);
-    let texts = || TEXTS[lang.0 as usize].1.iter().chain(TEXTS[0].1).filter(|t| t.0.starts_with("name."));
+    let texts = || TEXTS[lang.0 as usize].1.iter().chain(TEXTS[0].1).filter(|t| t.0.starts_with("name.") || t.0.starts_with("sample."));
     match name[..first].to_uppercase() {
         big if big != name[..first] && texts().any(|t| ours(t.1)) => big + &name[first..],
         _ => name.to_string(),
@@ -287,6 +287,7 @@ pub(crate) mod tests {
         every.iter_mut().step_by(20).for_each(|h| h.verdict.took = 9_000_000_000);
         every.extend(names::every_driver().iter().map(|d| words::tests::hiccup("", Culprit::Driver { module: d.to_string() }, words::tests::HOWS[6], Sure::Certain, &[])));
         every.extend(names::every().iter().map(|n| words::tests::hiccup("WeChat.exe", words::tests::program(n), words::tests::HOWS[0], Sure::Certain, &[])));
+        every.push(Hiccup { complete: false, no_room: true, ..words::tests::hiccup("WeChat.exe", Culprit::Unknown, words::tests::HOWS[9], Sure::Unsure, &[]) });
         for h in &every {
             note_for(h, lang, &[Act::OpenSettings("")]);
             words::did(h.verdict.how, lang);
@@ -369,8 +370,12 @@ pub(crate) mod tests {
                     "button" => 40,
                     "note" if *key != "note.keyboard" => 40,
                     "week" if !key.starts_with("week.hint") => 60,
+                    // What fits below a bar and above it in a window 320 points wide; longer ones lose their middle.
+                    "bar" if ["bar.stood_still", "bar.no_proof", "bar.no_turn", "bar.disk_line", "bar.each", "bar.more"].contains(key) => 31,
+                    "did" => 31,
+                    "sample" if ["sample.chat", "sample.keyboard", "sample.drive"].contains(key) => 18,
+                    "bar" if *key == "bar.somebody" => 18,
                     "bar" if *key != "bar.help" => 48,
-                    "did" => 48,
                     "clue" => 75,
                     "link" if !key.ends_with(".url") => 70,
                     "day" | "month" | "times" | "time" => 32,

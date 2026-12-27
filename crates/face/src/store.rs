@@ -80,7 +80,7 @@ impl Hiccup {
             "1\t{}\t{}\t{}\t{}\t{sure}\t{}\t{}\t{}\t{}\t.",
             self.at,
             put(&self.victim),
-            u8::from(self.complete),
+            if self.complete { 1 } else { 2 * u8::from(self.no_room) },
             v.took,
             how_no(v.how),
             put_culprit(&v.culprit),
@@ -97,6 +97,7 @@ impl Hiccup {
             at: at.parse().ok()?,
             victim: get(victim)?,
             complete: complete == "1",
+            no_room: complete == "2",
             verdict: Verdict {
                 culprit: get_culprit(culprit)?,
                 how: *HOWS.get(how.parse::<usize>().ok()?)?,
@@ -126,6 +127,7 @@ mod tests {
             at: -5,
             victim: name.clone(),
             complete: true,
+            no_room: false,
             verdict: Verdict {
                 culprit: Culprit::Program { name: name.clone(), pid: 7 },
                 how: How::HeldLock,
@@ -161,6 +163,16 @@ mod tests {
                 (h.verdict.how, h.verdict.sure, h.verdict.chain, h.complete) = (how, sure, vec![], false);
                 assert_eq!(Hiccup::from_line(&h.to_line()), Some(h));
             }
+        }
+    }
+
+    #[test]
+    fn a_full_disk_is_remembered_and_old_lines_stay_readable() {
+        let full = Hiccup { complete: false, no_room: true, ..nasty() };
+        assert_eq!(Hiccup::from_line(&full.to_line()), Some(full));
+        for (n, complete, no_room) in [(0, false, false), (1, true, false), (2, false, true)] {
+            let h = Hiccup::from_line(&format!("1\t5\tA.exe\t{n}\t9\t0\t9\tu\t\t\t.")).unwrap();
+            assert_eq!((h.complete, h.no_room), (complete, no_room), "{n}");
         }
     }
 

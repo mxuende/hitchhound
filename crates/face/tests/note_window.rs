@@ -266,7 +266,7 @@ fn the_note_can_be_read() {
     let real = |lang, victim: &str, culprit: &str, sure, how| {
         let culprit = if culprit.is_empty() { Culprit::Itself } else { Culprit::Program { name: culprit.into(), pid: 1 } };
         let verdict = Verdict { culprit, how, sure, chain: vec![], shares: vec![], took: 1_240_000_000 };
-        Note { asked: true, ..note_for(&Hiccup { at: 0, victim: victim.into(), verdict, complete: true }, lang, &[]) }
+        Note { asked: true, ..note_for(&Hiccup { at: 0, victim: victim.into(), verdict, complete: true, no_room: false }, lang, &[]) }
     };
     let itself = |lang, victim| real(lang, victim, "", Sure::Certain, How::OwnWork);
     // Last: the scale of the screen, told to the note as Windows tells it when the scale changes. 0: as it is.

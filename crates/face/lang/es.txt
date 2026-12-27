@@ -87,6 +87,7 @@ verdict.computer.likely_chain = Parece que fue así: {story}. {chain}.
 # When nobody can be named. {clue} is one of the clues below.
 unsure.clue = No pudimos averiguar quién fue, así que no señalamos a nadie. Solo vimos esto: {clue}.
 unsure.no_clue = No pudimos averiguar quién fue, así que no señalamos a nadie. No había pistas útiles.
+unsure.no_room = No pudimos averiguar quién fue, así que no señalamos a nadie. El disco de Windows (normalmente C:) estaba lleno y no había sitio para la breve grabación que muestra la causa.
 # "it" is the program that froze.
 clue.processor = el procesador no daba más de sí
 clue.disk = el disco estaba muy ocupado
@@ -96,6 +97,7 @@ clue.memory = quedaba poca memoria
 clue.hardware = un componente mantenía ocupado el procesador
 clue.busy = el programa estaba trabajando
 clue.stood_still = el programa estaba parado
+clue.no_room = el disco estaba demasiado lleno para grabar
 
 # When the trouble was inside the frozen program. We cannot see whether the program did it or an add-on in it, so please
 # do not blame the program. {what} is one of the four below.
@@ -171,8 +173,8 @@ did.inside.busy = estaba trabajando por dentro
 did.inside.asked_too_much = pidió demasiado a un ayudante
 did.inside.stuck = se atascó por dentro
 # An add-on, inside the program that froze.
-did.add_on.waiting = se paró a esperar en su interior
-did.add_on.busy = estaba trabajando en su interior
+did.add_on.waiting = esperaba algo en su interior
+did.add_on.busy = trabajaba en su interior
 did.add_on.stuck = se atascó en su interior
 # The whole computer, the disk, the memory, the network.
 did.computer = se paró un momento
@@ -189,6 +191,7 @@ sureness.inside = Hasta aquí llega lo que podemos ver
 sureness.likely = Es probable, pero no seguro
 sureness.unsure = De esto no estamos seguros
 sureness.gaps = La grabación tiene huecos, así que tómalo con cautela
+sureness.no_room = No había sitio para grabar, así que tómalo con cautela
 
 # The buttons of the note. Keep them short.
 note.advice = ¿Qué puedo hacer?
@@ -260,9 +263,9 @@ fact.icon_text = El icono pequeño de abajo a la derecha, a veces escondido tras
 sample.title = Lo que verás después de un bloqueo
 sample.mark = Este ejemplo es inventado, no es tu equipo.
 # Made-up programs. No real product, please.
-sample.chat = App de chat
-sample.keyboard = Ayudante de teclado
-sample.drive = Disco en la nube
+sample.chat = la app de chat
+sample.keyboard = la app de teclado
+sample.drive = la nube
 
 # When we are not sure: what we know and what we do not.
 known.title = Lo que sabemos
@@ -279,13 +282,15 @@ open.busy = Si trabajaba para sí mismo o para otro.
 open.stood_still = Qué estaba esperando.
 open.unknown = Por qué se paró.
 open.gap = Falta una parte de esta grabación.
+open.no_room = No había sitio para la grabación que lo habría mostrado.
 next.title = Qué pasa ahora
 next.text = No tienes que hacer nada. El próximo bloqueo se examina desde cero. Sin pruebas, preferimos decir que no lo sabemos antes que culpar al programa equivocado.
+next.no_room = Libera unos cientos de MB en el disco de Windows (normalmente C:), por ejemplo en Configuración > Sistema > Almacenamiento. Así el próximo bloqueo se podrá grabar de nuevo.
 
 # The drawing: one bar for each program, with its name above and one of these below. Keep them short.
 bar.stood_still = no avanzaba
-bar.somebody = Alguien desconocido
-bar.no_proof = faltan pruebas para dar un nombre
+bar.somebody = Desconocido
+bar.no_proof = faltan pruebas para un nombre
 bar.no_turn = no tuvo su turno
 bar.disk_line = hacía cola para el disco
 bar.waited = esperaba a: {program}

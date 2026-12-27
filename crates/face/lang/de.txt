@@ -87,6 +87,7 @@ verdict.computer.likely_chain = Vermutlich war es so: {story}. {chain}.
 # When nobody can be named. {clue} is one of the clues below.
 unsure.clue = Wir konnten nicht herausfinden, wer es war, und nennen deshalb niemanden. Gesehen haben wir nur: {clue}.
 unsure.no_clue = Wir konnten nicht herausfinden, wer es war, und nennen deshalb niemanden. Es gab keine brauchbaren Hinweise.
+unsure.no_room = Wir konnten nicht herausfinden, wer es war, und nennen deshalb niemanden. Die Festplatte mit Windows (meist C:) war voll, und für die kurze Aufzeichnung, die den Grund zeigt, war kein Platz.
 # "it" is the program that froze.
 clue.processor = Der Prozessor war voll ausgelastet
 clue.disk = Die Festplatte war stark beschäftigt
@@ -96,6 +97,7 @@ clue.memory = Der Arbeitsspeicher war knapp
 clue.hardware = Der Prozessor war mit Hardware beschäftigt
 clue.busy = Das Programm war selbst beschäftigt
 clue.stood_still = Das Programm stand still
+clue.no_room = Die Festplatte war zu voll für eine Aufzeichnung
 
 # When the trouble was inside the frozen program. We cannot see whether the program did it or an add-on in it, so please
 # do not blame the program. {what} is one of the four below.
@@ -161,14 +163,14 @@ did.in_use = hat etwas nicht freigegeben
 did.helper = hat einen Helfer beschäftigt
 did.no_answer = hat lange nicht geantwortet
 did.memory = hat den Arbeitsspeicher belegt
-did.hardware = hat den Prozessor nicht freigegeben
-did.busy = war mit eigener Arbeit beschäftigt
+did.hardware = gab den Prozessor nicht frei
+did.busy = hatte eigene Arbeit zu tun
 did.waiting = hat auf etwas gewartet
 did.unknown = hat die anderen aufgehalten
 # The same for the program that froze: the trouble was inside it.
 did.inside.waiting = hat im Inneren gewartet
 did.inside.busy = war im Inneren beschäftigt
-did.inside.asked_too_much = hat einem Helfer zu viel aufgetragen
+did.inside.asked_too_much = verlangte zu viel vom Helfer
 did.inside.stuck = ist im Inneren hängen geblieben
 # An add-on, inside the program that froze.
 did.add_on.waiting = hat darin auf etwas gewartet
@@ -189,6 +191,7 @@ sureness.inside = Weiter können wir nicht hineinsehen
 sureness.likely = Das ist wahrscheinlich, aber nicht sicher
 sureness.unsure = Hier sind wir nicht sicher
 sureness.gaps = Die Aufzeichnung hat Lücken, also bitte mit Vorsicht lesen
+sureness.no_room = Für eine Aufzeichnung war kein Platz, also bitte mit Vorsicht lesen
 
 # The buttons of the note. Keep them short.
 note.advice = Was kann ich tun?
@@ -260,9 +263,9 @@ fact.icon_text = Das kleine Symbol unten rechts, manchmal hinter dem Pfeil ^ ver
 sample.title = Das sehen Sie nach einem Hänger
 sample.mark = Dieses Beispiel ist erfunden, es ist nicht Ihr Computer.
 # Made-up programs. No real product, please.
-sample.chat = Chat-App
-sample.keyboard = Tastaturhelfer
-sample.drive = Cloud-Speicher
+sample.chat = die Chat-App
+sample.keyboard = der Tastaturhelfer
+sample.drive = die Cloud
 
 # When we are not sure: what we know and what we do not.
 known.title = Was wir wissen
@@ -279,15 +282,17 @@ open.busy = Ob das Programm für sich selbst oder für andere gearbeitet hat.
 open.stood_still = Worauf das Programm gewartet hat.
 open.unknown = Warum das Programm stehen geblieben ist.
 open.gap = Ein Teil dieser Aufzeichnung fehlt.
+open.no_room = Für die Aufzeichnung, die das gezeigt hätte, war kein Platz.
 next.title = Wie es weitergeht
 next.text = Sie müssen nichts tun. Der nächste Hänger wird ganz neu untersucht. Ohne Beweis sagen wir lieber, dass wir es nicht wissen, als das falsche Programm zu beschuldigen.
+next.no_room = Schaffen Sie auf der Festplatte mit Windows (meist C:) ein paar Hundert MB Platz, zum Beispiel unter Einstellungen > System > Speicher. Dann lässt sich der nächste Hänger wieder aufzeichnen.
 
 # The drawing: one bar for each program, with its name above and one of these below. Keep them short.
 bar.stood_still = stand still
 bar.somebody = Unbekannt
-bar.no_proof = zu wenig Beweise für einen Namen
+bar.no_proof = zu wenig Beweise
 bar.no_turn = kam nicht an die Reihe
-bar.disk_line = stand Schlange an der Festplatte
+bar.disk_line = stand an der Festplatte an
 bar.waited = wartete auf: {program}
 bar.more = {n} weitere in der Schlange
 bar.each = jeder wartete auf den nächsten

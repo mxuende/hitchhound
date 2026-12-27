@@ -346,6 +346,8 @@ pub const LOOKS_AT_ONCE: u64 = 3;
 pub const NOTES_PER_DAY: usize = 3;
 /// Shorter hiccups go to the history only.
 pub const NOTE_MIN_MS: u64 = 400;
+/// The same if nobody else had a part in it: true, but there is nothing to do about it.
+pub const NOTE_OWN_MS: u64 = 2_000;
 
 impl Notes {
     /// `day` = days since 1970, local. `key` = what makes two hiccups "the same culprit again".
@@ -354,7 +356,7 @@ impl Notes {
             *self = Notes { day, shown: Vec::new() };
         }
         let ok = v.sure > Sure::Unsure
-            && v.took >= NOTE_MIN_MS * 1_000_000
+            && v.took >= if v.culprit == Culprit::Itself { NOTE_OWN_MS } else { NOTE_MIN_MS } * 1_000_000
             && self.shown.len() < NOTES_PER_DAY
             && !self.shown.iter().any(|k| k == key);
         if ok {
@@ -788,7 +790,7 @@ mod tests {
 
     #[test]
     fn a_hang_gets_its_full_length_later() {
-        let h = |at, victim: &str, ms| Hiccup { at, victim: victim.into(), verdict: verdict(ms, Sure::Likely), complete: true };
+        let h = |at, victim: &str, ms| Hiccup { at, victim: victim.into(), verdict: verdict(ms, Sure::Likely), complete: true, no_room: false };
         let mut all = vec![h(100, "a.exe", 5_000), h(1_000, "a.exe", 5_000), h(1_001, "b.exe", 300)];
         assert!(grow(&mut all, "a.exe", 31_000, 1_026));
         let ms: Vec<u64> = all.iter().map(|h| h.verdict.took / 1_000_000).collect();
@@ -800,7 +802,7 @@ mod tests {
 
     #[test]
     fn the_answer_at_the_end_replaces_the_early_one() {
-        let h = |at, victim: &str, ms, sure| Hiccup { at, victim: victim.into(), verdict: verdict(ms, sure), complete: true };
+        let h = |at, victim: &str, ms, sure| Hiccup { at, victim: victim.into(), verdict: verdict(ms, sure), complete: true, no_room: false };
         let mut all = vec![h(900, "a.exe", 700, Sure::Likely), h(1_000, "a.exe", 30_000, Sure::Unsure), h(1_005, "b.exe", 300, Sure::Likely)];
         assert!(replace(&mut all, &h(1_020, "a.exe", 50_000, Sure::Certain)));
         assert_eq!((all.len(), all[1].at, all[1].verdict.sure, all[0].at), (3, 1_020, Sure::Certain, 900));
@@ -989,6 +991,9 @@ mod tests {
         assert!(n.allow(1, "c", &verdict(500, Sure::Likely)));
         assert!(!n.allow(1, "d", &verdict(500, Sure::Likely)));
         assert!(n.allow(2, "a", &verdict(500, Sure::Likely)));
+        let own = |ms| Verdict { culprit: Culprit::Itself, how: How::OwnWork, ..verdict(ms, Sure::Certain) };
+        assert!(!n.allow(2, "own", &own(1_999)) && n.shown.len() == 1, "it must not use up one of the three either");
+        assert!(n.allow(2, "own", &own(2_000)));
     }
 
     #[test]
