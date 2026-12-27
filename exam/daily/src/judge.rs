@@ -32,6 +32,10 @@ pub struct Evidence {
     pub blocker: Option<String>,
     /// Free memory as a share of all, and promised memory as a share of the limit, at the worst moment.
     pub memory: Option<(f64, f64)>,
+    /// Processor time of the frozen program, all its threads, as a share of the silence.
+    pub own: f64,
+    /// Share of the looks that found the thread waiting inside Windows for a file or a disk, not for another program.
+    pub io: f64,
     pub text: String,
 }
 
@@ -69,6 +73,8 @@ pub struct Said {
     pub by: String,
     /// The program was just being opened: no note for that.
     pub starting: bool,
+    /// Why the answer has no evidence at all. Empty = it has some.
+    pub why: String,
     pub hiccup: Hiccup,
 }
 impl Said {
@@ -144,6 +150,10 @@ pub fn said(j: &Json, clock: impl Fn(i64) -> f64) -> Said {
         after_ms: j.get("verdict_after_ms").num(),
         by: j.get("by").str().into(),
         starting: j.get("starting").bool(),
+        why: match j.get("why").str() {
+            "" if j.get("shares").arr().is_empty() && j.get("chain").arr().is_empty() => "nothing found, and no reason given".into(),
+            w => w.into(),
+        },
         hiccup: Hiccup { at: (to / 1000.0) as i64, victim: if j.get("desktop").bool() { String::new() } else { j.get("victim").get("name").str().into() }, verdict, complete: j.get("complete").bool() },
     }
 }
@@ -222,7 +232,7 @@ fn refuted(e: &Evidence, s: &Said) -> bool {
         // "Memory was short", with a quarter of it free and nothing promised beyond reason.
         (Culprit::Memory { .. }, _) => e.memory.is_some_and(|m| m.0 > 0.25 && m.1 < 0.85),
         // "It was busy itself", and it hardly ran.
-        (Culprit::Itself, How::OwnWork) => e.ran + e.ready < 0.15,
+        (Culprit::Itself, How::OwnWork) => e.ran + e.ready < 0.15 && e.own < 0.12,
         // "Somebody hogged the processor", and it did not even want to run.
         (_, How::TookProcessor) => e.ready < 0.1,
         _ => false,
@@ -354,6 +364,8 @@ mod tests {
         let mut s = line("itself", "", "Certain", 1000, 1600);
         s.hiccup.verdict.how = How::OwnWork;
         assert_eq!(natural(&calm, &s, "x.exe"), Mark::Refuted);
+        // Its other threads worked, and the window waited for them.
+        assert_eq!(natural(&Evidence { own: 0.8, ..calm.clone() }, &s, "x.exe"), Mark::Unexplained);
         s.hiccup.verdict.how = How::OwnWait;
         assert_eq!(natural(&calm, &s, "x.exe"), Mark::Unexplained);
         s.hiccup.verdict.how = How::TookProcessor;

@@ -148,16 +148,18 @@ impl Tested {
                 // Somebody double-clicks it a second time: the second copy must go away, the first must stay.
                 let log = self.dir.join("second.jsonl");
                 if let Ok(mut c) = self.run(&log) {
-                    let mut gone = false;
-                    for _ in 0..100 {
+                    let (from, mut gone) = (qpc(), false);
+                    for _ in 0..600 {
                         sleep(100);
                         if matches!(c.try_wait(), Ok(Some(_))) {
                             gone = true;
                             break;
                         }
                     }
-                    if !gone {
-                        self.said_wrong.push("a second copy stayed for 10 s".into());
+                    say(&format!("the second copy went away after {:.1} s: {gone}", ms(qpc() - from) / 1000.0));
+                    if ms(qpc() - from) > 10_000.0 {
+                        let last = std::fs::read_to_string(&log).unwrap_or_default().lines().rev().take(3).collect::<Vec<_>>().join(" / ");
+                        self.said_wrong.push(format!("a second copy stayed for {:.0} s; its log: {last}", ms(qpc() - from) / 1000.0));
                         let _ = c.kill();
                     }
                 }
@@ -358,6 +360,8 @@ fn computer(life: &Life, dir: &Path) {
     if life.level("scanner") == 1 {
         ps("Set-MpPreference -DisableRealtimeMonitoring $true");
     }
+    // What this computer needs to stay in touch with the world must not starve: it is not part of the play.
+    ps("Get-Process Runner.*, hosted-compute-agent, provjobd*, WaAppAgent, WindowsAzureGuestAgent -ErrorAction SilentlyContinue | % { $_.PriorityClass = 'High' }");
     if life.level("printer") > 0 {
         say(&format!("printer: {}", ps("Set-Service Spooler -StartupType Automatic; Start-Service Spooler; Add-PrinterPort -Name off77 -PrinterHostAddress 192.0.2.77 -ErrorAction SilentlyContinue; Add-PrinterDriver -Name 'Generic / Text Only'; Add-Printer -Name 'Kitchen printer' -DriverName 'Generic / Text Only' -PortName off77; Get-CimInstance Win32_Printer -Filter \"Name='Kitchen printer'\" | Invoke-CimMethod -MethodName SetDefaultPrinter | Out-Null; (Get-CimInstance Win32_Printer -Filter 'Default=TRUE').Name")));
     }
@@ -371,16 +375,16 @@ fn computer(life: &Life, dir: &Path) {
 }
 /// The stick is a small disk in a file. Pulling it out is what Windows calls a surprise.
 pub fn stick(dir: &Path, there: bool) {
-    let (file, script) = (dir.join("stick.vhdx"), dir.join("stick.txt"));
+    // Beside the person's folder: diskpart does not read every script's letters.
+    let near = dir.parent().unwrap_or(dir);
+    let (file, script) = (near.join("stick.vhdx"), near.join("stick.txt"));
     let new = if file.exists() { "" } else { "create partition primary\r\nformat fs=ntfs quick label=STICK\r\n" };
     let text = match (there, new.is_empty()) {
         (true, false) => format!("create vdisk file=\"{0}\" maximum=900 type=expandable\r\nselect vdisk file=\"{0}\"\r\nattach vdisk\r\n{new}assign letter=U\r\n", file.display()),
         (true, true) => format!("select vdisk file=\"{}\"\r\nattach vdisk\r\n", file.display()),
         _ => format!("select vdisk file=\"{}\"\r\ndetach vdisk\r\n", file.display()),
     };
-    // diskpart reads its script in the old code page or in UTF-16.
-    let utf16: Vec<u8> = std::iter::once(0xFEFF).chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect();
-    let _ = std::fs::write(&script, utf16);
+    let _ = std::fs::write(&script, text);
     let said = ps(&format!("diskpart /s '{}' | Select-Object -Last 3; Test-Path U:\\", script.display()));
     if said.ends_with("True") != there {
         say(&format!("the stick should be {there}: {}", said.replace(['\r', '\n'], " ")));
@@ -427,6 +431,7 @@ impl Day {
             "started twice" => vec![(total * 3 / 10, "again")],
             _ => vec![],
         };
+        let watch = Watch::new();
         if events.first().is_none_or(|e| e.1 != "start") {
             tested.start()?;
         }
@@ -441,7 +446,6 @@ impl Day {
         }
         let crew = Crew::start(&dir, life.seed, usize::from(life.level("names")), noise, other, &job)?;
         say(&format!("cast: {}", crew.list()));
-        let watch = Watch::new();
         let (stop, seen) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(vec![])));
         let t = (stop.clone(), seen.clone());
         std::thread::spawn(move || notes(t.0, t.1));
@@ -522,7 +526,7 @@ impl Day {
         let doing = |q: i64| diary.iter().rev().find(|d| d.0 <= q).map_or(String::new(), |d| d.1.clone());
         let mut silences: Vec<Silence> = vec![];
         for g in &look.gaps {
-            if g.from < start || g.from > end {
+            if g.from > end {
                 continue;
             }
             // More than one trouble at the same moment: each of them may be named.
@@ -536,6 +540,8 @@ impl Day {
                     Some(t) => t.right.extend(x.truth.right.iter().cloned()),
                 }
             }
+            // How long a dead folder holds up the window is up to Windows, and opening the dialog takes time as well.
+            let truth = truth.filter(|t| t.kind != "share-gone" || g.evidence.io >= 0.7 && ms(g.to - g.from) >= 1_000.0);
             silences.push(Silence {
                 pid: i64::from(g.w.pid),
                 name: g.name.clone(),
@@ -567,6 +573,7 @@ impl Day {
             late: look.late.iter().map(|(a, b)| ms(b - a)).collect(),
             cost,
             ours: ours.to_vec(),
+            fronts: look.fronts.into_iter().map(|(t, n)| (clock(t), n)).collect(),
             alive: look.alive.into_iter().map(|(n, v)| (n, v.into_iter().map(|(a, b)| (clock(a), clock(b))).collect())).collect(),
             off: tested.off.iter().map(|o| (clock(o.0), clock(o.1))).collect(),
             weight: std::mem::take(&mut tested.weight),

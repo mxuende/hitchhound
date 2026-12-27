@@ -38,9 +38,9 @@ const ROLES: &[&str] = &["one", "two", "three", "helper", "relay", "single", "ne
 pub const OTHER: &str = "gast";
 /// Makes the account and says whether it is there.
 pub fn other_user(dir: &Path) -> bool {
-    let secret = format!("P{:x}{:x}!a", qpc(), std::process::id());
+    let secret = format!("P{:x}!a", qpc() ^ i64::from(std::process::id()) << 20);
     std::env::set_var("DAILY_OTHER", &secret);
-    ps(&format!("net user {OTHER} $env:DAILY_OTHER /add; icacls '{}' /grant '{OTHER}:(OI)(CI)F' /Q | Out-Null; (Get-LocalUser {OTHER}).Enabled", dir.display())).contains("True")
+    ps(&format!("New-LocalUser {OTHER} -Password (ConvertTo-SecureString $env:DAILY_OTHER -AsPlainText -Force) | Out-Null; Add-LocalGroupMember Users {OTHER}; icacls '{}' /grant '{OTHER}:(OI)(CI)F' /Q | Out-Null; (Get-LocalUser {OTHER}).Enabled", dir.display())).contains("True")
 }
 /// `as ...`: starts the same program again as the other user, with our own input, and waits for it.
 pub fn as_other(args: &[String]) -> i32 {

@@ -39,6 +39,8 @@ struct Shared {
     late: Mutex<Vec<(i64, i64)>>,
     /// Which programs were there from when to when.
     alive: Mutex<HashMap<String, Vec<(i64, i64)>>>,
+    /// Who was in front since when.
+    fronts: Mutex<Vec<(i64, String)>>,
     stop: AtomicBool,
 }
 pub struct Watch(Arc<Shared>);
@@ -46,11 +48,12 @@ pub struct Seen {
     pub gaps: Vec<Gap>,
     pub late: Vec<(i64, i64)>,
     pub alive: HashMap<String, Vec<(i64, i64)>>,
+    pub fronts: Vec<(i64, String)>,
 }
 
 impl Watch {
     pub fn new() -> Watch {
-        let s = Arc::new(Shared { open: 0.into(), asked: 0.into(), gaps: Mutex::new(vec![]), seen: Mutex::new(HashMap::new()), late: Mutex::new(vec![]), alive: Mutex::default(), stop: false.into() });
+        let s = Arc::new(Shared { open: 0.into(), asked: 0.into(), gaps: Mutex::new(vec![]), seen: Mutex::new(HashMap::new()), late: Mutex::new(vec![]), alive: Mutex::default(), fronts: Mutex::default(), stop: false.into() });
         let t = s.clone();
         std::thread::spawn(move || watcher(&t));
         let t = s.clone();
@@ -74,7 +77,7 @@ impl Watch {
                 x.evidence = e.clone();
             }
         }
-        Seen { gaps: g, late: self.0.late.lock().unwrap_or_else(|e| e.into_inner()).clone(), alive: std::mem::take(&mut *self.0.alive.lock().unwrap_or_else(|e| e.into_inner())) }
+        Seen { gaps: g, late: self.0.late.lock().unwrap_or_else(|e| e.into_inner()).clone(), alive: std::mem::take(&mut *self.0.alive.lock().unwrap_or_else(|e| e.into_inner())), fronts: std::mem::take(&mut *self.0.fronts.lock().unwrap_or_else(|e| e.into_inner())) }
     }
 }
 
@@ -82,6 +85,7 @@ fn watcher(s: &Shared) {
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
     let (busy, last_from, last_to) = (wide(BUSY), wide(LAST[0]), wide(LAST[1]));
     let mut last = qpc();
+    let mut before = 0;
     while !s.stop.load(Relaxed) {
         sleep(20);
         let now = qpc();
@@ -92,6 +96,10 @@ fn watcher(s: &Shared) {
         if w.tid == 0 {
             last = qpc();
             continue;
+        }
+        if w.hwnd != before {
+            before = w.hwnd;
+            s.fronts.lock().unwrap_or_else(|e| e.into_inner()).push((now, name_of(w.pid)));
         }
         let ago = input_ago();
         let h = w.hwnd as HWND;
@@ -336,6 +344,8 @@ fn sampler(s: &Shared) {
                 disk.iter().take(3).filter(|d| d.1 > 1 << 20).map(|(n, b)| format!("{n} {} MB", b >> 20)).collect::<Vec<_>>().join(" "),
                 low.free_mb, low.promised * 100.0, after.room.fetched.wrapping_sub(b.room.fetched), chain.0
             );
+            e.own = list.iter().find(|x| x.0 == name_of(w.pid)).map_or(0.0, |x| x.1 / time);
+            e.io = states.get("executive").copied().unwrap_or(0) as f64 / n;
             e.busy = list;
         }
         s.seen.lock().unwrap_or_else(|e| e.into_inner()).insert(from, e);

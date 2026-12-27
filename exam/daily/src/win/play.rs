@@ -136,8 +136,8 @@ impl Player {
                 return None;
             }
         }
-        let Some(w) = new_window(&before, |w| class_of(w.hwnd as _).starts_with(class) && name_of(w.pid) == exe, 45) else {
-            self.trouble.push(format!("{key}: no window of {exe} appeared"));
+        let Some(w) = new_window(&before, |w| class_of(w.hwnd as _).starts_with(class) && (exe.is_empty() || name_of(w.pid) == exe), 45) else {
+            self.trouble.push(format!("{key}: no window of {exe} ({class}) appeared; new: {}", windows().iter().filter(|w| !before.iter().any(|b| b.hwnd == w.hwnd)).map(|w| format!("{} {}", name_of(w.pid), class_of(w.hwnd as _))).collect::<Vec<_>>().join(", ")));
             return None;
         };
         self.arrange(&w);
@@ -491,12 +491,12 @@ impl Player {
                 self.activity_quietly("edit-code");
             }
             "history" => {
-                let Some(w) = self.window("history", "\"C:\\Program Files\\Git\\cmd\\gitk.exe\" --all", "wish.exe", "TkTopLevel") else { return };
+                let Some(w) = self.window("history", "\"C:\\Program Files\\Git\\cmd\\gitk.exe\" --all", "", "TkTopLevel") else { return };
                 self.look_around(&w, 4);
                 self.shut("history");
             }
             "shell" => {
-                if self.window("shell", "conhost.exe powershell.exe -NoProfile", "conhost.exe", "ConsoleWindowClass").is_none() {
+                if self.window("shell", "conhost.exe powershell.exe -NoProfile", "", "ConsoleWindowClass").is_none() {
                     return;
                 }
                 for c in ["Get-ChildItem C:\\Windows\\System32 | Select-Object -First 400\n", "Get-Process | Sort-Object CPU | Format-Table Name, CPU\n", "git --version\n"] {
@@ -630,6 +630,17 @@ impl Player {
     // ---- known freezes -----------------------------------------------------------------------
 
     /// Lets it happen. `watch` tells when the window answers again.
+    /// Waits until the window in front has answered for a while, so that a freeze from before is not taken for ours.
+    fn settle(&mut self, watch: &Watch) {
+        let start = qpc();
+        let mut calm = qpc();
+        while ms(qpc() - calm) < 1_200.0 && ms(qpc() - start) < 20_000.0 {
+            if watch.silent() > 60.0 {
+                calm = qpc();
+            }
+            sleep(40);
+        }
+    }
     pub fn trouble(&mut self, index: usize, p: &Plant, watch: &Watch) {
         let (index, hold_ms) = (index, p.hold_ms);
         self.diary.push((qpc(), format!("trouble: {}", p.kind)));
@@ -670,6 +681,7 @@ impl Player {
         self.until_old("book", 11.0);
         if !p.starting {
             self.write(1);
+            self.settle(watch);
         }
         let told = self.path("told.txt");
         let from = at(qpc(), 1_300);
@@ -821,6 +833,7 @@ impl Player {
         let Some(w) = self.window(key, &line, exe, class) else { return };
         self.until_old(key, 12.0);
         to_front(&w);
+        self.settle(watch);
         let mut from = qpc();
         let second = self.second(p, from + freq() / 2, from + freq() / 2 + p.hold_ms as i64 * freq() / 1000);
         let mut truth = match p.kind {

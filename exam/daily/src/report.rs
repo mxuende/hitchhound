@@ -70,6 +70,8 @@ pub struct Day {
     pub ours: Vec<String>,
     /// Which programs were there from when to when.
     pub alive: HashMap<String, Vec<(f64, f64)>>,
+    /// Who was in front since when.
+    pub fronts: Vec<(f64, String)>,
     /// When it was not watching.
     pub off: Vec<(f64, f64)>,
     /// Every half minute, per start of the program.
@@ -144,8 +146,10 @@ impl Day {
             };
             for (what, f, more) in [("memory in KB", (|w: &Weight| w.private_kb) as fn(&Weight) -> u64, 1_500), ("handles", |w: &Weight| w.handles.into(), 15), ("windows and drawings", |w: &Weight| w.drawings.into(), 10)] {
                 let (a, b) = (middle(&f, &w[..third]), middle(&f, &w[w.len() - third..]));
-                if b > a + more {
-                    out.push(format!("grows: {what} from {a} to {b}"));
+                // The first look and the first note load what they need, once. What grows without end grows in every part.
+                let m = middle(&f, &w[third..w.len() - third]);
+                if b > a + more && b > m + more / 3 && m > a + more / 3 {
+                    out.push(format!("grows: {what} from {a} to {m} to {b}: {}", w.iter().map(|w| f(w).to_string()).collect::<Vec<_>>().join(" ")));
                 }
             }
         }
@@ -154,6 +158,11 @@ impl Day {
         }
         out.extend(self.errors.iter().filter(|e| e.contains("the helper failed") || e.contains("panicked")).map(|e| format!("crash: {e}")));
         out
+    }
+
+    fn in_front(&self, from: f64, to: f64) -> String {
+        let first = self.fronts.iter().rposition(|f| f.0 <= from).unwrap_or(0);
+        self.fronts.iter().skip(first).take_while(|f| f.0 < to).map(|f| f.1.as_str()).collect::<Vec<_>>().join(" > ")
     }
 
     pub fn print(&self) -> Verdict {
@@ -180,7 +189,7 @@ impl Day {
             println!(
                 "  {} {:>6.0} ms {} [{}] {group}: {m:?}; {truth}; answer {}{}",
                 time(x.from), x.ms(), x.name, x.doing,
-                a.map_or(format!("none ({})", self.why_not(x)), |a| format!("{} {:?} {:?}, {:.0} ms, {:.0} ms after, {}", a.who(), a.hiccup.verdict.sure, a.hiccup.verdict.how, a.to - a.from, a.after_ms, a.by)),
+                a.map_or(format!("none ({})", self.why_not(x)), |a| format!("{} {:?} {:?}, {:.0} ms, {:.0} ms after, {}{}", a.who(), a.hiccup.verdict.sure, a.hiccup.verdict.how, a.to - a.from, a.after_ms, a.by, if a.why.is_empty() { String::new() } else { format!("; EMPTY: {}", a.why) })),
                 if matches!(m, Mark::Right | Mark::Unsure | Mark::Agrees) && x.truth.is_some() { String::new() } else { format!("\n      chain {}\n      shares {}\n      evidence {}", a.map_or(String::new(), Said::chain), a.map_or(String::new(), Said::shares), x.evidence.text) }
             );
         }
@@ -188,7 +197,7 @@ impl Day {
         for (s, _) in self.said.iter().zip(&used).filter(|x| !x.1) {
             false_alarms += 1;
             let near = self.silences.iter().filter(|x| x.from < s.to && x.to > s.from).map(|x| format!("{} {:.0}", x.name, x.ms())).collect::<Vec<_>>().join(", ");
-            println!("  {} verdict without a freeze: {}{} {:.0} ms by {}: {} {:?}; chain {}; shares {}; silences then: {near}", time(s.from), s.hiccup.victim, if s.desktop { "the whole desktop" } else { "" }, s.to - s.from, s.by, s.who(), s.hiccup.verdict.sure, s.chain(), s.shares());
+            println!("  {} verdict without a freeze: {}{} {:.0} ms by {}: {} {:?}; chain {}; shares {}; silences then: {near}; in front then: {}{}", time(s.from), s.hiccup.victim, if s.desktop { "the whole desktop" } else { "" }, s.to - s.from, s.by, s.who(), s.hiccup.verdict.sure, s.chain(), s.shares(), self.in_front(s.from, s.to), if s.why.is_empty() { String::new() } else { format!("; EMPTY: {}", s.why) });
         }
 
         let count = |m: &[Mark], planted: bool| felt.iter().filter(|x| x.truth.is_some() == planted && m.contains(&worst(x, &self.said).0)).count();
@@ -220,11 +229,11 @@ impl Day {
             let moment = match n.full {
                 1 => "over a full-screen film",
                 2 => "over a presentation",
-                _ if n.typing_ms < 1_500.0 => "while typing",
+                _ if n.typing_ms < 1_500.0 => "WHILE TYPING",
                 _ => "at a quiet moment",
             };
             shown[3] += usize::from(n.full != 0 || n.typing_ms < 1_500.0);
-            println!("  a real note was on the screen at {} for {:.1} s, {moment}, during '{}' over {}{}", time(n.at), n.stayed_ms / 1000.0, n.doing, n.front, if n.took_front { ", AND TOOK THE KEYBOARD" } else { "" });
+            println!("  a real note was on the screen at {} for {:.1} s, {moment}, during '{}' over {}, last key {:.1} s before{}", time(n.at), n.stayed_ms / 1000.0, n.doing, n.front, n.typing_ms / 1000.0, if n.took_front { ", AND TOOK THE KEYBOARD" } else { "" });
         }
         self.errors.iter().for_each(|e| println!("  !! {e}"));
         let broken = self.broken();
@@ -234,14 +243,19 @@ impl Day {
         // ---- one line that can be added up ----
         let c = &self.cost;
         let planted = felt.iter().filter(|x| x.truth.is_some()).count();
+        // Answers without any evidence: how many freezes, and why.
+        let empty = |planted: bool| felt.iter().filter(|x| (!planted || x.truth.is_some()) && worst(x, &self.said).1.is_some_and(|i| !self.said[i].why.is_empty())).count();
+        let mut whys: BTreeMap<&str, usize> = BTreeMap::new();
+        self.said.iter().filter(|s| !s.why.is_empty()).for_each(|s| *whys.entry(&s.why).or_default() += 1);
+        whys.iter().for_each(|(w, n)| println!("EMPTY {n} answers: {}", w.chars().take(160).collect::<String>()));
         let after: Vec<f64> = self.said.iter().map(|s| s.after_ms).collect();
         let total = format!(
-            "TOTAL {{\"day\":\"{}\",\"minutes\":{:.1},\"felt\":{},\"starting\":{},\"planted\":{planted},\"right\":{},\"unsure\":{},\"missed\":{},\"half\":{},\"wrong_kind\":{},\"innocent\":{},\"natural\":{},\"agrees\":{},\"n_unsure\":{},\"n_missed\":{},\"unexplained\":{},\"false_alarms\":{false_alarms},\"verdicts\":{},\"notes\":{},\"notes_right\":{},\"notes_no_freeze\":{},\"real_notes\":{},\"bad_moment\":{},\"slowest_verdict_ms\":{:.0},\"cpu_own_percent\":{:.4},\"cpu_all_percent\":{:.4},\"looks\":{},\"private_kb\":{},\"working_kb\":{},\"written_mb\":{:.1},\"watcher_late\":{},\"handles\":{},\"unwatched\":{unwatched},\"broken\":{}}}",
+            "TOTAL {{\"day\":\"{}\",\"minutes\":{:.1},\"felt\":{},\"starting\":{},\"planted\":{planted},\"right\":{},\"unsure\":{},\"missed\":{},\"half\":{},\"wrong_kind\":{},\"innocent\":{},\"natural\":{},\"agrees\":{},\"n_unsure\":{},\"n_missed\":{},\"unexplained\":{},\"false_alarms\":{false_alarms},\"verdicts\":{},\"notes\":{},\"notes_right\":{},\"notes_no_freeze\":{},\"real_notes\":{},\"bad_moment\":{},\"slowest_verdict_ms\":{:.0},\"cpu_own_percent\":{:.4},\"cpu_all_percent\":{:.4},\"looks\":{},\"private_kb\":{},\"working_kb\":{},\"written_mb\":{:.1},\"watcher_late\":{},\"handles\":{},\"unwatched\":{unwatched},\"broken\":{},\"empty\":{},\"empty_planted\":{}}}",
             self.title, self.minutes, felt.len(), felt.iter().filter(|x| x.starting).count(),
             count(&[Mark::Right], true), count(&[Mark::Unsure], true), count(&[Mark::Missed], true), count(&[Mark::Half], true), count(&[Mark::WrongKind], true), count(&[Mark::Innocent], true),
             felt.len() - planted, count(&[Mark::Agrees], false), count(&[Mark::Unsure], false), count(&[Mark::Missed], false), count(&[Mark::Unexplained], false),
             self.said.len(), shown[0], shown[1], shown[2], self.seen.len(), shown[3], after.iter().copied().fold(0.0, f64::max),
-            c.own_ms / (self.minutes * 600.0), c.all_ms / (self.minutes * 600.0), c.looks, c.private_kb, c.working_kb, c.written as f64 / 1048576.0, self.late.len(), c.handles, broken.len()
+            c.own_ms / (self.minutes * 600.0), c.all_ms / (self.minutes * 600.0), c.looks, c.private_kb, c.working_kb, c.written as f64 / 1048576.0, self.late.len(), c.handles, broken.len(), empty(false), empty(true)
         );
         println!("{total}");
         Verdict { broken, wrong, total }
@@ -265,7 +279,7 @@ mod tests {
             silences: vec![s(1e5, 500.0, t("lock", "a.exe")), s(2e5, 900.0, t("lock", "a.exe")), s(3e5, 300.0, None), s(4e5, 190.0, None), s(5e5, 700.0, t("lock", "a.exe"))],
             said: vec![v(100_000, 500, "a.exe"), v(200_000, 900, "b.exe"), v(900_000, 800, "c.exe")],
             skipped: vec![], seen: vec![Seen { full: 1, ..Seen::default() }], planted: vec![(3, "lock".into(), 7e5, 8e5, 900)], activities: String::new(), errors: vec![], late: vec![], cost: Cost::default(),
-            ours: vec!["lagcam.exe".into()], alive: ["a.exe", "b.exe", "c.exe"].map(|n| (n.to_string(), vec![(0.0, 9.5e5)])).into(), off: vec![], weight: vec![], said_wrong: vec![],
+            ours: vec!["lagcam.exe".into()], alive: ["a.exe", "b.exe", "c.exe"].map(|n| (n.to_string(), vec![(0.0, 9.5e5)])).into(), fronts: vec![], off: vec![], weight: vec![], said_wrong: vec![],
         };
         let t = Json::parse(d.print().total.trim_start_matches("TOTAL ")).unwrap();
         let n = |k: &str| t.get(k).int();
@@ -285,7 +299,7 @@ mod tests {
             silences: vec![Silence { pid: 7, name: "cashbook.exe".into(), from: 1e5, to: 1.005e5, present: true, ..Silence::default() }],
             said: vec![v(100_000, "a.exe", "program", "Certain")],
             skipped: vec![], seen: vec![Seen { at: 101_500.0, ..Seen::default() }], planted: vec![], activities: String::new(), errors: vec![], late: vec![], cost: Cost::default(),
-            ours: vec!["lagcam.exe".into()], alive: [("a.exe".to_string(), vec![(0.0, 2e5)])].into(), off: vec![(-1e9, 5e3)], weight: vec![flat(1)], said_wrong: vec![],
+            ours: vec!["lagcam.exe".into()], alive: [("a.exe".to_string(), vec![(0.0, 2e5)])].into(), fronts: vec![], off: vec![(-1e9, 5e3)], weight: vec![flat(1)], said_wrong: vec![],
         };
         assert_eq!(day().broken(), Vec::<String>::new());
         let broke = |f: &dyn Fn(&mut Day)| {
@@ -304,6 +318,8 @@ mod tests {
         assert_eq!(broke(&|d| d.seen[0].full = 1), ["note over a full screen"]);
         assert_eq!(broke(&|d| (0..3).for_each(|_| d.seen.push(d.seen[0].clone()))), ["too many notes"]);
         assert_eq!(broke(&|d| d.weight = vec![flat(400)]), ["grows", "grows"]);
+        // One step up, at the first look, is no growth.
+        assert_eq!(broke(&|d| d.weight[0].iter_mut().skip(4).for_each(|w| w.handles += 17)), Vec::<String>::new());
         assert_eq!(broke(&|d| d.cost.private_kb = 11_000), ["heavy"]);
         assert_eq!(broke(&|d| d.errors.push("our program: the helper failed: exit code 3".into())), ["crash"]);
         assert_eq!(broke(&|d| d.said_wrong.push("left behind: x".into())), ["life of the program"]);
