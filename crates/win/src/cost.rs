@@ -1,6 +1,6 @@
 //! Measuring ourselves: what the running program uses, and how much the recording slows other work down.
 use crate::etw::{names, stats, Session, Stats};
-use crate::logic::{option, slowdown};
+use crate::logic::{option, ring, slowdown};
 use crate::setup::find_running;
 use crate::sys::*;
 use crate::tables::switches;
@@ -157,7 +157,7 @@ pub fn slow(args: &[String]) -> Result<Vec<String>, String> {
         }
         let began = Instant::now();
         let run = |with: bool| -> Result<f64, String> {
-            let s = if with { Some(Session::recorder(&names(false)[0])?) } else { None };
+            let s = if with { Some(Session::recorder(&names(false)[0], ring(cpus(), &[]))?) } else { None };
             std::thread::sleep(Duration::from_millis(20));
             let t = job(rounds, spin).0;
             drop(s);

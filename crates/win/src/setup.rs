@@ -1,16 +1,17 @@
 //! Asking for administrator rights exactly once: a log-on task of Windows' Task Scheduler with highest rights.
+use crate::logic::{file_name, folder_owner};
 use crate::sys::*;
 use lagcam_face::PRODUCT;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::ptr::{null, null_mut};
-use std::sync::OnceLock;
+use std::sync::Mutex;
 use windows_sys::Win32::Foundation::{LocalFree, HWND};
 use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
-use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows_sys::Win32::UI::Shell::{SHGetFolderPathW, ShellExecuteW, CSIDL_PROGRAM_FILES, CSIDL_WINDOWS};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -27,52 +28,68 @@ fn windows() -> String {
     folder(CSIDL_WINDOWS)
 }
 
-static FOLDER: OnceLock<Result<String, String>> = OnceLock::new();
 
 /// A folder only administrators can open: a recording of the whole computer is nobody else's business.
-/// Windows creates the .etl file with the rights of its folder. Made at the first hiccup, not before.
-pub fn private_folder() -> Result<String, String> {
-    FOLDER
-        .get_or_init(|| {
-            let temp = format!("{}\\Temp", windows());
-            for old in std::fs::read_dir(&temp).into_iter().flatten().flatten() {
-                let ours = old.file_name().to_string_lossy().starts_with(&format!("{PRODUCT}-")) && old.file_type().is_ok_and(|t| t.is_dir());
-                if ours {
-                    remove_folder(&old.path());
-                }
+/// Windows creates the .etl file with the rights of its folder. A new one for every use, gone with the value:
+/// so nothing depends on what became of the last one.
+pub struct Folder(PathBuf);
+
+/// Could not be deleted yet, perhaps a virus scanner was reading. Tried again by `sweep`.
+static LEFT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+impl Folder {
+    pub fn new() -> Result<Folder, String> {
+        let folder = format!("{}\\Temp\\{PRODUCT}-{}-{}", windows(), std::process::id(), qpc());
+        unsafe {
+            let mut sd = null_mut();
+            let rules = wide("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(rules.as_ptr(), 1, &mut sd, null_mut()) == 0 {
+                return Err(format!("folder rights: {}", why(last_error())));
             }
-            let folder = format!("{temp}\\{PRODUCT}-{}-{}", std::process::id(), qpc());
-            unsafe {
-                let mut sd = null_mut();
-                let rules = wide("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
-                if ConvertStringSecurityDescriptorToSecurityDescriptorW(rules.as_ptr(), 1, &mut sd, null_mut()) == 0 {
-                    return Err(format!("folder rights: {}", why(last_error())));
-                }
-                let a = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 };
-                let ok = CreateDirectoryW(wide(&folder).as_ptr(), &a);
-                let e = last_error();
-                LocalFree(sd);
-                if ok == 0 {
-                    return Err(format!("{folder}: {}", why(e)));
-                }
+            let a = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 };
+            let ok = CreateDirectoryW(wide(&folder).as_ptr(), &a);
+            let e = last_error();
+            LocalFree(sd);
+            if ok == 0 {
+                return Err(format!("{folder}: {}", why(e)));
             }
-            Ok(folder)
-        })
-        .clone()
+        }
+        Ok(Folder(folder.into()))
+    }
+    pub fn file(&self, name: &str) -> String {
+        self.0.join(name).to_string_lossy().into_owned()
+    }
 }
 
-fn remove_folder(p: &Path) {
+impl Drop for Folder {
+    fn drop(&mut self) {
+        if !remove_folder(&self.0) {
+            LEFT.lock().unwrap_or_else(|e| e.into_inner()).push(self.0.clone());
+        }
+    }
+}
+
+/// True when it is gone. Only what we put there is deleted.
+fn remove_folder(p: &Path) -> bool {
     for f in std::fs::read_dir(p).into_iter().flatten().flatten() {
         if f.path().extension().is_some_and(|e| e == "etl" || e == "xml") {
             let _ = std::fs::remove_file(f.path());
         }
     }
-    let _ = std::fs::remove_dir(p);
+    std::fs::remove_dir(p).is_ok() || !p.exists()
 }
 
-pub fn clean_up() {
-    if let Some(Ok(f)) = FOLDER.get() {
-        remove_folder(Path::new(f));
+/// Deletes what we could not delete before and what copies of us that were killed have left behind.
+/// The folder of a copy that is still running (a test beside the installed program) stays.
+pub fn sweep() {
+    LEFT.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| !remove_folder(p));
+    let me = std::env::current_exe().map(|p| file_name(&p.to_string_lossy()).to_string()).unwrap_or_default();
+    let alive = |pid| open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).and_then(|h| process_path(&h)).is_some_and(|p| file_name(&p).eq_ignore_ascii_case(&me));
+    for old in std::fs::read_dir(format!("{}\\Temp", windows())).into_iter().flatten().flatten() {
+        let owner = folder_owner(&old.file_name().to_string_lossy(), PRODUCT);
+        if owner.is_some_and(|pid| !alive(pid)) && old.file_type().is_ok_and(|t| t.is_dir()) {
+            remove_folder(&old.path());
+        }
     }
 }
 
@@ -115,7 +132,8 @@ fn task_xml(user: &str, exe: &str, at_logon: bool) -> String {
 
 /// (Re)writes the task. It always allows a start by hand without a question; `at_logon` is the user's tick mark.
 pub fn write_task(at_logon: bool) -> Result<(), String> {
-    let file = format!("{}\\task.xml", private_folder()?);
+    let folder = Folder::new()?;
+    let file = folder.file("task.xml");
     let xml = task_xml(&me(), &target().to_string_lossy(), at_logon);
     let bytes: Vec<u8> = [0xFEFFu16].into_iter().chain(xml.encode_utf16()).flat_map(u16::to_le_bytes).collect();
     std::fs::write(&file, bytes).map_err(|e| format!("{file}: {e}"))?;

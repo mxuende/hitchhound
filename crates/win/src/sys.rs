@@ -111,6 +111,17 @@ pub fn privilege(name: &str) -> bool {
     }
 }
 
+pub fn cpus() -> u32 {
+    std::thread::available_parallelism().map_or(8, |n| n.get() as u32)
+}
+
+/// Free space on the disk where `file` lies.
+pub fn free_bytes(file: &str) -> Option<u64> {
+    let folder = file.rsplit_once('\\')?.0;
+    let mut n = 0;
+    (unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(wide(folder).as_ptr(), &mut n, null_mut(), null_mut()) } != 0).then_some(n)
+}
+
 pub fn open_process(pid: u32, access: u32) -> Option<Handle> {
     let h = unsafe { OpenProcess(access, 0, pid) };
     (!h.is_null()).then_some(Handle(h))

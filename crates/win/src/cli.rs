@@ -2,7 +2,8 @@
 use crate::etw::{self, names, Session};
 use crate::explain;
 use crate::hub::{self, Cfg, Hub};
-use crate::logic::{file_name, known_text, option, quote, recording_of, verdict_json, Asked};
+use crate::logic::{file_name, known_text, option, quote, recording_of, ring, verdict_json, Asked, Ring};
+use crate::setup::Folder;
 use crate::sys::*;
 use crate::{cost, setup, tables, tray};
 use lagcam_core::model::Kind;
@@ -26,6 +27,8 @@ watch [--log f.jsonl] [--seconds N]   the whole program without windows; prints 
       [--always] [--no-limit] [--detector win32k|heartbeat|ask|both|all]
 record --seconds N --out x.etl        save what the memory ring holds after N seconds; names go to x.etl.names
        [--load]                       meanwhile keep all processors busy with short work that waits for each other
+       [--ring-kb N] [--buffer-kb N]  record, watch: another size of the memory, to lose events on purpose;
+                                      give explain the same --ring-kb
 explain x.etl [--stalls s.json]       one JSON line per stall; without stalls: what the recording holds
 cost --seconds N [--always] [--load]  what the program itself uses, with --load on a busy computer
 slowdown --pairs N                    how much the recording slows other work down";
@@ -85,13 +88,14 @@ fn alone() -> Result<Handle, String> {
 /// J lines go to the log, H lines to the history.
 fn analyze(args: &[String]) -> Result<Vec<String>, String> {
     let known = tables::known(); // first, before more programs end
-    let (file, lost) = (args.first().ok_or("no file")?, args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0));
+    let file = args.first().ok_or("no file")?;
+    let lost = [1, 2].map(|i| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(0));
     let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
     let size = bytes.len();
-    let r = explain::open(&bytes, &known, lost)?;
+    let r = explain::open(&bytes, &known, lost, args.get(3).and_then(|s| s.parse().ok()))?;
     drop(bytes);
     let mut out = Vec::new();
-    for (n, spec) in args.iter().skip(2).enumerate() {
+    for (n, spec) in args.iter().skip(4).enumerate() {
         let f: Vec<&str> = spec.splitn(5, ':').collect();
         let num = |i: usize| f.get(i).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
         let a = Asked { pid: num(0) as u32, tid: num(1) as u32, from: num(2), to: num(3) };
@@ -117,7 +121,7 @@ fn full(path: &str) -> Result<String, String> {
 
 fn record(args: &[String]) -> Result<Vec<String>, String> {
     let out = full(option(args, "--out").ok_or("where to? record --seconds 10 --out x.etl")?)?;
-    let s = Session::recorder(&names(false)[0])?;
+    let s = Session::recorder(&names(false)[0], my_ring(args))?;
     let start = etw::stats(&names(false)[0]).unwrap_or_default();
     ready();
     let started = qpc();
@@ -157,29 +161,34 @@ fn check() -> Result<Vec<String>, String> {
         return Err("Windows only lets administrators record: start this from an administrator prompt.".into());
     }
     let [ring, delays] = names(false);
-    let s = Session::recorder(&ring)?;
+    let s = Session::recorder(&ring, my_ring(&[]))?;
     let d = Session::delays(&delays)?;
     let reader = etw::listen(&delays)?;
     for _ in 0..50 {
         std::thread::sleep(Duration::from_millis(10)); // each of these is a wait and a wake-up the recording must contain
     }
-    let file = format!("{}\\check.etl", setup::private_folder()?);
+    let folder = Folder::new()?;
+    let file = folder.file("check.etl");
     let saved = s.save(&file).map_err(|e| e.text);
     drop((s, d));
     let _ = reader.join();
     let read = saved.and_then(|saved| {
         let bytes = std::fs::read(&file).map_err(|e| e.to_string())?;
-        explain::open(&bytes, &tables::known(), saved.stats.lost)
+        explain::open(&bytes, &tables::known(), [0, saved.stats.lost], None)
     });
-    setup::clean_up();
+    drop(folder);
     let r = read?;
     let me = unsafe { GetCurrentThreadId() };
-    let mine = r.trace.events.iter().filter(|e| matches!(e.kind, Kind::Switch { next, .. } if next == me)).count();
+    let mine = r.r.trace.events.iter().filter(|e| matches!(e.kind, Kind::Switch { next, .. } if next == me)).count();
     let what = explain::summary(&r);
     if mine < 40 {
         return Err(format!("the recording works but shows only {mine} of 50 expected switches to our own thread: {{{what}}}"));
     }
     Ok(vec!["ok: this computer can record".into(), format!("{{{what}}}")])
+}
+
+fn my_ring(args: &[String]) -> Ring {
+    ring(cpus(), args)
 }
 
 fn ready() {
@@ -231,11 +240,13 @@ fn settings(args: &[String], real: bool) -> Result<Cfg, String> {
         win32k: matches!(which, "win32k" | "both" | "all"),
         heartbeat: matches!(which, "heartbeat" | "both" | "all"),
         ask: matches!(which, "ask" | "all"),
+        ring: my_ring(args),
         fake: option(args, "--fake").map(str::to_string),
     })
 }
 
 fn watch(args: &[String]) -> Result<Vec<String>, String> {
+    setup::sweep();
     let hub = Hub::new(settings(args, false)?);
     *HUB.lock().unwrap_or_else(|e| e.into_inner()) = Some(hub.clone());
     let hwnd = hub::window(Some(proc));
@@ -248,6 +259,6 @@ fn watch(args: &[String]) -> Result<Vec<String>, String> {
     ready();
     tray::pump();
     drop(running);
-    setup::clean_up();
+    setup::sweep();
     Ok(vec![])
 }

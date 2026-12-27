@@ -1,5 +1,5 @@
 //! Windows' own event recorder: the memory ring nobody reads, and the tiny session that reports frozen windows.
-use crate::logic::{delay_event, Found};
+use crate::logic::{delay_event, Found, Ring};
 use crate::sys::{freq, last_error, wide, why};
 use lagcam_face::PRODUCT;
 use std::ffi::c_void;
@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::Mutex;
 use std::thread::JoinHandle;
 use windows_sys::core::GUID;
+use windows_sys::Win32::Foundation::ERROR_DISK_FULL;
 use windows_sys::Win32::System::Diagnostics::Etw::*;
 use windows_sys::Win32::System::Threading::SetEvent;
 
@@ -19,12 +20,6 @@ pub fn names(real: bool) -> [String; 2] {
     ["Recorder", "Delays"].map(|n| format!("{PRODUCT}{test} {n}"))
 }
 
-/// A look must reach back over a freeze of 5 s (then Windows calls the window hung) and the second until we
-/// check. Measured on 4 processors at 44,000 switches a second: 16 MB held 5.3 s, so 24 MB should hold 8 s.
-/// More processors make more events, but with the delay session we stay under 32 MB.
-fn ring_kb(cpus: u32) -> u32 {
-    (cpus * 6 * 1024).clamp(24 * 1024, 32 * 1024 - 256)
-}
 /// Practically never: nobody is there to feel a freeze. (0 would mean Windows' default of one second.)
 pub const AWAY_FLUSH_S: u32 = 3600;
 const FLAGS: u32 = EVENT_TRACE_FLAG_CSWITCH
@@ -125,16 +120,13 @@ impl Session {
     }
 
     /// The memory ring. Nobody reads it; when it is full Windows overwrites the oldest buffer.
-    pub fn recorder(name: &str) -> Result<Session, String> {
-        let cpus = std::thread::available_parallelism().map_or(8, |n| n.get() as u32);
-        // Every processor fills its own buffer, so many processors need smaller ones to share the ring fairly.
-        let kb = if cpus > 32 { 64 } else { 128 };
+    pub fn recorder(name: &str, ring: Ring) -> Result<Session, String> {
         Session::start(name, |p| {
             p.LogFileMode = EVENT_TRACE_BUFFERING_MODE | EVENT_TRACE_SYSTEM_LOGGER_MODE | EVENT_TRACE_STOP_ON_HYBRID_SHUTDOWN;
             p.EnableFlags = FLAGS;
-            p.BufferSize = kb;
-            p.MinimumBuffers = ring_kb(cpus) / kb;
-            p.MaximumBuffers = ring_kb(cpus) / kb;
+            p.BufferSize = ring.buffer_kb;
+            p.MinimumBuffers = ring.kb / ring.buffer_kb;
+            p.MaximumBuffers = ring.kb / ring.buffer_kb;
         })
         .map(|s| s.0)
         .map_err(|rc| match rc {
@@ -190,11 +182,16 @@ impl Session {
             }
             let rc = control(&self.name, &mut x, code);
             let bytes = std::fs::metadata(file).map_or(0, |m| m.len());
-            if bytes > 0 {
+            // An error with a file means a torn file. What is missing can be anywhere in it, so it is worthless.
+            if bytes > 0 && rc == 0 {
                 return Ok(Saved { how, rc, bytes, stats: stats(&self.name).unwrap_or_default() });
             }
-            tried += &format!("ControlTraceW({how}, {file}) returned {}, file size 0. ", why(rc));
+            tried += &format!("ControlTraceW({how}, {file}) returned {}, file size {bytes}. ", why(rc));
+            let _ = std::fs::remove_file(file);
             last = rc;
+            if rc == ERROR_DISK_FULL {
+                break;
+            }
         }
         Err(SaveError { rc: last, text: tried })
     }
@@ -252,6 +249,7 @@ pub fn listen(name: &str) -> Result<JoinHandle<()>, String> {
                 let h = PROCESSTRACE_HANDLE { Value: value };
                 ProcessTrace(&h, 1, null(), null());
                 CloseTrace(h);
+                SetEvent(BELL.load(Ordering::Relaxed)); // if this was not us, somebody ended our session
             })
             .map_err(|e| e.to_string())
     }

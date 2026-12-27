@@ -294,10 +294,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_CHOICE => chosen(),
         // Windows does not wait for us after this message, so stop recording inside it.
         WM_ENDSESSION if w != 0 => {
+            with(|a| a.hub.quit()); // first, or it would notice the end and start again
             for n in names(true) {
                 crate::etw::stop(&n);
             }
-            setup::clean_up();
         }
         WM_DESTROY => {
             icon(hwnd, NIM_DELETE);
@@ -319,6 +319,7 @@ pub fn run(cfg: Cfg) -> Result<(), String> {
         poke();
         return Ok(());
     }
+    setup::sweep();
     let hub = Hub::new(cfg);
     let settings = Settings::load();
     let lang = settings.lang;
@@ -340,7 +341,7 @@ pub fn run(cfg: Cfg) -> Result<(), String> {
     pump();
     note::close();
     drop(running);
-    setup::clean_up();
+    setup::sweep();
     Ok(())
 }
 

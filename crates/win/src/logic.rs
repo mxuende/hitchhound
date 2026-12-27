@@ -401,6 +401,34 @@ pub fn option<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     })
 }
 
+/// A look must reach back over a freeze of 5 s (then Windows calls the window hung) and the second until we
+/// check. Measured on 4 processors at 44,000 switches a second: 16 MB held 5.3 s, so 24 MB should hold 8 s.
+/// More processors make more events, but with the delay session we stay under 32 MB.
+pub fn ring_kb(cpus: u32) -> u32 {
+    (cpus * 6 * 1024).clamp(24 * 1024, 32 * 1024 - 256)
+}
+
+/// Size of the ring and of one buffer in KB.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ring {
+    pub kb: u32,
+    pub buffer_kb: u32,
+}
+
+/// Every processor fills its own buffer, so many processors need smaller ones to share the ring fairly.
+/// `--ring-kb` and `--buffer-kb` are for tests that lose events on purpose.
+pub fn ring(cpus: u32, args: &[String]) -> Ring {
+    let n = |name: &str, or: u32| option(args, name).and_then(|s| s.parse().ok()).unwrap_or(or);
+    Ring { kb: n("--ring-kb", ring_kb(cpus)).clamp(64, 32 * 1024), buffer_kb: n("--buffer-kb", if cpus > 32 { 64 } else { 128 }).clamp(4, 1024) }
+}
+
+/// Our folders are called PRODUCT-<process>-<clock>. Which process made this one? None = not ours.
+pub fn folder_owner(name: &str, product: &str) -> Option<u32> {
+    let (pid, clock) = name.strip_prefix(product)?.strip_prefix('-')?.split_once('-')?;
+    clock.parse::<u64>().ok()?;
+    pid.parse().ok()
+}
+
 /// Whose recording a command starts and must end: the program's own (true), the tests' (false) or none.
 /// The helper `analyze` has none: if it falls over a damaged file, the recording of its parent goes on.
 pub fn recording_of(command: Option<&str>) -> Option<bool> {
@@ -569,6 +597,19 @@ mod tests {
         assert_eq!(known_text(&known_read(&known_text(&k))), known_text(&k));
         assert!(known_text(&k).lines().count() == 4);
         assert!(known_read("p\t1\nt\tx\t2\n\nd\t1\t2").processes.is_empty());
+    }
+
+    #[test]
+    fn folders_and_ring_sizes() {
+        assert_eq!(folder_owner("X-12-345", "X"), Some(12));
+        for other in ["X", "X-12", "X-12-", "X-a-1", "Xy-12-345", "X-12-3-4", "X-backup-2024"] {
+            assert_eq!(folder_owner(other, "X"), None, "{other}");
+        }
+        let args = |s: &str| s.split(' ').map(str::to_string).collect::<Vec<_>>();
+        assert_eq!(ring(4, &[]), Ring { kb: 24 * 1024, buffer_kb: 128 });
+        assert_eq!(ring(64, &[]), Ring { kb: 32 * 1024 - 256, buffer_kb: 64 });
+        assert_eq!(ring(4, &args("--ring-kb 64 --buffer-kb 4")), Ring { kb: 64, buffer_kb: 4 });
+        assert_eq!(ring(4, &args("--ring-kb 999999 --buffer-kb 0")), Ring { kb: 32 * 1024, buffer_kb: 4 });
     }
 
     #[test]

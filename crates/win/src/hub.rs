@@ -4,6 +4,7 @@
 //! decisions), and Windows' delay-report reader. All three sleep without a timer when nobody uses the computer.
 use crate::etw::{self, Session, Stats, BELL, QUEUE};
 use crate::logic::*;
+use crate::setup::Folder;
 use crate::sys::*;
 use lagcam_face::{Hiccup, PRODUCT};
 use std::fs::File;
@@ -57,6 +58,7 @@ pub struct Cfg {
     pub win32k: bool,
     pub heartbeat: bool,
     pub ask: bool,
+    pub ring: Ring,
     /// Test only: use this recording instead of the ring.
     pub fake: Option<String>,
 }
@@ -95,7 +97,7 @@ pub struct Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        unsafe { SetEvent(self.hub.s.quit.0) };
+        self.hub.quit();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -110,14 +112,36 @@ struct Sessions {
 
 impl Sessions {
     fn start(cfg: &Cfg) -> Result<Sessions, String> {
-        let rec = Session::recorder(&cfg.sessions[0])?;
-        let (mut delays, mut reader) = (None, None);
+        let mut s = Sessions { rec: Session::recorder(&cfg.sessions[0], cfg.ring)?, delays: None, reader: None };
         if cfg.win32k {
-            let d = Session::delays(&cfg.sessions[1])?;
-            reader = Some(etw::listen(&cfg.sessions[1])?);
-            delays = Some(d);
+            s.start_delays(cfg)?;
         }
-        Ok(Sessions { rec, delays, reader })
+        Ok(s)
+    }
+
+    fn start_delays(&mut self, cfg: &Cfg) -> Result<(), String> {
+        self.delays = None; // ends the reader
+        if let Some(r) = self.reader.take() {
+            let _ = r.join();
+        }
+        let d = Session::delays(&cfg.sessions[1])?;
+        self.reader = Some(etw::listen(&cfg.sessions[1])?);
+        self.delays = Some(d);
+        Ok(())
+    }
+
+    /// Other tools can end our sessions. Starts again what is missing; says what that was.
+    fn revive(&mut self, cfg: &Cfg) -> Result<[bool; 2], String> {
+        let gone = [etw::stats(&cfg.sessions[0]).is_none(), cfg.win32k && etw::stats(&cfg.sessions[1]).is_none()];
+        if gone[0] {
+            let new = Session::recorder(&cfg.sessions[0], cfg.ring)?;
+            // Dropping the old one would end the new one: they have the same name.
+            std::mem::forget(std::mem::replace(&mut self.rec, new));
+        }
+        if gone[1] {
+            self.start_delays(cfg)?;
+        }
+        Ok(gone)
     }
 }
 
@@ -162,6 +186,10 @@ impl Hub {
         Ok(Running { hub: self.clone(), thread: Some(thread) })
     }
 
+    /// Ends the watch thread, which ends the recording. For the moment when Windows goes down and nobody can wait.
+    pub fn quit(&self) {
+        unsafe { SetEvent(self.s.quit.0) };
+    }
     pub fn pause(&self, on: bool) {
         self.s.paused.store(on, Relaxed);
         unsafe { SetEvent(self.s.wake.0) };
@@ -244,14 +272,17 @@ struct Watch {
     /// Freezes already dealt with: thread, end, and whether it was still going on.
     done: Vec<(u32, u64, bool)>,
     limits: Limits,
-    leftovers: Vec<String>,
+    /// What Windows had lost when we last looked.
+    lost: u64,
+    /// When we last made sure that both sessions still run.
+    checked: Option<u64>,
 }
 
 impl Watch {
     fn new(hub: Hub, hwnd: isize, sessions: Option<Sessions>) -> Watch {
         let mut limits = Limits::default();
         limits.off = hub.cfg.no_limit;
-        Watch { hub, hwnd, sessions, state: State::Away, last: 0, beats: 0, fronts: vec![], asked: false, done: vec![], limits, leftovers: vec![] }
+        Watch { hub, hwnd, sessions, state: State::Away, last: 0, beats: 0, fronts: vec![], asked: false, done: vec![], limits, lost: 0, checked: None }
     }
 
     fn run(mut self) {
@@ -268,12 +299,18 @@ impl Watch {
                     self.follow_pause();
                     self.state = if self.sessions.is_some() { State::Busy } else { State::Away };
                 }
-                2 => self.consider(),
+                2 => {
+                    self.check();
+                    self.consider();
+                }
                 3 if self.state == State::Busy => self.beat(),
                 3 => self.state = State::Away,
                 _ => break,
             }
             if self.state != before {
+                if self.state == State::Busy {
+                    self.check();
+                }
                 self.enter(timer.0);
             }
         }
@@ -285,7 +322,7 @@ impl Watch {
         match self.state {
             State::Busy => {
                 self.beats = 0;
-                flush(1);
+                flush(1); // `check` has made sure that there is something to flush
                 wait(BEAT_MS, BEAT_MS);
             }
             State::Quiet => {
@@ -306,11 +343,35 @@ impl Watch {
         match (self.hub.paused(), self.sessions.is_some()) {
             (true, true) => self.sessions = None,
             (false, false) => match Sessions::start(&self.hub.cfg) {
-                Ok(s) => self.sessions = Some(s),
+                Ok(s) => (self.sessions, self.lost) = (Some(s), 0),
                 Err(e) => self.hub.cfg.log(&format!("{{\"t\":\"error\",\"text\":{}}}", quote(&e))),
             },
             _ => {}
         }
+    }
+
+    /// Do our sessions still run? At most every 10 s, so that a fight with another tool stays cheap.
+    fn check(&mut self) {
+        let now = awake_clock_ms();
+        if self.hub.cfg.fake.is_some() || self.checked.is_some_and(|t| now.saturating_sub(t) < 10_000) {
+            return;
+        }
+        let Some(s) = &mut self.sessions else { return };
+        self.checked = Some(now);
+        let text = match s.revive(&self.hub.cfg) {
+            Ok([false, false]) => return,
+            Ok([rec, delays]) => {
+                if rec {
+                    self.lost = 0;
+                }
+                if let (true, Some(d)) = (delays, &s.delays) {
+                    d.flush_every(if self.state == State::Away { etw::AWAY_FLUSH_S } else { 1 });
+                }
+                format!("somebody ended our recording (recorder: {rec}, reports: {delays}); started again")
+            }
+            Err(e) => format!("somebody ended our recording and it does not start again: {e}"),
+        };
+        self.hub.cfg.log(&format!("{{\"t\":\"error\",\"text\":{}}}", quote(&text)));
     }
 
     fn beat(&mut self) {
@@ -344,6 +405,7 @@ impl Watch {
         if self.beats % 10 != 0 {
             return;
         }
+        self.check();
         self.flush();
         let hung = self.look_for_hung();
         if !hung && !self.hub.cfg.always && input_ago_ms() > QUIET_MS {
@@ -452,13 +514,13 @@ impl Watch {
 
     /// Saves the ring and hands it to a helper.
     fn look(&mut self, found: Vec<Found>) {
-        self.leftovers.retain(|p| std::fs::remove_file(p).is_err());
+        crate::setup::sweep();
         let started = qpc();
         let saved = match &self.hub.cfg.fake {
-            Some(f) => Ok((f.clone(), Stats::default())),
+            Some(f) => Ok((None, f.clone(), Stats::default())),
             None => self.save(),
         };
-        let (file, stats) = match saved {
+        let (folder, file, stats) = match saved {
             Ok(x) => x,
             Err(e) => {
                 self.hub.cfg.log(&format!("{{\"t\":\"error\",\"text\":{}}}", quote(&e)));
@@ -466,17 +528,13 @@ impl Watch {
             }
         };
         let saved_ms = qpc_ms(qpc() - started, freq());
-        if self.hub.cfg.fake.is_none() {
-            self.leftovers.push(file.clone()); // tried again before the next look if the helper could not delete it
-        }
+        let lost = [std::mem::replace(&mut self.lost, stats.lost), stats.lost];
         let (hub, hwnd) = (self.hub.clone(), self.hwnd);
         self.hub.s.busy.store(true, Relaxed);
         let spawned = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
             unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
-            helper(&hub, hwnd, &file, &stats, saved_ms, &found);
-            if hub.cfg.fake.is_none() {
-                let _ = std::fs::remove_file(&file);
-            }
+            helper(&hub, hwnd, &file, lost, saved_ms, &found);
+            drop(folder); // and the recording in it
             hub.s.busy.store(false, Relaxed);
             trim();
         });
@@ -485,11 +543,16 @@ impl Watch {
         }
     }
 
-    fn save(&mut self) -> Result<(String, Stats), String> {
+    fn save(&mut self) -> Result<(Option<Folder>, String, Stats), String> {
         let Some(s) = &self.sessions else { return Err("paused".into()) };
-        let file = format!("{}\\{}.etl", crate::setup::private_folder()?, qpc());
+        let folder = Folder::new()?;
+        let file = folder.file("look.etl");
+        let need = (self.hub.cfg.ring.kb as u64 + 64 * 1024) * 1024;
+        if free_bytes(&file).is_some_and(|b| b < need) {
+            return Err("the system disk is full: no room for a recording".into());
+        }
         match s.rec.save(&file) {
-            Ok(saved) => Ok((file, saved.stats)),
+            Ok(saved) => Ok((Some(folder), file, saved.stats)),
             Err(e) => {
                 if e.rc == ERROR_WMI_INSTANCE_NOT_FOUND {
                     self.sessions = None; // another tool stopped our session: begin again
@@ -517,10 +580,10 @@ fn found_json(f: &Found) -> String {
 
 /// The heavy part runs in a second process of our own at low priority: it uses a few hundred MB for a second,
 /// and when it ends Windows has every byte back. A damaged recording cannot take the main program down either.
-fn helper(hub: &Hub, hwnd: isize, file: &str, stats: &Stats, saved_ms: u64, found: &[Found]) {
+fn helper(hub: &Hub, hwnd: isize, file: &str, lost: [u64; 2], saved_ms: u64, found: &[Found]) {
     let run = || -> Result<String, String> {
         let mut c = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-        c.arg("analyze").arg(file).arg(stats.lost.to_string());
+        c.arg("analyze").arg(file).args(lost.map(|n| n.to_string())).arg(hub.cfg.ring.kb.to_string());
         c.args(found.iter().map(|f| format!("{}:{}:{}:{}:{}", f.pid, f.tid, f.from, f.to, f.name)));
         c.stdin(std::process::Stdio::null()).creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
         let out = c.output().map_err(|e| e.to_string())?;
