@@ -606,3 +606,37 @@ fn windows_without_a_single_driver_routine_is_blind_for_drivers() {
         assert_eq!((name(&v.culprit).as_str(), v.sure), ("itself", if seen { Certain } else { Unsure }), "{v:#?}");
     }
 }
+
+#[test]
+fn we_are_never_the_answer() {
+    use lagcam_core::explain_for;
+    // our question to the window wakes it: it looks as if the window had waited for us
+    let play = |ours: &str, victim: &str, us: Pid| {
+        let mut d = Draw::new(2);
+        let (app, we) = (d.program(victim), d.program(ours));
+        d.run(0, app, 0.0, 1.0, WAIT).run(1, we, 0.5, 401.0, WAIT).wake(400.0, app, we).run(0, app, 400.1, 403.0, WAIT);
+        let us = if us == 1 { d.trace.threads[&we].pid } else { us };
+        let mut t = d.trace();
+        t.events.push(Event { t: ms(500.0), kind: Kind::Wake { target: 1, by: Waker::Interrupt } });
+        check(&explain_for(&t, &Stall { victim: app, from: ms(1.0), to: ms(401.0) }, us))
+    };
+    // somebody else with the same story is named
+    expect(&play("other.exe", "app.exe", 0), "other.exe", How::HeldLock, Likely);
+    expect(&play("lagcamera.exe", "app.exe", 0), "lagcamera.exe", How::HeldLock, Likely);
+    for (name, us) in [("lagcam.exe", 0), ("Hitchhound.exe", 0), ("hitchhound (1).exe", 0), ("lagcam-linux", 0), ("renamed.exe", 1)] {
+        let v = play(name, "app.exe", us);
+        assert!(v.sure == Unsure && v.culprit == Culprit::Unknown && v.chain.is_empty(), "{name}: {v:#?}");
+    }
+    // our own thread stood still because it was busy itself: that is no freeze of anybody else
+    let mut d = Draw::new(2);
+    let we = d.program("lagcam.exe");
+    d.run(0, we, 0.0, 500.0, WAIT);
+    let v = d.ask(we, 1.0, 499.0);
+    assert!(v.sure == Unsure && v.culprit == Culprit::Unknown, "{v:#?}");
+    // but whoever keeps our own thread off the processors is named
+    let mut d = Draw::new(2);
+    let (we, hog) = (d.program("lagcam.exe"), d.program("hog.exe"));
+    let hog2 = d.thread(hog);
+    d.run(0, we, 0.0, 5.0, READY).run(0, hog, 5.0, 405.0, READY).run(1, hog2, 4.0, 420.0, READY).run(0, we, 405.0, 410.0, WAIT);
+    expect(&d.ask(we, 5.0, 405.0), "hog.exe", How::TookProcessor, Certain);
+}

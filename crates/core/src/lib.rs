@@ -12,8 +12,13 @@ use std::collections::HashMap;
 /// A wait that began in the stall may be ended a little after it.
 const AFTERMATH: Ns = 2_000_000_000;
 
-/// Who froze `stall.victim`?
+/// Who froze `stall.victim`? Never says that we did it ourselves: Hitchhound is known by its name here.
 pub fn explain(trace: &Trace, stall: &Stall) -> Verdict {
+    explain_for(trace, stall, 0)
+}
+
+/// The same for whoever knows our process number (0: nobody). A program file can be renamed, a running process cannot.
+pub fn explain_for(trace: &Trace, stall: &Stall, us: Pid) -> Verdict {
     let took = stall.to.saturating_sub(stall.from);
     let nobody = Verdict { culprit: Culprit::Unknown, how: How::Unknown, sure: Sure::Unsure, chain: vec![], shares: vec![], took };
     if took == 0 || trace.events.is_empty() {
@@ -31,7 +36,25 @@ pub fn explain(trace: &Trace, stall: &Stall) -> Verdict {
     let ix = Index::new(trace, stall.to.saturating_add(AFTERMATH));
     let Some(victim) = ix.by_tid.get(&stall.victim).copied().filter(|_| stall.victim != 0) else { return nobody };
     let b = Blame::new(&ix, victim, stall.from, stall.to);
-    judge(&ix, &b, victim, nobody, stall)
+    let v = judge(&ix, &b, victim, nobody.clone(), stall);
+    let ours = |p: Prog| {
+        let p = &ix.programs[p as usize];
+        is_ours(&p.name) || us != 0 && p.threads.iter().any(|t| ix.threads[*t as usize].pid == us)
+    };
+    let named = match &v.culprit {
+        Culprit::Itself => ours(ix.prog(victim)),
+        Culprit::Program { name, .. } => ix.programs.iter().enumerate().any(|(i, p)| p.name == *name && ours(i as Prog)),
+        _ => false,
+    };
+    // Nobody ever waits for us: we ask, we never answer. A chain that leads through us has lost its way there.
+    let through = v.chain.iter().any(|l| matches!(l.how, How::SlowAnswer | How::HeldLock) && ix.programs.iter().enumerate().any(|(i, p)| p.name == l.on && ours(i as Prog)));
+    if named || through { Verdict { shares: v.shares, ..nobody } } else { v }
+}
+
+/// `hitchhound.exe`, `lagcam.exe`, `lagcam-linux`, `Hitchhound (1).exe`, but not `lagcamera.exe`.
+fn is_ours(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["hitchhound", "lagcam"].iter().any(|n| name.strip_prefix(n).is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric())))
 }
 
 fn culprit(ix: &Index, b: &Blame, who: Actor, me: Prog) -> Culprit {
