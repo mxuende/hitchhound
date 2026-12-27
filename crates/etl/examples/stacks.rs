@@ -597,7 +597,8 @@ mod real {
         wakes: Vec<(u64, u32, u32)>,
         stacks: HashMap<(u64, u32), Vec<u64>>,
         samples: Vec<(u64, u32)>,
-        owner: HashMap<u32, u32>,
+        /// whose thread it is, from when on: Windows gives the numbers of ended threads to new ones
+        owner: HashMap<u32, Vec<(u64, u32)>>,
         /// files that could not be opened: time, thread, Windows' answer, name
         refused: Vec<(u64, u32, u32, String)>,
         /// how many events with a stack, and their bytes
@@ -627,10 +628,9 @@ mod real {
                 let by = if e.data.get(6).is_some_and(|f| f & 1 != 0) { 0 } else { running.get(&e.cpu).copied().unwrap_or(0) };
                 t.wakes.push((e.ts, u(e.data, 0), by));
             }
-            0x0501 | 0x0503 => drop(t.owner.insert(u(e.data, 4), u(e.data, 0))),
+            0x0501 | 0x0503 => t.owner.entry(u(e.data, 4)).or_default().push((e.ts, u(e.data, 0))),
             0x0f2e => t.samples.push((e.ts, u(e.data, 8))),
             0x1820 => {
-                t.owner.insert(u(e.data, 12), u(e.data, 8));
                 t.size = (t.size.0 + 1, t.size.1 + e.data.len() as u64 + 16);
                 t.stacks.entry((q(e.data, 0), u(e.data, 12))).or_default().extend((16..e.data.len().saturating_sub(7)).step_by(8).map(|at| q(e.data, at)));
             }
@@ -638,6 +638,12 @@ mod real {
         })
         .unwrap_or_default();
         t
+    }
+
+    impl Tape {
+        fn owner_at(&self, tid: u32, ts: u64) -> Option<u32> {
+            self.owner.get(&tid)?.iter().rev().find(|o| o.0 <= ts).map(|o| o.1)
+        }
     }
 
     /// Who ended the wait of `tid` that began at `start` and ended before `end`? 0 = no thread.
@@ -669,7 +675,7 @@ mod real {
             let len = (y - x) as f64;
             if away {
                 let by = woken_by(t, tid, start, end);
-                if by != 0 && by != tid && deep > 0 && t.owner.get(&by) == Some(&pid) {
+                if by != 0 && by != tid && deep > 0 && t.owner_at(by, end) == Some(pid) {
                     // A thread of the same program: what was that one doing?
                     blame(t, m, pid, by, x, y, ways, deep - 1, sum);
                 } else if ways & SWITCH != 0 {
@@ -696,23 +702,22 @@ mod real {
             }
         }
     }
-    /// Was the longest wait of the thread ended by another thread of its program?
-    fn waited_for_own(t: &Tape, pid: u32, tid: u32, from: u64, to: u64) -> bool {
-        let mut last = 0;
-        let mut most = (0, false);
-        for &(ts, new, old) in &t.switches[t.switches.partition_point(|s| s.0 < from.saturating_sub(1000))..] {
-            if old == tid {
-                last = ts;
-            }
-            if new == tid && last > 0 && last < to {
-                let by = woken_by(t, tid, last, ts);
-                most = most.max((ts - last, by != 0 && by != tid && t.owner.get(&by) == Some(&pid)));
-            }
-            if ts > to + 100_000 {
+    /// Who ended the last wait of the thread, and whose thread is that?
+    fn last_waker(t: &Tape, tid: u32, from: u64, to: u64) -> (u32, Option<u32>) {
+        let mut last = from;
+        let mut by = (0, None);
+        for &(ts, new, old) in &t.switches[t.switches.partition_point(|s| s.0 < from)..] {
+            if ts > to {
                 break;
             }
+            if old == tid {
+                last = ts;
+            } else if new == tid {
+                let w = woken_by(t, tid, last, ts);
+                by = (w, t.owner_at(w, ts));
+            }
         }
-        most.1
+        by
     }
     /// Right, not sure or wrong? `None` = not sure.
     fn verdict(sum: &HashMap<String, f64>, all: f64) -> Option<String> {
@@ -834,6 +839,9 @@ mod real {
         println!("\nright / not sure / wrong of {rounds}\n{:58}{}", "", ways.map(|w| format!("{:>11}", w.0)).concat());
         let mut notes = String::new();
         let mut total = [[0; 3]; 6];
+        let (mut short, mut f) = (0, 0);
+        unsafe { QueryPerformanceFrequency(&mut f) };
+        let hz = f as f64;
         for (case, (name, right)) in CASES.iter().enumerate() {
             print!("{name:58}");
             for (w, (_, way, how)) in ways.iter().enumerate() {
@@ -850,7 +858,11 @@ mod real {
                         blame(&t, &mut m, pid, tid, r.from, r.to, *way, 2, &mut sum);
                         (r.to - r.from) as f64
                     };
-                    let v = verdict(&sum, all).filter(|_| w != 4 || !waited_for_own(&t, pid, tid, r.from, r.to));
+                    let v = verdict(&sum, all).filter(|_| w != 4 || last_waker(&t, tid, r.from, r.to).1 != Some(pid));
+                    if (r.to - r.from) as f64 / hz < 0.5 {
+                        short += (w == 0) as u32;
+                        continue;
+                    }
                     let i = match &v {
                         None => 1,
                         Some(k) if k == right => 0,
@@ -861,7 +873,8 @@ mod real {
                         let shares: Vec<String> = sum.iter().map(|s| format!("{} {:.0}%", if s.0.is_empty() { "itself" } else { s.0 }, s.1 / all * 100.0)).collect();
                         let some = t.stacks.iter().filter(|s| s.0 .1 == tid && s.0 .0 >= r.from && s.0 .0 <= r.to + 100_000).max_by_key(|s| s.1.len()).map(|s| s.1.clone());
                         let some = if *how == 1 { r.seen.first().cloned() } else { some };
-                        notes += &format!("{name} [{}] {}: {} | {}\n", ways[w].0, ["right", "not sure", "WRONG"][i], shares.join(", "), some.map_or(String::new(), |s| m.show(&s)));
+                        let by = if i == 2 { format!("last woken by {:?}, the program is {pid} | ", last_waker(&t, tid, r.from, r.to)) } else { String::new() };
+                        notes += &format!("{name} [{}] {}: {} | {by}{}\n", ways[w].0, ["right", "not sure", "WRONG"][i], shares.join(", "), some.map_or(String::new(), |s| m.show(&s)));
                     }
                 }
                 (0..3).for_each(|i| total[w][i] += n[i]);
@@ -870,6 +883,7 @@ mod real {
             println!();
         }
         println!("{:58}{}", "all", total.map(|n| format!("{:>11}", format!("{}/{}/{}", n[0], n[1], n[2]))).concat());
+        println!("rounds that did not freeze: {short}");
         // A whole stack ends where every thread begins.
         let mut whole = [0; 4];
         for s in t.stacks.iter().filter(|s| s.0 .1 == tid).map(|s| s.1) {
