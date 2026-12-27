@@ -294,7 +294,7 @@ fn in_words(j: &Json) -> String {
         j.get("by").str(),
         j.get("took_ms").num(),
         j.get("recording").get("lost").int(),
-        ["look_after_ms", "saved_ms", "helper_ms", "helper_cpu_ms", "steps_ms", "questions_removed"]
+        ["look_after_ms", "saved_ms", "helper_ms", "helper_cpu_ms", "steps_ms", "questions_removed", "questions_kept"]
             .iter()
             .filter(|k| !j.get(k).is_null())
             .map(|k| format!("{k} {}", j.get(k)))
