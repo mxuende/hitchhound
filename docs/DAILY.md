@@ -1,0 +1,52 @@
+# People drawn by lot
+
+The other tests ask: do we name a cause we thought of? This one asks: what happens on computers we did not plan, with people who do not behave? The program that plays them is `exam/daily`, the workflow is `daily`. Results are in [RESULTS.md](RESULTS.md).
+
+## One number makes one person
+A person is a list of traits. All of them follow from one number, so everybody can be played again.
+
+| | Traits |
+| --- | --- |
+| Hands | normal, hasty or slow; mouse or keyboard only; when a window hangs: waits, clicks again and again, types on, switches away, starts the program three times, ends it |
+| Habits | paperwork, studies, programming, family; one browser or two; one tab to thirty; closes windows or never; maximised or side by side; several things at once; long breaks; films; an office program; opens everything at once in the morning; games over the whole screen with Alt+Tab; video calls while working |
+| Computer | few or many programs in the background; two or four processors; 13, 4 or 2 GB of free memory; disk nearly full or full; thousands of files on the desktop; names in Chinese, Cyrillic, Arabic, with emoji; dead network drives and links; a switched-off printer; a USB stick that is pulled out while in use; a slow system disk; a second user who did not log off; another recorder running; virus scanner on, off or scanning everything |
+| Our program | there all day, started late, paused and resumed, in Chinese, killed and started again, started twice |
+| Trouble | 18 known causes, 0.2 to 30 s, also two at once, also while a program is starting |
+
+Even numbers are drawn by likelihood. Odd numbers are chosen so that they bring pairs of traits nobody before them had. `daily who 2000 2001` says who they are and how many pairs they cover.
+
+They use the real programs: Edge, Chrome, Notepad, Paint, Explorer, the Task Manager, 7-Zip, git, Go and Rust compilers, LibreOffice, Defender. Keys and mouse are sent as Windows gets them from a real keyboard. The internet is a small web server on the same computer. The program under test runs as on every day, with its icon and its notes; only the limit on looks per hour is off, because twelve minutes stand for a longer day.
+
+## Who says what is true?
+* **Planted freezes**: we caused them, so we know who it was.
+* **All others**: a watcher of its own asks the window in front about 40 times a second. While a window is silent, it looks ten times a second whether the frozen thread runs, wants to run or waits, who uses the processors, how much memory is free, and what Windows' own wait chain says. If that agrees with our answer, the freeze counts as "agrees". If our answer cannot be true ("memory ran short" with a quarter of it free, "it was busy itself" while it hardly ran), it counts as "refuted". Everything else is "unexplained" and printed with all evidence.
+
+A freeze counts when the window in front was silent for 0.2 s or more and somebody was there.
+
+## What must always hold
+The job fails when one of these is broken, whatever the reason:
+
+* our own program is never named, not in the chain, not even when unsure
+* nobody is named who was not running at that moment
+* no note without a freeze a person would feel, at most three a day, never over a full screen, never taking the keyboard
+* silent while paused
+* no crash; it stops when told to; nothing is left behind (recordings, sessions, programs)
+* memory, handles and windows at the end as at the beginning, at most 10 MB
+
+It also fails for every wrong and every refuted answer.
+
+## When somebody goes wrong
+`daily smaller` plays the person again, twice if needed. Then it leaves out one trait after the other, and all troubles but one, as long as the mistake still comes. What is left is one line of text that can be played for ever.
+
+## Running it
+    gh workflow run daily.yml -f people="1000;1001|1002;1003" -f minutes=12
+
+`|` separates jobs, `;` people. A person is a number, `office:901` (one of the four people written by hand in the first round), or a line such as `seed=1004 react=0 plants=2 minutes=3`.
+
+## Limits
+* The computers are GitHub's: Windows Server 2025 without a graphics card, 4 processors, 16 GB. Few processors and little memory are made by taking them away. No real laptop, no real game, no real plug-in from a shop.
+* They cannot sleep. For "lid closed" Windows' messages about sleep are sent, the screen goes dark and the clock jumps an hour. The screen cannot be locked, because nobody could unlock it.
+* The USB stick is a disk in a file that is detached without a warning.
+* Notes: Windows is quiet in the first hour of a new user, so the clock is put forward before the day begins.
+* A tab that hangs inside a browser does not freeze the browser's window. Neither the watcher nor our program sees it.
+* The watcher asks only the window in front. A program that is slow to show its first window is not seen by it.
