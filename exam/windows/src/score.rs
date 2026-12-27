@@ -54,6 +54,8 @@ pub struct Row {
     pub anywhere: bool,
     /// The answer in the contestant's own words, shortened.
     pub said: String,
+    /// Somebody was moving the mouse.
+    pub hand: bool,
     /// The contestant wrote anything at all about this stall.
     pub noticed: bool,
     /// From the end of the stall to the verdict, if the contestant says so.
@@ -98,6 +100,7 @@ pub struct Round {
     pub contestant: String,
     pub trouble: String,
     pub planned: usize,
+    pub hand: bool,
     pub silences: Vec<Silence>,
     /// Accusations of innocent programs outside every silence of the victim.
     pub false_alarms: usize,
@@ -213,7 +216,7 @@ pub fn score(j: &Json, files: &[String]) -> Result<Round, String> {
         Family::Nobody => ((0..planned).map(|_| silent()).collect(), 0),
     };
     let trouble = j.get("trouble").str().to_string();
-    Ok(Round { seed: j.get("seed").int(), cause, contestant, trouble, planned, silences, false_alarms, answers })
+    Ok(Round { seed: j.get("seed").int(), cause, contestant, trouble, planned, hand: j.get("hand").bool(), silences, false_alarms, answers })
 }
 
 fn lagcam(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
@@ -474,6 +477,7 @@ impl Round {
             top: (proven && self.froze(i)).then_some(self.answers[i].top),
             anywhere: self.answers[i].anywhere,
             said: self.answers[i].said.clone(),
+            hand: self.hand,
             noticed: self.answers[i].noticed,
             after_ms: self.answers[i].after_ms,
         };

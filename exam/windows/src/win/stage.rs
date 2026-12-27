@@ -8,8 +8,11 @@ use crate::json::Json;
 use crate::plan::*;
 use crate::rng::Rng;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
+use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos};
 
 /// The programs of one round, on stage and waiting for the start.
 pub struct Cast {
@@ -153,22 +156,33 @@ fn time_of_day() -> i64 {
     ((i64::from(t.wHour) * 60 + i64::from(t.wMinute)) * 60 + i64::from(t.wSecond)) * 1000 + i64::from(t.wMilliseconds)
 }
 
-/// Somebody moves the mouse, a little and often, until `end`.
-pub fn hand(seed: u64, end: i64) {
+/// Somebody moves the mouse over the victim's window, a little and often, until `end`.
+/// Returns when it did so.
+pub fn hand(seed: u64, end: i64) -> Arc<Mutex<Vec<i64>>> {
+    let moved = Arc::new(Mutex::new(Vec::new()));
+    let note = moved.clone();
     std::thread::spawn(move || {
         // A real mouse does not wait for a free processor.
         unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
         let mut r = Rng::new(seed ^ 99);
         while qpc() < end {
             sleep_ms(r.range(40, 120));
+            // Where the victim is, see `window` in victim.rs. Elsewhere other windows get the input.
+            let mut p = POINT { x: 0, y: 0 };
+            let there = unsafe { GetCursorPos(&mut p) } != 0 && (200..440).contains(&p.x) && (150..310).contains(&p.y);
+            if !there {
+                unsafe { SetCursorPos(320, 230) };
+            }
             let mut i: INPUT = unsafe { std::mem::zeroed() };
             i.r#type = INPUT_MOUSE;
             i.Anonymous.mi.dx = r.range(0, 6) as i32 - 3;
             i.Anonymous.mi.dy = r.range(0, 6) as i32 - 3;
             i.Anonymous.mi.dwFlags = MOUSEEVENTF_MOVE;
             unsafe { SendInput(1, &i, std::mem::size_of::<INPUT>() as i32) };
+            note.lock().unwrap_or_else(|e| e.into_inner()).push(qpc());
         }
     });
+    moved
 }
 
 pub fn play(r: &Round) -> Result<Json, String> {
@@ -176,7 +190,8 @@ pub fn play(r: &Round) -> Result<Json, String> {
     std::fs::create_dir_all(r.out).map_err(|e| format!("{}: {e}", r.out.display()))?;
     let silent = r.contestant.name == CONTROL.name;
     let mut cast = Cast::raise(plan, silent, r.work, r.memory_cap_mb)?;
-    let tail_ms = 5_000;
+    // LagCam looks at most once in ten seconds and judges a freeze in between at the next look.
+    let tail_ms = 15_000;
     let mut trouble = Json::Null;
     let mut running = None;
     if let Some(exe) = r.exe {
@@ -191,8 +206,9 @@ pub fn play(r: &Round) -> Result<Json, String> {
     let t0 = qpc() + ticks(200.0);
     let clock = Json::obj([("qpc", qpc().into()), ("ms_of_day", time_of_day().into())]);
     cast.start(t0);
+    let mut moved = Arc::default();
     if plan.hand {
-        hand(plan.seed, t0 + ticks(f64::from(plan.length_ms())));
+        moved = hand(plan.seed, t0 + ticks(f64::from(plan.length_ms())));
     }
     for s in &plan.stalls {
         sleep_until(t0 + ticks(f64::from(s.at_ms + 2 * LEAD_MS + s.hold_ms) + 500.0));
@@ -227,6 +243,7 @@ pub fn play(r: &Round) -> Result<Json, String> {
         ("victim", cast.picture.clone()),
         ("cast", cast.list(plan)),
         ("silences", Json::Arr(silences)),
+        ("mouse_qpc", Json::Arr(moved.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|t| Json::from(*t)).collect())),
         ("trouble", trouble),
         ("ended", ended),
         ("sessions_left", texts(left)),

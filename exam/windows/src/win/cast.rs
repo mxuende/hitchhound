@@ -209,7 +209,7 @@ fn culprit(o: Orders) -> Result<Play, String> {
                             let mut pids = Vec::new();
                             while qpc() < end {
                                 let child = std::process::Command::new(&exe)
-                                    .arg("25")
+                                    .arg("60")
                                     .stdin(std::process::Stdio::null())
                                     .creation_flags(ABOVE_NORMAL_PRIORITY_CLASS)
                                     .spawn();
@@ -222,7 +222,7 @@ fn culprit(o: Orders) -> Result<Play, String> {
                         })
                     };
                     if !o.silent {
-                        let all: Vec<_> = (0..3 * n).map(starter).collect();
+                        let all: Vec<_> = (0..4 * n).map(starter).collect();
                         let pids = all.into_iter().filter_map(|t| t.join().ok()).flatten().collect();
                         // For the scorer: a name can no longer be looked up once the child is gone.
                         println!("{}", Json::obj([("children", Json::Arr(pids))]));
@@ -347,7 +347,7 @@ fn culprit(o: Orders) -> Result<Play, String> {
 
 /// Free memory the culprit leaves at first, and what it takes on top of that during a stall.
 const LEFT_MB: u64 = 600;
-const BURST_MB: u64 = 1_536;
+const BURST_MB: u64 = 3_072;
 
 /// Takes nearly all free memory and keeps using it. In the given times it takes more than there is,
 /// so that Windows has to send what others have not used for a while to the disk; afterwards it

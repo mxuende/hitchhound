@@ -7,7 +7,7 @@ use crate::rng::Rng;
 /// the victim after twice that. So the trap is always shut before the victim walks into it.
 pub const LEAD_MS: u32 = 40;
 /// The memory culprit needs this long before the stall to drive the victim's memory to the disk.
-pub const PRESSURE_MS: u32 = 3_000;
+pub const PRESSURE_MS: u32 = 4_000;
 /// A silence of the victim this long is a stall; anything shorter is not.
 pub const STALL_MS: f64 = 100.0;
 

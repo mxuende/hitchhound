@@ -298,7 +298,7 @@ mod tests {
     use super::*;
 
     fn row(seed: i64, contestant: &str, cause: Cause, top: Outcome) -> Row {
-        Row { seed, cause, contestant: contestant.into(), stall: 0, ms: 500.0, top: Some(top), anywhere: false, said: String::new(), noticed: true, after_ms: None }
+        Row { seed, cause, contestant: contestant.into(), stall: 0, ms: 500.0, top: Some(top), anywhere: false, said: String::new(), hand: true, noticed: true, after_ms: None }
     }
 
     #[test]

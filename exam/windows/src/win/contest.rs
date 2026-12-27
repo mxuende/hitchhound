@@ -134,6 +134,7 @@ fn case(plan: &Plan, dir: &Path) {
                 ("froze_ms", (w.ms.round() as i64).into()),
                 ("truth", plan.exe(guilty).into()),
                 ("victim", plan.exe(Role::Victim).into()),
+                ("mouse", w.hand.into()),
                 ("result", w.result().into()),
                 ("score", w.top.map_or("no stall", |t| t.text()).into()),
                 ("anywhere", w.anywhere.into()),
@@ -147,7 +148,11 @@ fn case(plan: &Plan, dir: &Path) {
         // Everything it wrote in this round and when the silences were, for finding out why.
         let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
         let round = Json::parse(&read("round.json")).unwrap_or(Json::Null);
-        println!("  mouse moved: {}; silences: {}", round.get("hand"), round.get("silences"));
+        for s in round.get("silences").arr() {
+            let (from, to) = (s.get("from_qpc").int(), s.get("to_qpc").int());
+            let moves: Vec<i64> = round.get("mouse_qpc").arr().iter().map(Json::int).filter(|t| (from..to).contains(t)).collect();
+            println!("  silent {from} to {to}, {:.0} ms; mouse moved at {moves:?}", s.get("ms").num());
+        }
         read("answer.jsonl").lines().take(12).for_each(|l| println!("  raw {}", l.chars().take(420).collect::<String>()));
     }
 }

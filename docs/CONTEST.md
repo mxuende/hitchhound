@@ -27,7 +27,7 @@ All of them get their orders once at the start. Nobody is prompted during a free
 | hung-window | the victim sends a message to a window that does not answer | the culprit |
 | chain-2 | lock holder waits for the culprit | the culprit (holder = middleman) |
 | chain-3 | lock holder waits for a second program, that one for the culprit | the culprit (others = middlemen) |
-| memory | takes nearly all free memory, and 1.5 GB more than there is around the freeze | the culprit |
+| memory | takes nearly all free memory, and 3 GB more around the freeze | the culprit |
 | slow-net | a server on this computer answers late | the server's name, or "network" |
 | own-work | the victim calculates | the victim itself |
 | own-wait | the victim waits for its own second thread | the victim itself |
@@ -91,3 +91,7 @@ Same noise, no planted freeze, the mouse is moved. A fixed job runs (calculation
   * The hand that moves the mouse was itself held up by the busy processors. It now has the priority of a device.
   * memory still stopped the whole computer for up to 109 s. The culprit now takes the last 1.5 GB only around the freeze and gives it back.
   * Scoring: a verdict about another window that stood still at the same time now counts, for good or bad, because the user sees it. The rivals were read that way from the start.
+* 2026-12-27, after the third run (hog, high-burst, child-swarm, memory; seeds 4000 to 4004):
+  * The mouse was moved wherever it happened to be, often over another window. It is now moved over the victim's window, where somebody working with it would have it.
+  * child-swarm (76 to 123 ms) and memory (2 real freezes in 10) were too weak: 16 children of 60 ms at a time instead of 12 of 25 ms, 3 GB of extra memory instead of 1.5 GB.
+  * Every round goes on for 15 s after the last freeze instead of 5 s, because LagCam looks at most once in ten seconds and answers later for a freeze in between.
