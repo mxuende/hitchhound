@@ -258,7 +258,7 @@ pub fn patience(found: &[Found]) -> u32 {
 /// Why there is no look now.
 #[derive(Debug, PartialEq)]
 pub enum No {
-    /// We looked less than 10 s ago. The memory still holds the freeze: look when the time has come.
+    /// We looked too often just now. The memory still holds the freeze: look when the time has come.
     Later,
     Never(&'static str),
 }
@@ -275,26 +275,31 @@ pub fn age_ms(born: u64, now: u64) -> Option<u64> {
     now.checked_sub(born).map(|a| a / 10_000)
 }
 
-/// A look costs one 32 MB file and a second of low-priority work, so it has a price: at most one per 10 s,
-/// and the more often we looked in the past hour, the longer a freeze must be to deserve another look.
+/// A look costs one 24 MB file and a tenth of a second of work, so it has a price: one per 10 s, of which two may come
+/// close together, and the more often we looked in the past hour, the longer a freeze must be to deserve another look.
 #[derive(Default)]
 pub struct Limits {
     pub off: bool,
     looks: VecDeque<u64>,
+    /// When both looks are there again.
+    full: u64,
 }
 
 impl Limits {
     pub fn need_ms(&self) -> u64 {
         MIN_MS << (self.looks.len() / 5).min(4)
     }
-    pub fn allow(&mut self, now_ms: u64, took_ms: u64) -> Result<(), No> {
+    /// `took_ms`: the longest freeze that waits. `waits_ms`: how long the one that ended first waits already. `pace_ms`: from
+    /// the start of the last look to its answer. Freezes often come in a row, so the last look that is left waits as
+    /// long as the answer can still be there in 2 s, and then explains all that came until then.
+    pub fn allow(&mut self, now_ms: u64, took_ms: u64, waits_ms: u64, pace_ms: u64) -> Result<(), No> {
         while self.looks.front().is_some_and(|t| now_ms.saturating_sub(*t) >= 3_600_000) {
             self.looks.pop_front();
         }
         if self.off {
             return Ok(());
         }
-        if self.looks.back().is_some_and(|t| now_ms.saturating_sub(*t) < 10_000) {
+        if self.full > now_ms + LOOK_EVERY_MS || self.full > now_ms && waits_ms < 1_500u64.saturating_sub(pace_ms).min(1_000) {
             return Err(No::Later);
         }
         if took_ms < self.need_ms() {
@@ -304,6 +309,7 @@ impl Limits {
             return Err(No::Never("looked 30 times in the past hour"));
         }
         self.looks.push_back(now_ms);
+        self.full = self.full.max(now_ms) + LOOK_EVERY_MS;
         Ok(())
     }
 }
@@ -315,6 +321,7 @@ pub struct Notes {
     pub shown: Vec<String>,
 }
 
+pub const LOOK_EVERY_MS: u64 = 10_000;
 pub const NOTES_PER_DAY: usize = 3;
 /// Shorter hiccups go to the history only.
 pub const NOTE_MIN_MS: u64 = 400;
@@ -715,26 +722,56 @@ mod tests {
         assert_eq!(waiting.iter().map(|f| f.tid).take(6).collect::<Vec<_>>(), [6, 5, 4, 3, 2, 1]);
         assert_eq!(waiting.len(), 16);
         let mut l = Limits::default();
-        assert_eq!(l.allow(0, 300), Ok(()));
-        assert_eq!(l.allow(9_999, 36_000), Err(No::Later));
-        assert_eq!(l.allow(10_000, 36_000), Ok(()));
+        assert_eq!(l.allow(0, 300, 0, 0), Ok(()));
+        assert_eq!(l.allow(500, 36_000, 100, 300), Err(No::Later), "perhaps more of them come");
+        assert_eq!(l.allow(1_400, 36_000, 1_000, 300), Ok(()));
+        assert_eq!(l.allow(9_999, 36_000, 9_000, 300), Err(No::Later));
+        assert_eq!(l.allow(10_000, 36_000, 9_000, 300), Ok(()));
+        assert_eq!(l.allow(19_999, 36_000, 9_000, 300), Err(No::Later), "one per 10 s in the long run");
+        let mut slow = Limits::default();
+        assert_eq!(slow.allow(0, 300, 0, 0), Ok(()));
+        assert_eq!(slow.allow(2_600, 300, 0, 2_500), Ok(()), "a slow disk: no time to wait for more");
+    }
+
+    /// `n` freezes of 0.3 s, `gap` ms apart; a look takes 0.4 s. How long does the longest answer take, and how many looks?
+    fn row(n: u64, gap: u64) -> (u64, usize) {
+        let (mut l, mut waiting, mut busy, mut worst) = (Limits::default(), Vec::<u64>::new(), 0, 0);
+        for now in (0..60_000).step_by(100) {
+            waiting.extend((1..=n).map(|i| i * (gap + 300)).filter(|end| *end <= now && *end > now.saturating_sub(100)));
+            let Some(first) = waiting.iter().min().copied() else { continue };
+            if now >= busy && l.allow(now, 300, now - first, 400).is_ok() {
+                (busy, worst) = (now + 400, worst.max(now + 400 - first));
+                waiting.clear();
+            }
+        }
+        assert!(waiting.is_empty());
+        (worst, l.looks.len())
+    }
+
+    #[test]
+    fn three_freezes_in_a_row_are_answered_in_time() {
+        for gap in [100, 300, 700] {
+            let (worst, looks) = row(3, gap);
+            assert!(worst <= 2_000 && looks == 2, "{gap} ms apart: {worst} ms, {looks} looks");
+        }
+        // Honest limit: of ten, the last ones wait for the next look.
+        let (worst, looks) = row(10, 300);
+        assert!((2_000..=10_400).contains(&worst) && looks == 3, "{worst} ms, {looks} looks");
     }
 
     #[test]
     fn looks_get_dearer() {
         let mut l = Limits::default();
-        assert!(l.allow(0, 200).is_ok());
-        assert!(l.allow(9_999, 5000).is_err());
-        for i in 1..5 {
-            assert!(l.allow(i * 10_000, 200).is_ok());
+        for i in 0..5 {
+            assert!(l.allow(i * 10_000, 200, 0, 0).is_ok());
         }
-        assert!(l.allow(60_000, 399).is_err());
-        assert!(l.allow(60_000, 400).is_ok());
-        let n = (0..1000).filter(|i| l.allow(70_000 + i * 10_000 / 3, 60_000).is_ok()).count();
+        assert!(l.allow(60_000, 399, 0, 0).is_err());
+        assert!(l.allow(60_000, 400, 0, 0).is_ok());
+        let n = (0..1000).filter(|i| l.allow(70_000 + i * 10_000 / 3, 60_000, 2_000, 0).is_ok()).count();
         assert_eq!(n, 24, "never more than 30 in an hour");
-        assert!(l.allow(10_000_000, 200).is_ok(), "an hour later it is cheap again");
+        assert!(l.allow(10_000_000, 200, 0, 0).is_ok(), "an hour later it is cheap again");
         l.off = true;
-        assert!(l.allow(10_000_001, 200).is_ok());
+        assert!(l.allow(10_000_001, 200, 0, 0).is_ok());
     }
 
     #[test]

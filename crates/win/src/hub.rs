@@ -96,6 +96,8 @@ struct Shared {
     busy: AtomicBool,
     /// awake_clock_ms at the last resume from sleep, 0 = never.
     resumed: AtomicU64,
+    /// From the start of the last look to its answer, in ms.
+    pace: AtomicU64,
     /// The last trouble we told.
     trouble: Mutex<String>,
 }
@@ -180,6 +182,7 @@ impl Hub {
             ask: new_event(),
             paused: AtomicBool::new(false),
             busy: AtomicBool::new(false),
+            pace: AtomicU64::new(0),
             resumed: AtomicU64::new(0),
             trouble: Mutex::new(String::new()),
         };
@@ -448,11 +451,11 @@ impl Watch {
         if self.beats % 3 == 0 {
             self.flush(); // Windows itself would hand over its reports only once a second
         }
+        self.proceed(); // nothing waits most of the time, and then this costs nothing
         if self.beats % 10 != 0 {
             return;
         }
         self.check();
-        self.proceed();
         let hung = self.look_for_hung();
         if !hung && self.waiting.is_empty() && !self.hub.cfg.always && nobody_for_ms() > QUIET_MS {
             self.state = State::Quiet;
@@ -520,6 +523,19 @@ impl Watch {
     fn consider(&mut self) {
         self.asked = 0;
         let all = std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|e| e.into_inner()));
+        let keep = self.felt_ones(all);
+        self.wait(keep);
+        self.proceed();
+    }
+
+    fn wait(&mut self, new: Vec<Found>) {
+        for f in queue(&mut self.waiting, new) {
+            self.skip(&f, "too many at once, longer ones come first");
+        }
+    }
+
+    /// Those that somebody felt and that are new.
+    fn felt_ones(&mut self, all: Vec<Found>) -> Vec<Found> {
         let mut keep = Vec::new();
         for mut f in merge(all) {
             let what = seen(&mut self.done, &f, freq());
@@ -544,16 +560,16 @@ impl Watch {
         self.done.extend(keep.iter().map(|f| (f.tid, f.to, f.by == By::Hung)));
         let n = self.done.len();
         self.done.drain(..n.saturating_sub(16));
-        for f in queue(&mut self.waiting, keep) {
-            self.skip(&f, "too many at once, longer ones come first");
-        }
-        self.proceed();
+        keep
     }
 
     /// Looks at what waits, if we may by now.
     fn proceed(&mut self) {
         let Some(longest) = self.waiting.iter().map(|f| f.ms(freq())).max() else { return };
-        let no = if self.hub.s.busy.load(Relaxed) { Err(No::Later) } else { self.limits.allow(awake_clock_ms(), longest) };
+        let first = self.waiting.iter().map(|f| f.to).min().unwrap_or(0);
+        let waits = qpc_ms(qpc().saturating_sub(first), freq());
+        let pace = self.hub.s.pace.load(Relaxed);
+        let no = if self.hub.s.busy.load(Relaxed) { Err(No::Later) } else { self.limits.allow(awake_clock_ms(), longest, waits, pace) };
         match no {
             Ok(()) => {
                 let found = std::mem::take(&mut self.waiting);
@@ -570,7 +586,7 @@ impl Watch {
     }
 
     /// Saves the ring and hands it to a helper.
-    fn look(&mut self, found: Vec<Found>) {
+    fn look(&mut self, mut found: Vec<Found>) {
         crate::setup::sweep();
         let (started, until) = (qpc(), now_file_time());
         let saved = match &self.hub.cfg.fake {
@@ -582,12 +598,20 @@ impl Watch {
             Err(e) => return unexplained(&self.hub, self.hwnd, &found, &e),
         };
         let saved = (started, qpc());
+        // Freezes in a row: what ended before we began to save is in this recording as well, though it was reported only
+        // now. A late heartbeat waits for the report of the window that belongs to it, as always.
+        let new = std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|e| e.into_inner()));
+        let (new, later): (Vec<_>, Vec<_>) = new.into_iter().partition(|f| f.to <= started && f.by != By::Heartbeat);
+        QUEUE.lock().unwrap_or_else(|e| e.into_inner()).extend(later);
+        let new = self.felt_ones(new);
+        self.wait(queue(&mut found, new));
         let lost = [std::mem::replace(&mut self.lost, stats.lost), stats.lost];
         let (hub, hwnd, copy) = (self.hub.clone(), self.hwnd, found.clone());
         self.hub.s.busy.store(true, Relaxed);
         let spawned = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
             helper(&hub, hwnd, &file, lost, until, saved, &found);
             drop(folder); // and the recording in it
+            hub.s.pace.store(qpc_ms(qpc().saturating_sub(saved.0), freq()), Relaxed);
             hub.s.busy.store(false, Relaxed);
             unsafe { SetEvent(hub.s.bell.0) }; // others may be waiting
             trim();
