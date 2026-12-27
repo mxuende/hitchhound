@@ -195,7 +195,7 @@ sureness.no_room = No había sitio para grabar, así que tómalo con cautela
 
 # The buttons of the note. Keep them short.
 note.advice = ¿Qué puedo hacer?
-note.mute = No volver a avisar de esto
+note.mute = No volver a avisar
 note.mute_unclear = No avisar de los dudosos
 note.close = Cerrar
 # Only for people who use the keyboard or a screen reader. Ctrl+Shift+F9 stays as it is.

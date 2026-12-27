@@ -236,9 +236,10 @@ fn lanes(h: &Hiccup, lang: Lang) -> Vec<Lane> {
 fn last(o: &mut String, h: &Hiccup, now: i64, state: State, lang: Lang) {
     let v = &h.verdict;
     let (day, clock) = (when::day_said(when::day_of(h.at), when::day_of(now), lang), when::clock(h.at));
-    let sure = match h.complete {
-        true => words::sureness(h, lang),
-        false => text(lang, if h.no_room { "sureness.no_room" } else { "sureness.gaps" }),
+    let sure = match (h.complete, h.no_room) {
+        (false, true) if words::sure(h) > Sure::Unsure => text(lang, "sureness.no_room"),
+        (false, false) => text(lang, "sureness.gaps"),
+        _ => words::sureness(h, lang),
     };
     // Good news belongs here too, as far as we know.
     let since = match when::day_of(now).saturating_sub(when::day_of(h.at)) {
@@ -842,7 +843,7 @@ mod tests {
             for how in words::tests::HOWS {
                 let unsure = h(program("OneDrive.exe"), how, Sure::Unsure);
                 let html = told(&[unsure.clone()], lang);
-                for key in ["unsure.no_room", "sureness.no_room", "open.no_room", "next.no_room", "clue.no_room"] {
+                for key in ["unsure.no_room", "sureness.unsure", "open.no_room", "next.no_room", "clue.no_room"] {
                     assert!(has(&html, key), "{key} {html}");
                 }
                 assert!(!has(&html, "open.gap") && !has(&html, "next.text") && !html.contains("OneDrive"), "{html}");

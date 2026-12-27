@@ -196,7 +196,7 @@ sureness.gaps = В записи есть пропуски, поэтому отн
 sureness.no_room = Для записи не хватило места, поэтому относитесь к этому осторожно
 
 # The buttons of the note. Keep them short.
-note.advice = Что можно сделать?
+note.advice = Что делать?
 note.mute = Больше не сообщать
 note.mute_unclear = Не сообщать о неясных
 note.close = Закрыть

@@ -64,7 +64,7 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | The note leaves the keyboard alone and stays away from full-screen video and presentations | ✅ Windows Server 2025 ([run](https://github.com/mxuende/hitchhound/actions/runs/52065403998)): goes by itself after 15 s, nothing left after 60 notes, stays away from a full-screen window. 👤 real videos and slide shows |
 | At most 3 notes a day, each kind can be switched off | 🔧 |
 | No note while somebody is typing | 🔧 9 of 26 came right into it ([run](https://github.com/mxuende/hitchhound/actions/runs/52128796053)); now it waits until mouse and keyboard rest for 2 s, to be repeated |
-| Every sentence is clear to a non-expert, natural in each language | 🔧 all combinations are checked automatically; 👤 real people have to read them |
+| Every sentence is clear to a non-expert, natural in each language | 🔧 all combinations are checked automatically in all ten languages; 👤 real people have to read them. Eight languages are machine translated and unchecked, the files, the front page and [how to translate](TRANSLATING.md) say so |
 | "Not sure" still says what is known | ✅ test `not_sure_still_says_what_is_known` |
 | "The trouble came from inside this program" does not accuse the program itself; it may be an add-on | ✅ test `a_program_is_not_accused_of_what_an_add_on_may_have_done`; ❌ cannot name the add-on yet |
 | Quiet pages do not boast and say what cannot be noticed | ✅ test `silence_is_told_honestly` |
@@ -72,7 +72,9 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | Program names in any script, with emoji, very long, with special characters | ✅ 120 of 120 letter for letter on three Windows systems ([run](https://github.com/mxuende/hitchhound/actions/runs/52097160352)) |
 | Dark, light, high contrast, 200% size, keyboard only, screen readers | 🔧 dark, light, letters at 200% and keyboard only: ✅ Windows Server 2025 (same run), lowest contrast 6.9. High contrast, screen readers and a real high-resolution screen are open |
 | No real product is the villain in an example | ✅ examples in the program, pictures on the front page |
-| English first, other languages as translations | ✅ front page and this list; ⬜ one text file per language in the program, so that anybody can add a language |
+| English first, other languages as translations | ✅ front page, this list and the program: one text file per language, ten languages. A missing or broken line appears in English (test `a_broken_file_loses_only_its_broken_lines`) |
+| The program speaks the language of Windows, the menu can change it | 🔧 ✅ the finished program under Wine in German, Japanese, Traditional Chinese, and Italian, which has no file and falls back to English; ✅ test `the_language_follows_windows`; ⬜ a Windows that is not English |
+| Texts fit in every language | ✅ the note on Windows Server 2025 in ten languages ([run](https://github.com/mxuende/hitchhound/actions/runs/52169527236)); the page at 1200, 360 and 320 points in Chromium, nothing sticks out, only long program names lose their middle in a narrow window |
 
 ## 6. Safety and privacy
 | Detail | State |
@@ -104,5 +106,5 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | Icon and description in the ARM version too | ⬜ |
 | Windows warns about unsigned programs: find a free way to sign | ⬜ |
 | Downloads can be verified, anybody can build the same file | ⬜ |
-| FAQ, how to report a problem, how to report a security hole, how to translate | ⬜ |
+| FAQ, how to report a problem, how to report a security hole, how to translate | ⬜; ✅ [how to translate](TRANSLATING.md) |
 | Contest with both rivals, published whatever the result | ⬜ after the verdicts pass |

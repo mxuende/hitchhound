@@ -361,6 +361,10 @@ fn the_note_can_be_read() {
             }
             part = unsafe { GetWindow(part, 2) };
         }
+        let [act, mute] = unsafe { [GetDlgItem(h, ACTION), GetDlgItem(h, MUTE)] };
+        if !act.is_null() && !mute.is_null() && letters == 100 && rect(act)[1] != rect(mute)[1] {
+            bad.push(format!("{name}: '{}' and '{}' do not fit side by side", text(act), text(mute)));
+        }
         println!("{said}");
         // The pictures come last: a folder that is not there must not hide what was measured.
         if let Ok(folder) = std::env::var("NOTE_PICTURES") {

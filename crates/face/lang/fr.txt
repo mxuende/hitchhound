@@ -265,7 +265,7 @@ sample.mark = Cet exemple est inventé, ce n'est pas votre ordinateur.
 # Made-up programs. No real product, please.
 sample.chat = l'appli de chat
 sample.keyboard = l'appli clavier
-sample.drive = le disque en ligne
+sample.drive = le cloud
 
 # When we are not sure: what we know and what we do not.
 known.title = Ce que nous savons

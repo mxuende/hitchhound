@@ -123,7 +123,9 @@ fn fill(lang: Lang, text: &str, with: &[(&str, &str)], start: bool) -> String {
         let value = with.iter().find(|w| w.0 == place);
         debug_assert!(value.is_some(), "nothing for {{{place}}} in \"{text}\"");
         let value = value.map_or("", |w| w.1);
-        match if out.is_empty() { start } else { out.ends_with([' ', '\n']) && out.trim_end().ends_with(['.', '!', '?']) } {
+        // After a colon only if more follows: "waited for: the disk" is no sentence.
+        let colon = || out.ends_with(": ") && !tail.is_empty() && text_is(lang, "capital_after_colon", "yes");
+        match if out.is_empty() { start } else { out.ends_with([' ', '\n']) && out.trim_end().ends_with(['.', '!', '?']) || colon() } {
             true => out += &starting(lang, value),
             false => out += value,
         }
@@ -288,6 +290,7 @@ pub(crate) mod tests {
         every.extend(names::every_driver().iter().map(|d| words::tests::hiccup("", Culprit::Driver { module: d.to_string() }, words::tests::HOWS[6], Sure::Certain, &[])));
         every.extend(names::every().iter().map(|n| words::tests::hiccup("WeChat.exe", words::tests::program(n), words::tests::HOWS[0], Sure::Certain, &[])));
         every.push(Hiccup { complete: false, no_room: true, ..words::tests::hiccup("WeChat.exe", Culprit::Unknown, words::tests::HOWS[9], Sure::Unsure, &[]) });
+        every.push(Hiccup { complete: false, no_room: true, ..words::tests::hiccup("WeChat.exe", Culprit::Itself, words::tests::HOWS[7], Sure::Likely, &[]) });
         for h in &every {
             note_for(h, lang, &[Act::OpenSettings("")]);
             words::did(h.verdict.how, lang);
@@ -426,6 +429,10 @@ pub(crate) mod tests {
         assert_eq!(fill("{a} and {a}. {a}, {b}. {b}", true), "The disk and the disk. The disk, python3. python3");
         assert_eq!(fill("{a}: {a}", false), "the disk: the disk");
         assert_eq!(fill("so {b}", true), "So python3");
+        // German: a sentence after a colon begins with a capital letter, a single name does not.
+        let de = |key: &str, with: &[(&str, &str)]| Lang::find("de").map(|l| say(l, key, with));
+        assert_eq!(de("headline.later", &[("day", "Heute"), ("clock", "9:01"), ("program", "der Datei-Explorer"), ("time", "2 Sekunden")]).unwrap(), "Heute, 9:01 Uhr: Der Datei-Explorer war 2 Sekunden lang eingefroren");
+        assert_eq!(de("bar.waited", &[("program", "der Datei-Explorer")]).unwrap(), "Wartete auf: der Datei-Explorer");
     }
 
     #[test]
