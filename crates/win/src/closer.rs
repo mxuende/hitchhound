@@ -560,7 +560,7 @@ pub fn fill(r: &mut Recording, bytes: &[u8], etl: &str) -> String {
         }
     }
     let windows = crate::setup::folder(CSIDL_WINDOWS);
-    for (mut inside, exe) in programs {
+    for (mut inside, exe) in programs.into_iter().filter(|p| !p.0.loaded.is_empty()) {
         inside.calls = calls(&inside.loaded);
         let n = r.add_stacks(bytes, &inside, &mut |f| whose(f, exe, &windows, &mut facts)).unwrap_or(0);
         notes += &format!("{n} stacks of {}. ", inside.pid);

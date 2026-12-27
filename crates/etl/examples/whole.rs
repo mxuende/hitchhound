@@ -60,7 +60,6 @@ mod windows {
         fn SetThreadPriority(thread: isize, priority: i32) -> i32;
         fn SetProcessInformation(process: isize, class: i32, what: *const u32, len: u32) -> i32;
         fn Sleep(ms: u32);
-        fn Beep(tone: u32, ms: u32) -> i32;
         fn CreateEventW(security: usize, manual: i32, set: i32, name: *const u16) -> isize;
         fn SignalObjectAndWait(signal: isize, wait: isize, ms: u32, alertable: i32) -> u32;
         fn LoadLibraryW(name: *const u16) -> isize;
@@ -79,6 +78,16 @@ mod windows {
         fn BCryptOpenAlgorithmProvider(h: *mut isize, name: *const u16, by: *const u16, flags: u32) -> i32;
         fn BCryptDeriveKeyPBKDF2(h: isize, word: *const u8, words: u32, salt: *const u8, salts: u32, rounds: u64, out: *mut u8, outs: u32, flags: u32) -> i32;
     }
+    #[link(name = "winhttp")]
+    extern "system" {
+        fn WinHttpOpen(agent: *const u16, proxy: u32, a: usize, b: usize, flags: u32) -> isize;
+        fn WinHttpSetTimeouts(h: isize, find: i32, connect: i32, send: i32, receive: i32) -> i32;
+        fn WinHttpConnect(h: isize, server: *const u16, port: u16, zero: u32) -> isize;
+        fn WinHttpOpenRequest(h: isize, verb: *const u16, what: *const u16, a: usize, b: usize, c: usize, flags: u32) -> isize;
+        fn WinHttpSendRequest(h: isize, a: usize, b: u32, c: usize, d: u32, e: u32, f: usize) -> i32;
+        fn WinHttpReceiveResponse(h: isize, zero: usize) -> i32;
+        fn WinHttpCloseHandle(h: isize) -> i32;
+    }
     #[link(name = "user32")]
     extern "system" {
         fn RegisterClassW(c: *const Class) -> u16;
@@ -90,7 +99,10 @@ mod windows {
         fn SendInput(n: u32, what: *const Mouse, size: i32) -> u32;
         fn SetCursorPos(x: i32, y: i32) -> i32;
         fn SetForegroundWindow(h: isize) -> i32;
+        fn keybd_event(key: u8, scan: u8, flags: u32, extra: usize);
         fn GetForegroundWindow() -> isize;
+        fn GetClassNameW(h: isize, name: *mut u16, len: i32) -> i32;
+        fn GetWindowTextW(h: isize, name: *mut u16, len: i32) -> i32;
         fn SetWindowsHookExW(kind: i32, f: *const c_void, module: isize, tid: u32) -> isize;
         fn UnhookWindowsHookEx(h: isize) -> i32;
     }
@@ -122,6 +134,19 @@ mod windows {
     fn nudge(x: i32) {
         let m = Mouse { kind: 0, x, y: 0, data: 0, flags: 1, time: 0, extra: 0 };
         unsafe { SendInput(1, &m, size_of::<Mouse>() as i32) };
+    }
+
+    /// Windows lets only the one that made the last input change the window in front; Alt helps where that is not enough.
+    fn to_front(h: isize) {
+        unsafe {
+            nudge(0);
+            SetForegroundWindow(h);
+            if GetForegroundWindow() != h {
+                keybd_event(0x12, 0, 0, 0);
+                keybd_event(0x12, 0, 2, 0);
+                SetForegroundWindow(h);
+            }
+        }
     }
 
     // ---- the program that freezes
@@ -172,7 +197,20 @@ mod windows {
                     BCryptDeriveKeyPBKDF2(h, b"word".as_ptr(), 4, b"saltsalt".as_ptr(), 8, 200_000, key.as_mut_ptr(), 32, 0);
                 }
             },
-            9 => drop(unsafe { Beep(40, ms) }),
+            9 => unsafe {
+                // A part of Windows waits, in its own code, for a server (in this program) that never answers.
+                let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let h = WinHttpOpen(wide("test").as_ptr(), 1, 0, 0, 0);
+                WinHttpSetTimeouts(h, 0, 0, 0, ms as i32);
+                let c = WinHttpConnect(h, wide("127.0.0.1").as_ptr(), l.local_addr().unwrap().port(), 0);
+                let r = WinHttpOpenRequest(c, wide("GET").as_ptr(), wide("/").as_ptr(), 0, 0, 0, 0);
+                if WinHttpSendRequest(r, 0, 0, 0, 0, 0, 0) != 0 {
+                    WinHttpReceiveResponse(r, 0);
+                }
+                for h in [r, c, h] {
+                    WinHttpCloseHandle(h);
+                }
+            },
             10 => {
                 write("new");
                 again(&|| unsafe { ReplaceFileW(wide(FILE).as_ptr(), wide(NEW).as_ptr(), std::ptr::null(), 0, 0, 0) != 0 });
@@ -216,10 +254,7 @@ mod windows {
             // The hook sleeps before 0x804d comes through; the message before it tells us when.
             0x8002 => BEGAN.store(now(), Relaxed),
             0x804d => println!("{} {}", BEGAN.load(Relaxed), now()),
-            0x8003 => unsafe {
-                nudge(0);
-                SetForegroundWindow(h);
-            },
+            0x8003 => to_front(h),
             // Alt opens no menu.
             0x112 if w & 0xfff0 == 0xf100 => {}
             _ => return unsafe { DefWindowProcW(h, msg, w, l) },
@@ -284,6 +319,16 @@ mod windows {
 
     // ---- the one that directs and judges
 
+    /// Class and title of the window in front.
+    fn front() -> String {
+        let (mut a, mut b) = ([0; 200], [0; 200]);
+        unsafe {
+            GetClassNameW(GetForegroundWindow(), a.as_mut_ptr(), 200);
+            GetWindowTextW(GetForegroundWindow(), b.as_mut_ptr(), 200);
+        }
+        [a, b].map(|x| String::from_utf16_lossy(&x).trim_end_matches('\0').to_string()).join(": ")
+    }
+
     struct Program {
         child: Child,
         to: ChildStdin,
@@ -325,6 +370,10 @@ mod windows {
             (0..10).any(|_| {
                 unsafe { PostMessageW(self.window, 0x8003, 0, 0) };
                 std::thread::sleep(Duration::from_millis(200));
+                if unsafe { GetForegroundWindow() } != self.window {
+                    to_front(self.window);
+                }
+                std::thread::sleep(Duration::from_millis(100));
                 unsafe { GetForegroundWindow() == self.window }
             })
         }
@@ -362,7 +411,7 @@ mod windows {
         ("the program sleeps, called by an add-on", 6, Inside, Nothing),
         ("the program computes, called by an add-on", 7, Inside, Nothing),
         ("a DLL of Windows computes", 8, Inside, Nothing),
-        ("a DLL of Windows sleeps", 9, Inside, Nothing),
+        ("a DLL of Windows waits", 9, Inside, Nothing),
         ("the program sleeps", 15, Inside, Nothing),
         ("the program computes", 16, Inside, Nothing),
         ("saves by ReplaceFile, somebody has the file", 10, Program(&[HOLDER]), Has(&[(HOLDER, 1)])),
@@ -442,6 +491,7 @@ mod windows {
         let watch = Program::start(program, &["watch", "--always", "--no-limit", "--log", &log]);
         println!("{program}: {:?}", watch.line(60));
         std::thread::sleep(Duration::from_secs(9));
+        println!("in front: {}", if native.to_front() { "yes".into() } else { front() });
 
         let mut freq = 0;
         unsafe { QueryPerformanceFrequency(&mut freq) };

@@ -45,10 +45,22 @@ public class Window : System.Windows.Forms.Form
             mouse_event(1, 0, 0, 0, UIntPtr.Zero);
             SetForegroundWindow(Handle);
         }
+        // Alt opens no menu.
+        if (m.Msg == 0x112 && ((int)m.WParam & 0xfff0) == 0xf100) return;
         if (m.Msg != 0x8001) { base.WndProc(ref m); return; }
         int ms = (int)m.LParam;
         long from = Stopwatch.GetTimestamp();
-        switch ((int)m.WParam)
+        try
+        {
+            Act((int)m.WParam, ms);
+            Console.WriteLine("{0} {1}", from, Stopwatch.GetTimestamp());
+        }
+        catch (Exception e) { Console.WriteLine(e.GetType() + ": " + e.Message); }
+    }
+
+    void Act(int what, int ms)
+    {
+        switch (what)
         {
             case 100: Work.Sleep(ms); break;
             case 101: Work.Compute(ms); break;
@@ -56,7 +68,6 @@ public class Window : System.Windows.Forms.Form
             case 103: addOn.Invoke(null, new object[] { ms }); break;
             case 104: for (var t = Stopwatch.StartNew(); t.ElapsedMilliseconds < ms;) GC.Collect(); break;
         }
-        Console.WriteLine("{0} {1}", from, Stopwatch.GetTimestamp());
     }
 
     [STAThread]
