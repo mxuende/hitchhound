@@ -33,7 +33,7 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | A late mouse, stutter in full-screen games | ⬜ not noticed today |
 | Slow boot, slow after waking up | ⬜ 👤 |
 | Never reports a freeze that did not happen | ❌ a few in the log, none shown to the user |
-| Verdict within 2 s | ❌ 99 of 100 in the last run ([run](https://github.com/mxuende/hitchhound/actions/runs/52093141060)); one took 10.0 s, because of freezes in a row only one is looked into every 10 s; with a full memory up to 9.4 s, to be measured again |
+| Verdict within 2 s | ❌ 99 of 100 in one run ([run](https://github.com/mxuende/hitchhound/actions/runs/52093141060)). Two reasons for more: freezes in a row had to queue (one took 10.0 s, changed since, to be measured), and a slow disk (up to 3.4 s, [run](https://github.com/mxuende/hitchhound/actions/runs/52095192918), no cure yet). With a full memory 6 of 10 were late |
 
 ## 3. Nobody feels it
 | Detail | State |
