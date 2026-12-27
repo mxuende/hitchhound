@@ -284,7 +284,7 @@ fn lagcam(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
 /// Time that LagCam books on itself. It must cost nothing, so any is a finding.
 fn ours(j: &Json) -> f64 {
     let ours = |l: &&Json| ["lagcam", "hitchhound"].iter().any(|n| l.get("name").str().to_lowercase().starts_with(n));
-    j.get("shares").arr().iter().filter(ours).map(|l| l.get("ms").num()).sum()
+    j.get("shares").arr().iter().filter(ours).fold(0.0, |a, l| a + l.get("ms").num())
 }
 
 /// A line of LagCam's log in short: culprit, certainty, chain, shares.
