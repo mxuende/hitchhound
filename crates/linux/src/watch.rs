@@ -142,6 +142,7 @@ pub fn say(who: &str, v: &Verdict) -> String {
         Culprit::Itself => return format!("{who} froze for {:.1} s. It did this to itself.", v.took as f64 / 1e9),
         Culprit::Unknown => return format!("{who} froze for {:.1} s. Not sure who did it.", v.took as f64 / 1e9),
         Culprit::Program { .. } => name,
+        Culprit::AddOn { .. } => format!("the add-on {name}"),
         Culprit::Driver { .. } => format!("the driver {name}"),
         Culprit::SlowDisk { .. } => format!("the disk ({name})"),
         Culprit::Memory { biggest: Some(b) } => format!("a lack of memory (biggest user: {b})"),

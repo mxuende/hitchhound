@@ -164,6 +164,7 @@ pub fn name(c: &Culprit) -> String {
     match c {
         Culprit::Program { name, .. } => name.clone(),
         Culprit::Itself => "itself".into(),
+        Culprit::AddOn { module } => format!("add-on {module}"),
         Culprit::Driver { module } => format!("driver {module}"),
         Culprit::SlowDisk { .. } => "slow disk".into(),
         Culprit::Memory { .. } => "memory".into(),

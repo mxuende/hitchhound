@@ -54,6 +54,7 @@ pub fn parts(c: &Culprit) -> (&'static str, String) {
     match c {
         Culprit::Program { name, .. } => ("program", name.clone()),
         Culprit::Itself => ("itself", String::new()),
+        Culprit::AddOn { module } => ("addon", module.clone()),
         Culprit::Driver { module } => ("driver", module.clone()),
         Culprit::SlowDisk { dev } => ("slowdisk", format!("{}:{}", dev >> 20, dev & 0xfffff)),
         Culprit::Memory { biggest } => ("memory", biggest.clone().unwrap_or_default()),

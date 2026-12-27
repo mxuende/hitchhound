@@ -72,6 +72,48 @@ pub struct Process {
     pub parent: Pid,
 }
 
+/// Which files' code a thread was in while it waited or worked. Only recorded once a freeze lasts, for the frozen program.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stack {
+    /// When it was taken. The stack of a wait comes with the switch that ends it and holds for the whole wait.
+    pub t: Ns,
+    pub tid: Tid,
+    /// The call into Windows, "NtDelayExecution". Empty = it was computing, or the name is not known.
+    pub call: Str,
+    /// Whole paths, from the inside out, each file once in a row; Windows' own files included.
+    pub modules: Vec<Module>,
+    /// False: the outer end is missing.
+    pub complete: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Module {
+    pub file: Str,
+    pub part_of: PartOf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PartOf {
+    Windows,
+    /// It lies in the folder of the program that has it loaded, or is the program itself.
+    TheProgram,
+    /// Somebody else put it there: an input method, a right-click entry, a hook.
+    Others,
+}
+
+/// Windows refused a file to a thread because another program has it open, and said who that is.
+/// Only recorded if the thread was refused again after Windows had been asked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Refused {
+    pub tid: Tid,
+    /// The first and the last refusal seen.
+    pub from: Ns,
+    pub to: Ns,
+    pub file: Str,
+    /// The only program that had it open.
+    pub holder: Pid,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Trace {
     /// Sorted by time.
@@ -79,6 +121,9 @@ pub struct Trace {
     pub threads: HashMap<Tid, Thread>,
     pub processes: HashMap<Pid, Process>,
     pub strings: Vec<String>,
+    /// Sorted by time. Empty: nobody looked, which proves nothing.
+    pub stacks: Vec<Stack>,
+    pub refused: Vec<Refused>,
     pub cpus: u16,
     /// Events the system could not record. Above zero the engine must lower its confidence.
     pub lost: u64,
@@ -98,6 +143,8 @@ pub enum Culprit {
     Program { name: String, pid: Pid },
     /// The program that froze did it to itself: nobody else may be blamed.
     Itself,
+    /// A part of somebody else's inside the program that froze: an input method, a right-click entry, a hook.
+    AddOn { module: String },
     Driver { module: String },
     /// The disk was slow although nobody was hammering it.
     SlowDisk { dev: u32 },

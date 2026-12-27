@@ -6,6 +6,8 @@ use lagcam_core::model::{Culprit, How, Sure};
 pub fn sure(h: &Hiccup) -> Sure {
     match h.verdict {
         _ if h.verdict.culprit == Culprit::Unknown => Sure::Unsure,
+        // an add-on of nobody is no answer
+        _ if matches!(h.verdict.culprit, Culprit::AddOn { .. }) && h.victim.trim().is_empty() => Sure::Unsure,
         _ if !h.complete => h.verdict.sure.min(Sure::Likely),
         _ => h.verdict.sure,
     }
@@ -43,6 +45,7 @@ fn blamed(h: &Hiccup, lang: Lang) -> Option<String> {
     Some(match &h.verdict.culprit {
         Culprit::Program { name, .. } => names::program(name, lang),
         Culprit::Itself => victim(h, lang).unwrap_or_else(|| lang.pick("整个电脑", "the whole computer").into()),
+        Culprit::AddOn { module } => names::add_on(module, lang),
         Culprit::Driver { module } => names::driver(module, lang),
         Culprit::SlowDisk { .. } => lang.pick("硬盘自己慢", "The disk itself").into(),
         Culprit::Memory { .. } => lang.pick("内存不够用", "Too little memory").into(),
@@ -148,6 +151,11 @@ pub fn did_by(h: &Hiccup, lang: Lang) -> &'static str {
             How::KeptHelperBusy => lang.pick("里面派了太多活", "asked a helper for too much at once"),
             _ => lang.pick("里面卡住了", "got stuck on the inside"),
         },
+        Culprit::AddOn { .. } => match h.verdict.how {
+            How::OwnWait => lang.pick("在里面停下来等", "stopped to wait inside it"),
+            How::OwnWork => lang.pick("在里面忙", "was busy inside it"),
+            _ => lang.pick("在里面卡住了", "got stuck inside it"),
+        },
         Culprit::SlowDisk { .. } => lang.pick("自己慢了半拍", "was slow by itself"),
         Culprit::Memory { .. } => lang.pick("不够用了", "ran short"),
         Culprit::Network => lang.pick("那头迟迟没有回话", "was slow to answer"),
@@ -159,6 +167,16 @@ pub fn did_by(h: &Hiccup, lang: Lang) -> &'static str {
 fn deed(culprit: &Culprit, how: How, c: &str, w: &str, lang: Lang) -> String {
     let zh = lang == Lang::Zh;
     match culprit {
+        Culprit::AddOn { .. } if zh => return match how {
+            How::OwnWait => format!("{c}在{w}里面停下来等，把{w}拖住了"),
+            How::OwnWork => format!("{c}在{w}里面埋头忙，把{w}拖住了"),
+            _ => format!("{c}在{w}里面卡住了，把{w}也拖住了"),
+        },
+        Culprit::AddOn { .. } => return match how {
+            How::OwnWait => format!("{c} stopped to wait inside {w} and held it up"),
+            How::OwnWork => format!("{c} was busy inside {w} and held it up"),
+            _ => format!("{c} got stuck inside {w} and held it up"),
+        },
         Culprit::SlowDisk { .. } if zh => return format!("{w}在等硬盘，硬盘自己慢了半拍，当时没有哪个软件在拼命用它"),
         Culprit::SlowDisk { .. } => return format!("{w} was waiting for the disk, which was slow although no program was using it hard"),
         Culprit::Memory { .. } if zh => return format!("内存不够用了，{w}的东西被挤到了硬盘上，得一点点搬回来"),
@@ -352,6 +370,7 @@ pub fn mute_key(h: &Hiccup) -> String {
     }
     match &h.verdict.culprit {
         Culprit::Program { name, .. } => format!("program:{}", names::key(name)),
+        Culprit::AddOn { module } => format!("add-on:{}", names::key(module)),
         Culprit::Driver { module } => format!("driver:{}", names::key(module)),
         Culprit::SlowDisk { .. } => "disk".into(),
         Culprit::Memory { .. } => "memory".into(),
@@ -448,7 +467,7 @@ pub(crate) mod tests {
         let end = match &culprit {
             Culprit::Program { name, .. } => name.clone(),
             Culprit::Itself => victim.into(),
-            Culprit::Driver { module } => module.clone(),
+            Culprit::AddOn { module } | Culprit::Driver { module } => module.clone(),
             Culprit::SlowDisk { .. } => "disk".into(),
             Culprit::Memory { .. } => "memory".into(),
             Culprit::Network => "network".into(),
@@ -474,6 +493,9 @@ pub(crate) mod tests {
             program(LONG),
             program(""),
             Culprit::Itself,
+            Culprit::AddOn { module: "menu.dll".into() },
+            Culprit::AddOn { module: "averyveryverylongnameofaninputmethod.ime".into() },
+            Culprit::AddOn { module: String::new() },
             Culprit::Driver { module: "nvlddmkm.sys".into() },
             Culprit::Driver { module: "averyveryverylongdrivername_x64.sys".into() },
             Culprit::Driver { module: String::new() },
@@ -502,6 +524,22 @@ pub(crate) mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn an_add_on_is_named_and_the_program_is_not_accused() {
+        for (module, zh_name, en_name) in [("menu.dll", "插件 menu.dll", "the add-on menu.dll"), ("pinyin.ime", "输入法 pinyin.ime", "the input method pinyin.ime")] {
+            for how in [How::OwnWait, How::OwnWork, How::SlowAnswer] {
+                let h = hiccup("Paint.exe", Culprit::AddOn { module: module.into() }, how, Sure::Certain, &[]);
+                assert_eq!((suspect(&h, Lang::Zh).as_deref(), suspect(&h, Lang::En).as_deref()), (Some(zh_name), Some(en_name)));
+                let (zh, en) = (explain(&h, Lang::Zh), explain(&h, Lang::En));
+                println!("{zh}\n{en}");
+                assert!(zh.contains(zh_name) && en.to_lowercase().contains(en_name), "{zh} {en}");
+                assert!(!is_itself(&h) && !zh.contains("看不出来") && !en.contains("cannot tell"), "{zh} {en}");
+            }
+        }
+        // without a program it was inside of, there is nothing to say
+        assert_eq!(suspect(&hiccup("", Culprit::AddOn { module: "menu.dll".into() }, How::OwnWait, Sure::Certain, &[]), Lang::En), None);
     }
 
     /// An add-on, a right-click entry or an input method inside a program looks to us like the program itself.

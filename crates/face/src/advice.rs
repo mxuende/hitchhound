@@ -268,6 +268,12 @@ pub fn advice(h: &Hiccup, lang: Lang) -> Vec<Advice> {
             "如果经常这样，先把路由器拔掉电源，过一会儿再插上；离路由器近一点再试试。",
             "If this happens often, unplug your router, plug it back in after a moment, and try closer to it.",
         )],
+        Culprit::AddOn { .. } => vec![tip(
+            REPAIR,
+            None,
+            "它是另一个软件装进来的一块。先更新那个软件；不管用的话，到“设置 > 应用 > 安装的应用”里修复它，或者不用就卸载。",
+            "Another program put it there. Update that program first. If that does not help, repair it in Settings > Apps > Installed apps, or remove it if you do not need it.",
+        )],
         Culprit::Itself | Culprit::System | Culprit::Unknown => vec![],
     }
 }

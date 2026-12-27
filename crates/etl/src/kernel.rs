@@ -1054,6 +1054,8 @@ pub fn build(file: &mut File<'_>, known: &Known) -> Recording {
             threads: b.threads,
             processes: b.processes,
             strings: b.strings,
+            stacks: vec![],
+            refused: vec![],
             cpus: info.cpus.max(seen).min(u16::MAX as u32) as u16,
             lost,
         },

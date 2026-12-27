@@ -340,6 +340,7 @@ fn culprit_parts(c: &Culprit) -> (&'static str, String, u32) {
     match c {
         Culprit::Program { name, pid } => ("program", name.clone(), *pid),
         Culprit::Itself => ("itself", String::new(), 0),
+        Culprit::AddOn { module } => ("add_on", module.clone(), 0),
         Culprit::Driver { module } => ("driver", module.clone(), 0),
         Culprit::SlowDisk { dev } => ("slow_disk", format!("disk {dev}"), 0),
         Culprit::Memory { biggest } => ("memory", biggest.clone().unwrap_or_default(), 0),

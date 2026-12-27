@@ -398,6 +398,7 @@ fn is_private(h: &Hiccup) -> bool {
     match &h.verdict.culprit {
         Culprit::Program { name, .. } => !names::known(name),
         Culprit::Itself => !names::known(&h.victim),
+        Culprit::AddOn { module } => !names::known(module),
         _ => false,
     }
 }

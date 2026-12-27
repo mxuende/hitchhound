@@ -265,6 +265,19 @@ pub fn maker(module: &str) -> Maker {
     DRIVERS.iter().find(|d| k.starts_with(d.0)).map_or(Maker::Other, |d| d.3)
 }
 
+/// What to call a part of another program that was loaded into the frozen one ("menu.dll").
+pub fn add_on(module: &str, lang: Lang) -> String {
+    let file = shorten(&clean(module), 24);
+    match (file.is_empty(), file.to_lowercase().ends_with(".ime"), lang) {
+        (true, _, Lang::Zh) => "一个插件".into(),
+        (true, _, Lang::En) => "an add-on".into(),
+        (_, true, Lang::Zh) => format!("输入法 {file}"),
+        (_, true, Lang::En) => format!("the input method {file}"),
+        (_, _, Lang::Zh) => format!("插件 {file}"),
+        (_, _, Lang::En) => format!("the add-on {file}"),
+    }
+}
+
 /// What to call a driver, by its file name ("nvlddmkm.sys").
 pub fn driver(module: &str, lang: Lang) -> String {
     let file = clean(module);

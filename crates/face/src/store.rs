@@ -32,6 +32,7 @@ fn put_culprit(c: &Culprit) -> String {
     match c {
         Culprit::Program { name, pid } => format!("p|{}|{pid}", put(name)),
         Culprit::Itself => "i".into(),
+        Culprit::AddOn { module } => format!("a|{}", put(module)),
         Culprit::Driver { module } => format!("d|{}", put(module)),
         Culprit::SlowDisk { dev } => format!("s|{dev}"),
         Culprit::Memory { biggest: None } => "m".into(),
@@ -47,6 +48,7 @@ fn get_culprit(s: &str) -> Option<Culprit> {
     Some(match f[..] {
         ["p", name, pid] => Culprit::Program { name: get(name)?, pid: pid.parse().ok()? },
         ["i"] => Culprit::Itself,
+        ["a", module] => Culprit::AddOn { module: get(module)? },
         ["d", module] => Culprit::Driver { module: get(module)? },
         ["s", dev] => Culprit::SlowDisk { dev: dev.parse().ok()? },
         ["m"] => Culprit::Memory { biggest: None },
@@ -132,6 +134,7 @@ mod tests {
                 shares: vec![
                     (Culprit::Program { name: name.clone(), pid: 0 }, 1),
                     (Culprit::Itself, 2),
+                    (Culprit::AddOn { module: "菜单|menu.dll".into() }, 9),
                     (Culprit::Driver { module: name.clone() }, 3),
                     (Culprit::SlowDisk { dev: 9 }, 4),
                     (Culprit::Memory { biggest: None }, 5),

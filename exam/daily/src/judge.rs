@@ -69,6 +69,7 @@ impl Said {
         match &self.hiccup.verdict.culprit {
             Culprit::Program { name, .. } => name.to_lowercase(),
             Culprit::Itself => "itself".into(),
+            Culprit::AddOn { module } => format!("add-on {}", module.to_lowercase()),
             Culprit::Driver { module } => format!("driver {}", module.to_lowercase()),
             Culprit::SlowDisk { .. } => "disk".into(),
             Culprit::Memory { biggest: Some(b) } if !b.is_empty() => format!("memory {}", b.to_lowercase()),
@@ -101,6 +102,7 @@ fn culprit(kind: &str, name: &str, pid: i64) -> Culprit {
     match kind {
         "program" => Culprit::Program { name: name.into(), pid: pid as u32 },
         "itself" => Culprit::Itself,
+        "add_on" => Culprit::AddOn { module: name.into() },
         "driver" => Culprit::Driver { module: name.into() },
         "slow_disk" => Culprit::SlowDisk { dev: 0 },
         "memory" => Culprit::Memory { biggest: (!name.is_empty()).then(|| name.into()) },
