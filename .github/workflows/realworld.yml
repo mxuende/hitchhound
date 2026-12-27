@@ -1,0 +1,40 @@
+# Is the program right with real programs, where nobody designed the freeze for a test?
+# The method and the results are in docs/REALWORLD.md. Started by hand; every answer is printed to the job log.
+name: realworld
+
+on:
+  workflow_dispatch:
+    inputs:
+      what:
+        description: What to do
+        type: choice
+        default: survey
+        options: [survey]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: realworld-${{ inputs.what }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  survey:
+    if: inputs.what == 'survey'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: What is there to test with
+        shell: pwsh
+        timeout-minutes: 10
+        run: ./exam/realworld/survey.ps1
