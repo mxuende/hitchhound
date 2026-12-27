@@ -17,50 +17,51 @@ Every line says how sure we are:
 | 128 KB per buffer, 64 KB with more than 32 processors | [Microsoft][props] calls 64 to 128 KB large enough for a few MB a second and reserves at least two buffers per processor. | [D] |
 | Whole only where every processor is | Every processor fills buffers of its own. When the ring has gone round, a busy one has lost its beginning while a quiet one still has it. A freeze that begins before the last processor's beginning is answered with "not sure". Events Windows could not record count only if they were lost since the look before. | [M] |
 | Saved with `ControlTrace(FLUSH)` and a file name; if that fails, with `UPDATE` | Both ways are documented ([FlushTrace][flush], [ControlTrace][control]). FLUSH worked every time, 2 to 40 ms for the call. An UPDATE must repeat EnableFlags, otherwise Windows switches the recording off. An error code means a torn file, which is deleted unread. Nothing is saved when the disk has less than 64 MB to spare. | FLUSH [W], UPDATE [D] |
-| Recorded: switches, wake-ups (ReadyThread), disk start and end, hard page faults, driver routines (DPC, interrupts), start and end of processes and threads | What the engine needs to follow a wait. | [W] |
+| Recorded: switches, wake-ups (ReadyThread), disk start and end, hard page faults, driver routines (DPC, interrupts), start and end of processes and threads, end of waits by the clock, network traffic | What the engine needs to follow a wait. The clock events are a group without a documented name (third word of the mask, 0x20000); without them "waited for its time limit" and "slept" look the same. Network events contain addresses; they stay in the private recording that is deleted after reading, no text of ours shows them. | [W] |
 | **Not** recorded: file names, loaded modules, hardware description | The names of files that are already open are written only [when a recording ends][fileio]; ours goes on, so a look would never contain them. The list of loaded modules is written [when it starts][image], and the ring overwrites it. We ask Windows for processes, threads and drivers at the moment of the look instead. | [D] |
 | If another tool ends one of our two sessions, it is started again: at once for the reports (Windows wakes our reader), within 10 s for the ring while somebody is there | Otherwise freezes would be missed until the next restart of the computer. | [?] |
-| A recording left over from a crash is stopped and started again under the same fixed name | Windows allows only [eight][system] such recordings on a computer, so they must never pile up. | [?] |
-| Every snapshot gets a new folder that only administrators can open; both are deleted after reading. Folders of copies that were killed are deleted at the next start and before every look | It shows what every program did. [Trace files take over the rights of their folder][props]. | [M] |
+| A recording left over from a crash is stopped and started again under the same fixed name | Windows allows only [eight][system] such recordings on a computer, so they must never pile up. | [W] |
+| Every snapshot gets a new folder that only administrators can open; both are deleted after reading. Folders of copies that were killed are deleted at the next start and before every look; at the end we try for 2 s | It shows what every program did. [Trace files take over the rights of their folder][props]. After 24 kills in the middle of recording, saving and reading nothing was left after the next start (Server 2022 and 2025, Windows 11 ARM). | [W] |
+| A look writes the whole ring to the disk, 24 MB, and we could not avoid it | Measured with `disk`: 5 looks = 118 MB of files = 119 MB more on the disk. A file marked as short-lived beforehand: 119 MB, Windows writes past its cache. A compressed folder: 88 MB, but saving takes 2.0 s instead of 0.4 s. So nothing is written while all is well, and 24 MB for every look; the limit on looks (see 2) is also the limit on writing. | [W] |
 
 **Administrator rights.** Windows lets only administrators record what all programs do. The program explains this once, asks once, copies itself to Program Files and adds a scheduled task ([highest rights][runlevel], normal [priority][prio] 5; the default 7 would also slow down our disk access). The task may only point to a file that normal users cannot change, otherwise any program could use it to become administrator. Web pages are opened through Explorer, so that the browser does not run as administrator. No driver, nothing is injected into other programs, no global hook. [M]
 
 ## 2. Noticing a freeze
+Three reporters, because each one misses something. Compared on real Windows:
 
-Compared on real Windows, 600 ms freezes, first full run:
+| | Windows' own report (Win32k event 38) | Asking the window (`SendMessageTimeout`, an empty message) | Our own heartbeat |
+| --- | --- | --- | --- |
+| Notices | a window that does not come back for its messages; 600 ms: 6 of 6, 250 ms: 3 of 3, 150 ms: 0 of 3 | also a window that wants to run and gets no processor | that nobody at all got a processor |
+| Misses | a window that waits for messages, is woken and gets no processor, unless input is waiting for it: silent for 720 and 571 ms with a processor hog, no report | freezes under 0.2 s; those of 0.2 to 0.5 s if they fall between two questions | everything that stops only one program |
+| Length | right to a clock tick (16 ms) | from the question on; the recording shows since when the window wanted to run | right |
+| Cost for the watched program | none | woken three times a second while somebody uses the computer | none |
 
-| | Windows' own report (Win32k event 38) | Asking the window (`SendMessageTimeout`) |
-| --- | --- | --- |
-| Noticed | 6 of 6 | 3 of 3 with mouse movement; without anybody there it does not ask |
-| Length reported | 593 to 609 ms of 600 | 365, 405 and 598 ms of 600: only from the moment of the question |
-| Verdict after the end | 1.1 to 1.2 s | 0.3 s |
-| Cost for the watched program | none while it answers | woken 4 times a second |
-| Cost for us | none until something happens | a timer |
+* The report comes from the provider Microsoft-Windows-Win32k, keyword UIUnresponsiveness. It is **not documented by Microsoft**; the layout is from the [provider's manifest][manifest]. It is written by the frozen thread when it comes back and needs no input. [W]
+* A question that was answered late proves nothing if it was only our thread that came late. The recording shows when the window answered (it wakes the one who asked); only that counts. [M]
+* A late heartbeat (200 ms) counts only if the recording shows that our thread wanted to run and got no processor, or that the clock itself came late. Waiting for a disk or for memory of its own does not count: that gave 3 false "whole computer" alarms on real Windows. [M]
+* Heartbeat and window tell of the same freeze: one answer, the one about the window, unless only the other one knows the cause. [M]
+* **We look when the freeze is over.** What a program waited for is proven by what ends the wait; before that the answer can only be "not sure" (seen on real Windows). Only a window that hangs for 30 s is looked at while it hangs, because it may never come back; if it does, the new answer takes the place of the first. Whether it hangs we ask Windows once a second ([IsHungAppWindow][hung]). [W]; 30 s [M]
+* Nobody there for 6 s: no heartbeat, no questions, only Windows' own reports. So a film that stops because of a processor hog may go unnoticed. For 5 minutes: nothing at all until the next input, which [raw input][raw] reports once and is then switched off again; we never look at what was typed. 0 wake-ups in 60 s. [W]; that the first input wakes it again [M]
 
-So the program uses Windows' own report. Asking exists only for comparison (`--detector ask`). When both notice the same freeze the longer time counts.
+**Marked:** freezes of programs younger than 10 s are judged like all others and marked as `starting`; no note for them.
 
-* The report comes from the provider Microsoft-Windows-Win32k, keyword UIUnresponsiveness. It is **not documented by Microsoft**; the layout is from the [provider's manifest][manifest]. It is written by the frozen thread when it comes back. That it needs no mouse or keyboard input is [W]. That it begins at about 200 ms is from secondary sources only [?].
-* A window that never comes back sends no report. So once a second, while somebody is there, we ask Windows ([IsHungAppWindow][hung], after 5 s; it asks nothing of the window). The look happens then, because the beginning is where the cause is; when the window comes back only the length is corrected. [M] [?]
-* The whole desktop stopping: a thread of ours with high priority wakes ten times a second while somebody is there. If it wakes 200 ms late, so did everybody. [M]
-* Nobody there for 6 s: no heartbeat. For 5 minutes: nothing at all until the next input, which [raw input][raw] reports once and is then switched off again; we never look at what was typed. 0 wake-ups in 60 s. [W]; that the first input wakes it again [M]
+**Left out on purpose:** windows not in front, programs held by a debugger, the first 10 s after sleep, freezes nobody was there to feel. Each of them leaves a line `skip` with the reason in the log. Full-screen games are not treated specially yet.
 
-**Left out on purpose:** programs younger than 10 s (loading), windows not in front, programs held by a debugger, the first 10 s after sleep, freezes nobody was there to feel. Full-screen games are not treated specially yet.
-
-**Limits.** At most one look in 10 s, and the more looks in an hour, the longer a freeze must be for the next one. At most 3 notes a day, only for freezes of 0.4 s or more, none when unsure, none twice for the same culprit on a day. All freezes that were looked at are in the history.
+**Limits.** At most one look in 10 s, and the more looks in an hour, the longer a freeze must be for the next one. A freeze that comes too early waits: the memory still holds it, and one look explains up to 16. At most 3 notes a day, only for freezes of 0.4 s or more, none when unsure, none twice for the same culprit on a day. All freezes that were looked at are in the history.
 
 ## 3. Reading and judging
-A second process of our own at low priority reads the file, answers and ends. So all its memory goes back to Windows, and a damaged file cannot take the main program down with it. If it crashes, the recording goes on. [M]
+A second process of our own at low priority reads the file, answers and ends. So all its memory goes back to Windows, and a damaged file cannot take the main program down with it. If it crashes, the recording goes on, and the freeze is told as "not sure" (tried with 24 kills). [W]
+It starts with low priority. If it is not done after 0.3 s, the computer is busy and it gets normal priority: before, a verdict took 15 to 30 s on a fully busy computer, now 0.7 to 1.0 s. [W]
 
 ## 4. What it costs
 
 `cost` and `slowdown` measure this; the numbers are in [RESULTS.md](RESULTS.md).
-* Honest limit: recording costs time at **every** switch between threads. A job that does nothing but hand over (750,000 times a second) became **16% slower** (standard error 6, 20 pairs). An earlier figure of 7% was measured with a job that mostly did not reach Windows at all and is worthless. Real programs are far below that rate, but the cost is not zero.
-* C2 is measured with a fixed piece of work of 0.1 s that keeps all processors busy, in pairs with and without recording, in the order AB BA. No pair is thrown out. The program says "not measured well enough" when the error bar is too wide, instead of passing.
-* C1 on a busy computer has not been measured yet: `cost --seconds 60 --always --load`.
+* C2, the slowdown of a computer that is busy on all processors (13,000 switches a second): **-0.14%, 2 x standard error 0.45%** (100 pairs of 0.5 s, Windows Server 2025, 4 processors). So it is under 1% and too small to see. Earlier runs did not measure well enough to say anything: 0.77% (2 x error 0.8) and 0.11% (2 x error 1.2). A fixed piece of work, in pairs with and without recording, in the order AB BA; no pair is thrown out. The program says "not measured well enough" when the error is too large, instead of passing.
+* Honest limit: recording costs about 0.1 millionth of a second at **every** switch between threads. A job that does nothing but hand over (740,000 times a second) became **7.2% slower** (standard error 0.4, 25 pairs); one that does nothing but send single bytes over the computer's own network 8.5% (standard error 3). Real programs are far below that rate, but the cost is not zero. The clock and network events alone make no difference we could measure (0.22%, standard error 0.17, without them).
+* C1: 0.002% of one core with nobody there, 0.036% on a fully busy computer with the heartbeat always on (60 s each). Asking the window came later and is not in these numbers.
 
 ## 5. Known gaps
 * Two people logged in at the same time share one recording. If one logs off, the other's program notices at its next look and starts again; that one freeze is lost.
-* A freeze that changes its cause after 6 s is explained by its beginning.
 * If eight other programs already record, ours cannot start; it says so.
 
 ## 6. Still to be verified on real Windows
@@ -68,15 +69,9 @@ From an administrator prompt. "GitHub" = possible there, "PC" = needs a real com
 
 | Question | How | Where |
 | --- | --- | --- |
-| Where do Windows' own reports begin? | `watch --log w.jsonl --seconds 60 --no-limit`, then `freeze.exe --ms 150 --count 3`, the same with 200 and 250. Look for `"by":"win32k"`, also in lines with `"t":"skip"` | GitHub |
-| A freeze over 5 s: look while it hangs, length corrected after | the same with `freeze.exe --ms 8000 --every 12000 --count 1 --input`; expect one `"by":"hung"` and one `"t":"came back"` with about 8000 ms. Is Windows' grey stand-in window handled? | GitHub, PC |
-| C1 on a busy computer | `cost --seconds 60 --always --load` | GitHub |
-| C2 | `slowdown --pairs 200` | GitHub |
-| A recording left behind by a kill | `watch --seconds 60`, then `taskkill /F /IM lagcam.exe`, `logman query -ets` (one is left), `check` (must say ok), `logman query -ets` (none is left) | GitHub |
-| Another tool ends our sessions | `watch --log w.jsonl --seconds 60 --always`, then `logman stop "LagCam Test Delays" -ets` and `logman stop "LagCam Test Recorder" -ets`; expect a line "started again" for each and a freeze after that to be noticed | GitHub |
-| Lost events | the same with `--ring-kb 64 --buffer-kb 4`: no certain verdict may come out | GitHub |
+| C1 and C5 with asking | `cost --seconds 60`, `cost --seconds 60 --always --load` | GitHub |
+| Another tool ends our sessions | `watch --log w.jsonl --seconds 60 --always`, then `logman stop "Hitchhound Test Delays" -ets` and `logman stop "Hitchhound Test Recorder" -ets`; expect a line "started again" for each and a freeze after that to be noticed | GitHub |
 | Ctrl+C and Ctrl+Break end `watch` and its recording | press it, then `logman query -ets` | PC |
-| Ring full of old events after a look: does the next look still go back far enough? | two freezes 15 s apart, compare `"recording":{"seconds"}` | GitHub |
 | Driver names on Windows 11 24H2 and later (addresses need a [special right][drivers]) | `record --seconds 5 --out x.etl`, then `explain x.etl` and count `drivers` in the answer of `record` (0 = failed; 257 seen on Server 2025) | [W] for Server, PC for Windows 11 |
 | Install asks once, starts at log-on without asking, uninstall leaves nothing | start the program, log off and on, `lagcam.exe uninstall`; then no task, no folder in Program Files after a restart, no folder in %LOCALAPPDATA% | PC |
 | The browser opened from the menu does not run as administrator, and the page opens at the right place | Task Manager, column "Elevated" | PC |
