@@ -576,12 +576,12 @@ impl Watch {
             Ok(x) => x,
             Err(e) => return unexplained(&self.hub, self.hwnd, &found, &e),
         };
-        let saved_ms = qpc_ms(qpc() - started, freq());
+        let saved = (started, qpc());
         let lost = [std::mem::replace(&mut self.lost, stats.lost), stats.lost];
         let (hub, hwnd, copy) = (self.hub.clone(), self.hwnd, found.clone());
         self.hub.s.busy.store(true, Relaxed);
         let spawned = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
-            helper(&hub, hwnd, &file, lost, until, saved_ms, &found);
+            helper(&hub, hwnd, &file, lost, until, saved, &found);
             drop(folder); // and the recording in it
             hub.s.busy.store(false, Relaxed);
             unsafe { SetEvent(hub.s.bell.0) }; // others may be waiting
@@ -633,7 +633,7 @@ fn found_json(f: &Found) -> String {
 
 /// The heavy part runs in a second process of our own, at low priority to begin with: it uses a few hundred MB for a second,
 /// and when it ends Windows has every byte back. A damaged recording cannot take the main program down either.
-fn helper(hub: &Hub, hwnd: isize, file: &str, lost: [u64; 2], until: u64, saved_ms: u64, found: &[Found]) {
+fn helper(hub: &Hub, hwnd: isize, file: &str, lost: [u64; 2], until: u64, saved: (u64, u64), found: &[Found]) {
     let run = || -> Result<String, String> {
         let mut c = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
         c.arg("analyze").arg(file).args(lost.map(|n| n.to_string())).arg(hub.cfg.ring.kb.to_string()).arg(until.to_string());
@@ -667,8 +667,10 @@ fn helper(hub: &Hub, hwnd: isize, file: &str, lost: [u64; 2], until: u64, saved_
             Some(("J", rest)) => {
                 let Some((n, json)) = rest.split_once('\t') else { continue };
                 let Some(f) = n.parse::<usize>().ok().and_then(|n| found.get(n)) else { continue };
-                let after = qpc_ms(qpc().saturating_sub(f.to), freq());
-                hub.cfg.log(&format!("{{\"t\":\"stall\",\"stall\":{n},{},{json},\"saved_ms\":{saved_ms},\"verdict_after_ms\":{after}}}", found_json(f)));
+                // The freeze ended, we decided to look, the recording was saved, the helper was done.
+                let after = |t: u64| qpc_ms(t.saturating_sub(f.to), freq());
+                let (look, saved_at, done) = (after(saved.0), after(saved.1), after(qpc()));
+                hub.cfg.log(&format!("{{\"t\":\"stall\",\"stall\":{n},\"verdict_after_ms\":{done},\"look_after_ms\":{look},\"saved_ms\":{},{},{json}}}", saved_at - look, found_json(f)));
             }
             Some(("S", rest)) => {
                 let Some((n, why)) = rest.split_once('\t') else { continue };
