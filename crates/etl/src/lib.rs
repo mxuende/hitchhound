@@ -57,6 +57,9 @@ pub struct Recording {
     pub qpc_freq: u64,
     /// The clock value that is `Ns` 0.
     pub qpc_zero: u64,
+    /// Before this moment some processors may be missing: Windows had already used their part of the
+    /// ring again. That is no loss, but nothing before it can be judged. 0 = whole from the start.
+    pub whole_from: Ns,
     /// Bytes of the file that were damaged and left out.
     pub skipped_bytes: u64,
     /// What the file says about itself.

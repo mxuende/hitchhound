@@ -702,16 +702,18 @@ fn missing_buffers_count_as_lost() {
             e.buf(*cpu, |b| b.ready(2000 + i as u64 * 100, 50, 1));
         }
         e.bufs = std::mem::take(&mut e.bufs).into_iter().enumerate().filter(|(i, _)| !gone.contains(i)).map(|b| b.1).collect();
-        open(&e).trace.lost
+        let r = open(&e);
+        // In buffers; buffer 0 begins at 2000.
+        (r.trace.lost, (r.whole_from + r.qpc_zero * 100).saturating_sub(200_000).div_ceil(10_000))
     };
     let busy = [0, 1, 0, 1, 0, 1, 0, 1];
-    assert_eq!(file(&busy, &[]), 0);
-    assert_eq!(file(&busy, &[4]), 1);
-    assert_eq!(file(&busy, &[3, 5]), 2);
+    assert_eq!(file(&busy, &[]), (0, 0));
+    assert_eq!(file(&busy, &[4]), (1, 0));
+    assert_eq!(file(&busy, &[3, 5]), (2, 0));
     // A ring that has gone round: the oldest are gone, and a quiet processor still holds an old one.
-    assert_eq!(file(&busy, &[0, 1, 2]), 0);
-    assert_eq!(file(&[2, 0, 1, 0, 1, 0, 1, 0], &[1, 2, 3]), 0);
-    assert_eq!(file(&[2, 0, 1, 0, 1, 0, 1, 0], &[1, 2, 6]), 1);
+    assert_eq!(file(&busy, &[0, 1, 2]), (0, 4));
+    assert_eq!(file(&[2, 0, 1, 0, 1, 0, 1, 0], &[1, 2, 3]), (0, 5));
+    assert_eq!(file(&[2, 0, 1, 0, 1, 0, 1, 0], &[1, 2, 6]), (1, 4));
 }
 
 fn big(packed: bool) -> Vec<u8> {

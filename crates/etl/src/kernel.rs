@@ -904,26 +904,33 @@ impl Drivers {
     }
 }
 
-/// Buffers that should be there and are not. Windows numbers them when it begins them. A ring that
-/// has gone round drops the ones that were finished first, but a quiet processor may still hold an
-/// old one. So a gap means nothing until some processor has a finished buffer that was kept.
-fn missing(buffers: &[crate::file::Buffer]) -> u64 {
-    let mut all: Vec<(u64, u16)> = buffers.iter().map(|b| (b.number, b.cpu)).collect();
+/// Buffers that should be there and are not, and the clock value from which on everything is there.
+/// Windows numbers buffers when it begins them. A ring that has gone round drops the ones that were
+/// finished first, but a quiet processor may still hold an old one. So a gap is no loss until some
+/// processor has a finished buffer that was kept: then the recording just begins later.
+fn missing(buffers: &[crate::file::Buffer]) -> (u64, u64) {
+    let mut all: Vec<(u64, u16, u64)> = buffers.iter().map(|b| (b.number, b.cpu, b.first)).collect();
     all.sort_unstable();
     if all.windows(2).any(|w| w[0].0 == w[1].0) {
-        return 0; // several recordings in one file
+        return (0, 0); // several recordings in one file
     }
     // The first buffer describes the recording and always stays.
     let kept = &all[(all.first().is_some_and(|b| b.0 == 0)) as usize..];
     let mut seen = std::collections::HashSet::new();
-    let (mut finished, mut n) = (false, 0u64);
+    let (mut finished, mut n, mut from) = (false, 0u64, 0);
     for (i, b) in kept.iter().enumerate() {
-        if finished {
-            n = n.saturating_add(b.0 - kept[i - 1].0 - 1);
+        let gap = b.0 - if i == 0 { 0 } else { kept[i - 1].0 } - 1;
+        if gap > 0 && finished {
+            n = n.saturating_add(gap);
+        } else if gap > 0 {
+            from = i + 1;
         }
         finished |= !seen.insert(b.1);
     }
-    n
+    // After the gap every processor is whole from its first buffer on.
+    seen.clear();
+    let begins = kept.iter().skip(from.saturating_sub(1)).filter(|b| from > 0 && seen.insert(b.1)).map(|b| b.2);
+    (n, begins.max().unwrap_or(0))
 }
 
 fn is_core(module: &str) -> bool {
@@ -987,7 +994,9 @@ pub fn build(file: &mut File<'_>, known: &Known) -> Recording {
     let seen = file.buffers.iter().map(|b| b.cpu as u32 + 1).max().unwrap_or(0);
     let lossy = file.buffers.iter().filter(|b| b.lossy).count() as u64;
     let lost = (info.events_lost as u64 + info.buffers_lost as u64).max(lossy) + file.damaged + b.malformed + b.broken;
-    let lost = lost.saturating_add(missing(&file.buffers));
+    let (gone, whole) = missing(&file.buffers);
+    let lost = lost.saturating_add(gone);
+    let whole_from = b.ns(whole);
 
     let drivers = Drivers::new(std::mem::take(&mut b.images), &known.drivers);
     let routines = std::mem::take(&mut b.routines);
@@ -1051,6 +1060,7 @@ pub fn build(file: &mut File<'_>, known: &Known) -> Recording {
         qpc_freq: freq,
         qpc_zero: zero,
         skipped_bytes: file.skipped,
+        whole_from,
         earlier: b.earlier.into_iter().map(|(tid, l)| (tid, l.into_iter().map(|l| (l.0, l.2)).collect())).collect(),
         info,
     }
