@@ -14,7 +14,12 @@ on:
         description: How many machines play, 1 to 10
         type: choice
         default: "10"
-        options: ["1", "2", "5", "10"]
+        options: ["1", "2", "5", "8", "10"]
+      system:
+        description: Which Windows (arm is Windows 11 on ARM, without rivals)
+        type: choice
+        default: "2025"
+        options: ["2025", "2022", "arm"]
       rounds:
         description: Seeds per machine
         type: choice
@@ -48,7 +53,7 @@ env:
 jobs:
   # Everybody is built from source on the same kind of machine, by the rivals' own instructions.
   build:
-    runs-on: windows-latest
+    runs-on: ${{ fromJSON('{"2025":"windows-2025","2022":"windows-2022","arm":"windows-11-arm"}')[inputs.system] }}
     timeout-minutes: 25
     outputs:
       machines: ${{ steps.plan.outputs.machines }}
@@ -85,7 +90,7 @@ jobs:
         run: ./players/arena.exe check
 
       - name: Fetch WTFIsStalling
-        if: inputs.rivals
+        if: inputs.rivals && inputs.system != 'arm'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Tyberious/WTFIsStalling
@@ -93,7 +98,7 @@ jobs:
           path: rivals/wtfis
           persist-credentials: false
       - name: Fetch Stuttometer
-        if: inputs.rivals
+        if: inputs.rivals && inputs.system != 'arm'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: xdr0p/stuttometer
@@ -103,14 +108,14 @@ jobs:
 
       - name: Build WTFIsStalling
         timeout-minutes: 12
-        if: inputs.rivals
+        if: inputs.rivals && inputs.system != 'arm'
         working-directory: rivals/wtfis
         run: |
           cargo build --release --locked --bin wtfis-cli
           cp target/release/wtfis-cli.exe ../../players/
       - name: Build Stuttometer
         timeout-minutes: 12
-        if: inputs.rivals
+        if: inputs.rivals && inputs.system != 'arm'
         working-directory: rivals/stut
         run: |
           cmake -S . -B build -A x64
@@ -128,7 +133,7 @@ jobs:
 
   play:
     needs: build
-    runs-on: windows-latest
+    runs-on: ${{ fromJSON('{"2025":"windows-2025","2022":"windows-2022","arm":"windows-11-arm"}')[inputs.system] }}
     # A seed takes about 55 minutes with all rivals. The runner stops by itself between two rounds.
     timeout-minutes: 200
     strategy:
@@ -175,7 +180,7 @@ jobs:
   cost:
     needs: build
     if: inputs.cost
-    runs-on: windows-latest
+    runs-on: ${{ fromJSON('{"2025":"windows-2025","2022":"windows-2022","arm":"windows-11-arm"}')[inputs.system] }}
     timeout-minutes: 60
     strategy:
       fail-fast: false

@@ -42,7 +42,7 @@ fn head(size: u32) -> [u8; PAGE] {
     put(0, b"MZ");
     put(0x3C, &0x80u32.to_le_bytes());
     put(0x80, b"PE\0\0");
-    put(0x84, &0x8664u16.to_le_bytes()); // for x64
+    put(0x84, &(if cfg!(target_arch = "aarch64") { 0xAA64u16 } else { 0x8664 }).to_le_bytes());
     put(0x86, &1u16.to_le_bytes()); // one section
     put(0x94, &240u16.to_le_bytes()); // length of the next part
     put(0x96, &0x2022u16.to_le_bytes()); // a library
