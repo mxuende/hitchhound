@@ -227,7 +227,7 @@ pub fn free(path: &str) -> u64 {
 pub fn fill(path: &str, keep: u64) -> Result<(), String> {
     let mut last = Err(String::new());
     for i in 0..8u64 {
-        last = ballast(path, free("C:\\").saturating_sub(keep + (i << 19)));
+        last = ballast(path, free("C:\\").saturating_sub(keep + (i << 17)));
         if last.is_ok() {
             break;
         }
@@ -275,6 +275,10 @@ pub fn no_privileges() {
             let t = Handle(t);
             AdjustTokenPrivileges(t.0, 1, null(), 0, null_mut(), null_mut());
         }
+    }
+    // these three are on from the start
+    for p in ["SeChangeNotifyPrivilege", "SeImpersonatePrivilege", "SeCreateGlobalPrivilege"] {
+        privilege(p);
     }
 }
 
@@ -372,4 +376,33 @@ pub fn urgent() {
 
 pub fn processors() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get())
+}
+
+fn describe(w: HWND) -> String {
+    let (mut c, mut t, mut pid) = ([0u16; 80], [0u16; 80], 0);
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    unsafe {
+        GetClassNameW(w, c.as_mut_ptr(), 80);
+        GetWindowTextW(w, t.as_mut_ptr(), 80);
+        GetWindowThreadProcessId(w, &mut pid);
+        GetWindowRect(w, &mut r);
+    }
+    let who = processes().into_iter().find(|p| p.pid == pid).map_or(String::new(), |p| p.name);
+    format!("{who} [{}] \"{}\" {}x{}", text(&c), text(&t), r.right - r.left, r.bottom - r.top)
+}
+
+/// Which window is in front, and what else can be seen, topmost first. For a test that does not get to the front.
+pub fn screen() {
+    unsafe extern "system" fn each(w: HWND, l: LPARAM) -> i32 {
+        let all = &mut *(l as *mut Vec<HWND>);
+        if IsWindowVisible(w) != 0 {
+            all.push(w);
+        }
+        (all.len() < 12) as i32
+    }
+    let mut all: Vec<HWND> = vec![];
+    unsafe { EnumWindows(Some(each), &mut all as *mut _ as LPARAM) };
+    let f = unsafe { GetForegroundWindow() };
+    println!("  in front: {}", if f.is_null() { "nobody".into() } else { describe(f) });
+    all.into_iter().for_each(|w| println!("    seen: {}", describe(w)));
 }

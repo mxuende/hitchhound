@@ -238,6 +238,9 @@ impl Stage {
         let p = Player::start(&self.actor(name), &["act", "victim"]).unwrap();
         let hello = p.line("window", 15_000);
         println!("  {name}: {}", hello.as_deref().unwrap_or("NO WINDOW"));
+        if !hello.is_some_and(|h| h.ends_with("true")) {
+            screen();
+        }
         Victim { p, born: Instant::now() }
     }
     pub fn watch(&mut self, more: &[&str]) -> Result<Watch, String> {
@@ -306,6 +309,11 @@ impl Stage {
         }
         v.p.tell(&job);
         let mut t = v.truth(ms + 20_000);
+        if !t.front {
+            // then the program is right to keep quiet, and the check proves nothing
+            println!("  TEST: {cause} was played without being in front");
+            screen();
+        }
         t.who = if other.is_some() { culprit.into() } else { "itself".into() };
         if let Some(mut o) = other.take() {
             let from = o.line("free", 20_000);

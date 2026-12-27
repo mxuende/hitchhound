@@ -12,11 +12,46 @@ s = open(f, encoding="utf-8").read()
 assert a in s, f + ": not there any more: " + a
 open(f, "w", encoding="utf-8", newline="\n").write(s.replace(a, b, 1))' "$@"
 }
+W=crates/win/src
 for d in ${1//,/ }; do
   echo "damage: $d"
   case "$d" in
-    # filled in after the first honest run, see docs/ROUGH.md
+    # recordings go on after the program has ended
+    no-stop) swap $W/etw.rs 'impl Drop for Session {
+    fn drop(&mut self) {
+        stop(&self.name);' 'impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = &self.name;' ;;
+    # a recording left by a killed copy is in the way
+    no-takeover) swap $W/etw.rs 'if rc == ALREADY_EXISTS {' 'if rc == ALREADY_EXISTS && name.is_empty() {' ;;
+    # two copies run beside each other
+    no-alone) swap $W/cli.rs 'if last_error() == ERROR_ALREADY_EXISTS {' 'if last_error() == u32::MAX {' ;;
+    # no helpful words when Windows refuses
+    no-message) swap $W/etw.rs '            5 => "' '            5 => "failed".into(), 6 => "'; swap $W/etw.rs '            1450 => "' '            1450 => "failed".into(), 1451 => "' ;;
+    # an innocent is named every time
+    wrong-name) swap $W/explain.rs 'let mut verdict = lagcam_core::explain(&l.r.trace, &stall);' 'let mut verdict = lagcam_core::explain(&l.r.trace, &stall);
+    (verdict.culprit, verdict.sure) = (lagcam_core::model::Culprit::Program { name: "innocent.exe".into(), pid: 1 }, Sure::Likely);' ;;
+    # names are cut after five letters
+    short-name) swap $W/explain.rs 'let mut verdict = lagcam_core::explain(&l.r.trace, &stall);' 'let mut verdict = lagcam_core::explain(&l.r.trace, &stall);
+    if let lagcam_core::model::Culprit::Program { name, .. } = &mut verdict.culprit { *name = name.chars().take(5).collect(); }' ;;
+    # every look keeps some memory, a handle and a thread
+    leak) swap $W/hub.rs 'self.hub.s.busy.store(true, Relaxed);' 'self.hub.s.busy.store(true, Relaxed);
+        std::mem::forget((new_event(), vec![1u8; 100_000]));
+        std::thread::spawn(|| std::thread::sleep(std::time::Duration::from_secs(100_000)));' ;;
+    # recordings are never deleted
+    keep-files) swap $W/setup.rs 'let _ = std::fs::remove_file(f.path());
+        }
+    }
+    std::fs::remove_dir(p)' '}
+    }
+    std::fs::remove_dir(p)' ;;
+    # the verdict comes late
+    slow) swap $W/cli.rs 'let known = tables::known(); // first' 'std::thread::sleep(std::time::Duration::from_secs(3)); let known = tables::known(); // first' ;;
+    # a full disk is a reason to give up
+    crash-when-full) swap $W/hub.rs 'return Err("the system disk is full: no room for a recording".into());' 'panic!("the disk is full");' ;;
+    # holes in a recording are ignored
+    blind) swap $W/explain.rs 'if !covered {' 'if !covered && a.pid == u32::MAX {'; swap crates/core/src/lib.rs 'if lost > 0.0 {' 'if lost > 2.0 {'; true ;;
     *) echo "unknown: $d"; exit 1 ;;
   esac
 done
-git diff --stat
+git diff --stat || true

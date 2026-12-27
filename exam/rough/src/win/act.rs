@@ -166,19 +166,48 @@ fn freeze(h: HWND, job: &str) {
     say(&format!("{{\"job\":\"{job}\",\"pid\":{},\"tid\":{},\"from_qpc\":{from},\"to_qpc\":{},\"front\":{}}}", std::process::id(), unsafe { GetCurrentThreadId() }, qpc(), unsafe { GetForegroundWindow() } == h));
 }
 
+/// Gets the window to the front in every way Windows knows, the gentle ones first.
 fn front(h: HWND) {
     unsafe {
-        for _ in 0..10 {
-            SetForegroundWindow(h);
-            if GetForegroundWindow() == h {
+        for i in 0..12 {
+            let other = GetForegroundWindow();
+            if other == h {
                 return;
             }
-            // Windows lets a program come to the front when it got the last input: click on our own title
+            let (me, them) = (GetCurrentThreadId(), GetWindowThreadProcessId(other, null_mut()));
             SetWindowPos(h, HWND_TOPMOST, 60, 60, 420, 320, SWP_SHOWWINDOW);
-            SetCursorPos(200, 200);
-            mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
-            mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
-            sleep(50);
+            match i % 4 {
+                // Windows lets a program come to the front when it got the last input: click into our own window
+                0 => {
+                    SetCursorPos(200, 250);
+                    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+                    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+                }
+                1 if them != 0 && them != me => {
+                    windows_sys::Win32::System::Threading::AttachThreadInput(me, them, 1);
+                    BringWindowToTop(h);
+                    SetForegroundWindow(h);
+                    windows_sys::Win32::System::Threading::AttachThreadInput(me, them, 0);
+                }
+                2 if !other.is_null() && i > 4 => {
+                    ShowWindowAsync(other, SW_MINIMIZE);
+                }
+                _ => {
+                    keybd_event(0xE8, 0, 0, 0); // a key without a meaning
+                    keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                }
+            }
+            SetForegroundWindow(h);
+            // the click has to be read by this very thread
+            let mut m = std::mem::zeroed();
+            while PeekMessageW(&mut m, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                if m.message == WM_APP {
+                    PostMessageW(m.hwnd, m.message, m.wParam, m.lParam);
+                    break;
+                }
+                DispatchMessageW(&m);
+            }
+            sleep(60);
         }
     }
 }

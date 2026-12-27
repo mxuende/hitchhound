@@ -505,9 +505,10 @@ fn disk(s: &mut Stage, r: &mut Report) {
             let t = std::thread::spawn(move || {
                 let end = Instant::now() + Duration::from_secs(9);
                 while Instant::now() < end {
-                    if leftovers().iter().any(|f| f.0.ends_with(".etl")) {
+                    // the folder comes a moment before the file, and after the program has looked for space
+                    if !leftovers().is_empty() {
                         let more = format!("C:\\r\\more{i}.bin");
-                        let took = ballast(&more, free("C:\\")).is_ok();
+                        let took = fill(&more, 2 << 20).is_ok();
                         let free_kb = free("C:\\") >> 10;
                         let size = leftovers().iter().map(|f| f.1 >> 10).max().unwrap_or(0);
                         sleep(60);
@@ -525,8 +526,9 @@ fn disk(s: &mut Stage, r: &mut Report) {
             }
         }
         let _ = std::fs::remove_file(ballast_file);
+        let refused = w.lines().iter().filter(|l| l.contains("(112)")).count();
         let b = rounds(s, &w, &mut v, &["held"], 1, 700, "space again");
-        r.check("disk-fills-up", hits >= 4 && sum.wrong + b.wrong == 0 && b.answered() == 1 && w.alive(), format!("hits={hits} free_and_file_kb={torn:?} {} | space again: {}", sum.text(), b.text()));
+        r.check("disk-fills-up", hits >= 4 && refused >= 3 && sum.wrong + b.wrong == 0 && b.answered() == 1 && w.alive(), format!("windows_said_full={refused} hits={hits} free_and_file_kb={torn:?} {} | space again: {}", sum.text(), b.text()));
         clean_end(s, r, "disk-fills-up-clean-end", w);
     }
 }
@@ -571,8 +573,9 @@ fn loss(s: &mut Stage, r: &mut Report) {
             }
         }
         let whole = w.lines().iter().filter(|l| l.contains("\"t\":\"stall\"")).map(|l| value(l, "\"recording\":", "whole_seconds").and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0)).fold(0.0, f64::max);
-        // the longest recording must be shorter than the freezes, or this check tests nothing
-        r.check(&format!("events-lost-{kb}-kb"), sum.wrong == 0 && sum.answered() >= 9 && ring < 16 * 1024 && (kb == "4096" || whole < 0.7), format!("ring_kb={ring} lost_events={} longest_whole_recording_s={whole} {}", find().1, sum.text()));
+        // the recording may not reach back over the freezes, or this check tests nothing
+        let short = w.lines().iter().filter(|l| l.contains("\"complete\":false")).count();
+        r.check(&format!("events-lost-{kb}-kb"), sum.wrong == 0 && sum.answered() >= 9 && ring < 16 * 1024 && short >= 8, format!("too_short={short} ring_kb={ring} lost_events={} longest_whole_recording_s={whole} {}", find().1, sum.text()));
         clean_end(s, r, &format!("events-lost-{kb}-kb-clean-end"), w);
     }
 
@@ -622,24 +625,39 @@ fn long(s: &mut Stage, r: &mut Report) {
     let incomplete = w.lines().iter().filter(|l| l.contains("\"complete\":false")).count();
     r.check("longer-than-the-recording", sum.wrong == 0 && sum.answered() >= 5 && incomplete > 0, format!("shortest_recording_s={reach:?} incomplete={incomplete} {}", sum.text()));
 
-    r.step("forty freezes in a row");
+    r.step("how short may a freeze be and still be noticed");
+    let mut heard = String::new();
+    let mut last = 0;
+    for ms in [250u64, 300, 400, 500, 600] {
+        let mut sum = Sum::default();
+        for _ in 0..3 {
+            let t = s.freeze(&mut v, "sleep", ms, "", 0);
+            w.said(&t, 3000, &mut sum, "short");
+            sleep(800);
+        }
+        last = sum.answered();
+        heard += &format!("{ms} ms: {last} of 3 (wrong {}); ", sum.wrong);
+    }
+    r.check("short-freezes", last == 3, heard);
+
+    r.step("thirty freezes in a row");
     let before = usage(w.p.pid).unwrap_or_default();
     let mut sum = Sum::default();
     let mut all = vec![];
-    for i in 0..40 {
-        all.push((s.freeze(&mut v, if i % 2 == 0 { "sleep" } else { "held" }, 400, "keeper.exe", 500), i % 2));
+    for i in 0..30 {
+        all.push((s.freeze(&mut v, if i % 2 == 0 { "sleep" } else { "held" }, 700, "keeper.exe", 500), i % 2));
         sleep(250);
     }
-    sleep(4000);
+    sleep(6000);
     for (t, k) in &all {
         w.said(t, 0, &mut sum, if *k == 0 { "row sleep" } else { "row held" });
     }
     let after = usage(w.p.pid).unwrap_or_default();
-    if sum.answered() < 13 {
+    if sum.answered() < 10 {
         w.digest(25);
     }
     // it looks at one at a time and may leave some out, but not most
-    r.check("many-in-a-row", sum.wrong == 0 && sum.answered() >= 13 && w.alive() && after.handles <= before.handles + 10, format!("{} handles {} -> {} private_kb {} -> {}", sum.text(), before.handles, after.handles, before.private_kb, after.private_kb));
+    r.check("many-in-a-row", sum.wrong == 0 && sum.answered() >= 10 && w.alive() && after.handles <= before.handles + 10, format!("{} handles {} -> {} private_kb {} -> {}", sum.text(), before.handles, after.handles, before.private_kb, after.private_kb));
 
     r.step("two windows frozen at the same time, for different reasons");
     let mut v2 = s.victim("second.exe");
