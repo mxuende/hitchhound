@@ -93,15 +93,19 @@ pub fn run(lagcam: &str, how: &str, minutes: usize) -> bool {
         r.check(&format!("soak-{name}"), b <= most, format!("start={a:.1} end={b:.1} allowed={most:.1}"));
     };
     same("private-kb", &|m| m.u.private_kb, 300.0, 0.1);
-    // What Windows keeps for us after we gave it back may swing; what we really use may not grow. One line a minute, in KB.
+    // What Windows keeps for us after we gave it back may swing; what we really use may not grow. The program writes one
+    // line after every look. Here in KB, averages of equal parts of the run.
     let own: Vec<(Vec<u64>, Vec<u64>)> = w.lines().iter().filter(|l| l.contains("\"own memory\"")).map(|l| (list(l, "kb"), list(l, "after"))).collect();
-    println!("own memory each minute, all/held/in use (after giving back):");
-    for part in own.chunks(10) {
-        println!("  {}", part.iter().map(|(a, b)| format!("{}/{}/{} ({}/{}/{})", at(a, 0), at(a, 1), at(a, 2), at(b, 0), at(b, 1), at(b, 2))).collect::<Vec<_>>().join(" "));
+    let part = |n: usize, k: usize, f: &dyn Fn(&(Vec<u64>, Vec<u64>)) -> u64| {
+        let of = &own[own.len() * k / n..own.len() * (k + 1) / n];
+        of.iter().map(f).sum::<u64>() / (of.len() as u64).max(1)
+    };
+    println!("own memory in 30 equal parts of the run, all/held/in use (after giving back):");
+    for row in 0..3 {
+        println!("  {}", (row * 10..row * 10 + 10).map(|k| format!("{}/{}/{} ({}/{}/{})", part(30, k, &|x| at(&x.0, 0)), part(30, k, &|x| at(&x.0, 1)), part(30, k, &|x| at(&x.0, 2)), part(30, k, &|x| at(&x.1, 0)), part(30, k, &|x| at(&x.1, 1)), part(30, k, &|x| at(&x.1, 2)))).collect::<Vec<_>>().join(" "));
     }
-    let used = |k: usize| own.iter().skip(k * round).take(round).map(|x| at(&x.0, 2)).sum::<u64>() as f64 / round as f64;
-    let (a, b) = (used(1), used((own.len() / round).saturating_sub(1)));
-    r.check("soak-memory-in-use", own.len() + 2 >= minutes && a > 0.0 && b <= a * 1.1, format!("lines={} start={a:.1} end={b:.1} allowed={:.1}", own.len(), a * 1.1));
+    let (a, b) = (part(rounds, 1, &|x| at(&x.0, 2)), part(rounds, rounds - 1, &|x| at(&x.0, 2)));
+    r.check("soak-memory-in-use", own.len() >= n / 2 && a > 0 && b <= a * 11 / 10, format!("lines={} start={a} end={b} allowed={}", own.len(), a * 11 / 10));
     let mut same = |name: &str, f: &dyn Fn(&Minute) -> u64, extra: f64, part: f64| {
         let (a, b) = (mean(1, f), mean(rounds - 1, f));
         let most = a * (1.0 + part) + extra;
