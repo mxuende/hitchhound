@@ -401,6 +401,16 @@ pub fn option<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     })
 }
 
+/// Whose recording a command starts and must end: the program's own (true), the tests' (false) or none.
+/// The helper `analyze` has none: if it falls over a damaged file, the recording of its parent goes on.
+pub fn recording_of(command: Option<&str>) -> Option<bool> {
+    match command {
+        Some("tray") => Some(true),
+        Some("record" | "watch" | "check" | "slowdown") => Some(false),
+        _ => None,
+    }
+}
+
 /// Mean and standard error of the relative slowdown in percent, from (without, with) pairs.
 pub fn slowdown(pairs: &[(f64, f64)]) -> (f64, f64) {
     let d: Vec<f64> = pairs.iter().filter(|p| p.0 > 0.0).map(|(a, b)| (b - a) / a * 100.0).collect();
@@ -559,6 +569,16 @@ mod tests {
         assert_eq!(known_text(&known_read(&known_text(&k))), known_text(&k));
         assert!(known_text(&k).lines().count() == 4);
         assert!(known_read("p\t1\nt\tx\t2\n\nd\t1\t2").processes.is_empty());
+    }
+
+    #[test]
+    fn only_the_owner_ends_a_recording() {
+        assert_eq!(recording_of(None), None, "a start by hand only wakes or installs the program");
+        assert_eq!(recording_of(Some("tray")), Some(true));
+        assert_eq!(recording_of(Some("watch")), Some(false));
+        for c in ["analyze", "explain", "cost", "install", "uninstall"] {
+            assert_eq!(recording_of(Some(c)), None, "{c}");
+        }
     }
 
     #[test]

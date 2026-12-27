@@ -2,7 +2,7 @@
 use crate::etw::{self, names, Session};
 use crate::explain;
 use crate::hub::{self, Cfg, Hub};
-use crate::logic::{file_name, known_text, option, quote, verdict_json, Asked};
+use crate::logic::{file_name, known_text, option, quote, recording_of, verdict_json, Asked};
 use crate::sys::*;
 use crate::{cost, setup, tables, tray};
 use lagcam_core::model::Kind;
@@ -32,14 +32,15 @@ slowdown --pairs N                    how much the recording slows other work do
 
 pub fn run(args: &[String]) -> Result<Vec<String>, String> {
     // Never leave a recording behind, whatever goes wrong here. (After a kill, the next start cleans up.)
-    let real = args.first().is_none_or(|a| a == "tray");
-    let before = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |i| {
-        before(i);
-        for n in names(real) {
-            etw::stop(&n);
-        }
-    }));
+    if let Some(real) = recording_of(args.first().map(String::as_str)) {
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |i| {
+            before(i);
+            for n in names(real) {
+                etw::stop(&n);
+            }
+        }));
+    }
     let Some((command, rest)) = args.split_first() else { return shown(tray::started_by_hand()) };
     if !matches!(command.as_str(), "tray" | "install" | "uninstall" | "analyze") {
         attach_console();

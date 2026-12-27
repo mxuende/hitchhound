@@ -144,18 +144,21 @@ pub fn wait(args: &[String], time: Duration) {
 }
 
 /// `slowdown --pairs N`: the same work without and with the recording, in the order AB BA AB ...
+/// Many short pieces instead of few long ones: what else happens on the machine then hits both halves of a pair
+/// alike. Every pair counts, none is thrown out. The worst case is for information and gets a quarter of the pairs.
 pub fn slow(args: &[String]) -> Result<Vec<String>, String> {
-    let pairs: usize = option(args, "--pairs").and_then(|s| s.parse().ok()).unwrap_or(40);
+    let pairs: usize = option(args, "--pairs").and_then(|s| s.parse().ok()).unwrap_or(200).max(2);
     unsafe { SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS) };
     let mut out = Vec::new();
-    for (name, spin) in [("busy computer", BUSY), ("worst case, nothing but hand-overs", 100)] {
-        let mut rounds = 200;
-        while job(rounds, spin).0 < 0.3 {
+    for (name, spin, pairs) in [("busy computer", BUSY, pairs), ("worst case, nothing but hand-overs", 100, pairs.div_ceil(4).max(2))] {
+        let mut rounds = 50;
+        while job(rounds, spin).0 < 0.1 {
             rounds *= 2;
         }
+        let began = Instant::now();
         let run = |with: bool| -> Result<f64, String> {
             let s = if with { Some(Session::recorder(&names(false)[0])?) } else { None };
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(20));
             let t = job(rounds, spin).0;
             drop(s);
             Ok(t)
@@ -167,10 +170,14 @@ pub fn slow(args: &[String]) -> Result<Vec<String>, String> {
             all.push(if i % 2 == 0 { (first, second) } else { (second, first) });
         }
         let (mean, err) = slowdown(&all);
+        let took = began.elapsed().as_secs();
         let (t, handovers) = job(rounds, spin);
         let extra = t * mean / 100.0 / handovers as f64 * 1e9;
-        out.push(format!("{{\"job\":\"{name}\",\"pairs\":{pairs},\"seconds\":{t:.3},\"handovers_per_second\":{:.0},\"slowdown_percent\":{mean:.3},\"standard_error\":{err:.3},\"extra_ns_per_handover\":{extra:.0}}}", handovers as f64 / t));
+        out.push(format!("{{\"job\":\"{name}\",\"pairs\":{pairs},\"seconds\":{t:.3},\"handovers_per_second\":{:.0},\"slowdown_percent\":{mean:.3},\"standard_error\":{err:.3},\"extra_ns_per_handover\":{extra:.0},\"measured_for_s\":{took}}}", handovers as f64 / t));
+        if spin == BUSY {
+            let verdict = if 2.0 * err >= 0.5 { "NOT MEASURED WELL ENOUGH" } else if mean < 1.0 { "pass" } else { "FAIL" };
+            out.push(format!("C2 slowdown under 1 %, 2 x standard error under 0.5: {mean:.3} %, {:.3} {verdict}", 2.0 * err));
+        }
     }
-    out.push("C2 passes when the first line shows a slowdown under 1 and 2 x standard_error under 0.5".into());
     Ok(out)
 }
