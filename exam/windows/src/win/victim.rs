@@ -8,7 +8,7 @@ use crate::plan::*;
 use crate::rng::Rng;
 use std::io::{Read, Write};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -28,15 +28,13 @@ const PATIENCE_MS: f64 = 1_400.0;
 /// Memory the victim looks through in the memory round.
 const BOOK_MB: usize = 400;
 
-/// Lets the Alt key open the window's menu; only to prove what that does.
-static MENU: AtomicBool = AtomicBool::new(false);
-
 unsafe extern "system" fn procedure(w: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LRESULT {
     match msg {
         ASK => 42,
         WM_CLOSE => 0,
         // A lone Alt key opens the window's menu, and DefWindowProc then waits there for a choice.
-        WM_SYSCOMMAND if (a & 0xFFF0) as u32 == SC_KEYMENU && !MENU.load(Ordering::Relaxed) => 0,
+        // Tried on real Windows: the window was silent until the menu was closed from outside.
+        WM_SYSCOMMAND if (a & 0xFFF0) as u32 == SC_KEYMENU => 0,
         _ => DefWindowProcW(w, msg, a, b),
     }
 }
@@ -525,42 +523,4 @@ pub fn try_window() -> Result<(bool, &'static str), String> {
     unsafe { DestroyWindow(w) };
     step_done();
     Ok((front, s.kind()))
-}
-
-/// Does a lone Alt key stop a window that hands its messages to Windows? In the first run on real
-/// Windows the check hung after pressing it. Says how long the window was silent (at most 5 s).
-pub fn alt_key_stops_a_window() -> f64 {
-    let done = std::sync::Arc::new(AtomicBool::new(false));
-    let (there, window_made) = channel::<usize>();
-    let seen = done.clone();
-    let t = std::thread::spawn(move || {
-        let Ok(w) = window("arena menu", "ArenaMenu", true) else { return 0.0 };
-        pump();
-        MENU.store(true, Ordering::Relaxed);
-        to_front(w);
-        unsafe { alt_key() };
-        let _ = there.send(w as usize);
-        let mut longest = 0.0f64;
-        for _ in 0..60 {
-            let t = qpc();
-            pump();
-            longest = longest.max(ms(qpc() - t));
-            rest(FRAME_MS);
-        }
-        seen.store(true, Ordering::Relaxed);
-        unsafe { DestroyWindow(w) };
-        longest
-    });
-    let w = window_made.recv().unwrap_or(0);
-    for _ in 0..50 {
-        sleep_ms(100);
-        if done.load(Ordering::Relaxed) {
-            break;
-        }
-    }
-    // Ends the menu if one is open; the thread then finishes.
-    unsafe { PostMessageW(w as HWND, WM_CANCELMODE, 0, 0) };
-    sleep_ms(200);
-    MENU.store(false, Ordering::Relaxed);
-    t.join().unwrap_or(0.0)
 }

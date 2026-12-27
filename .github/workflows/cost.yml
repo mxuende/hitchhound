@@ -1,0 +1,56 @@
+# What the program itself costs on real Windows: its own use, and how much it slows other work.
+# Started by hand, alone on its machine, never cancelled by a newer push. Prints raw answers.
+name: cost
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cost
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  cost:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        timeout-minutes: 8
+        run: |
+          cargo build --release --locked --manifest-path crates/win/Cargo.toml
+          mkdir -p cost
+          cp target/release/lagcam.exe cost/
+      - name: What it uses on a quiet computer
+        timeout-minutes: 4
+        working-directory: cost
+        run: timeout 150 ./lagcam.exe cost --seconds 60 || echo "ended with $?"
+      - name: What it uses on a busy computer, always recording
+        if: always()
+        timeout-minutes: 4
+        working-directory: cost
+        run: timeout 150 ./lagcam.exe cost --seconds 60 --always --load || echo "ended with $?"
+      - name: How much it slows other work
+        if: always()
+        timeout-minutes: 6
+        working-directory: cost
+        run: timeout 300 ./lagcam.exe slowdown --pairs 200 || echo "ended with $?"
+      - name: How far back the memory reaches at the highest load
+        if: always()
+        timeout-minutes: 4
+        working-directory: cost
+        run: |
+          timeout 90 ./lagcam.exe record --seconds 20 --load --out heavy.etl || echo "ended with $?"
+          timeout 90 ./lagcam.exe explain heavy.etl || echo "ended with $?"

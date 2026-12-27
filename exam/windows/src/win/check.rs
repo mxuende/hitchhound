@@ -93,9 +93,6 @@ pub fn run() -> Result<(), String> {
     }
     stop_session(NAME);
     let (front, picture) = super::victim::try_window()?;
-    step("trying what the Alt key does to a window", 30.0);
-    println!("a lone Alt key stops a window for {:.0} ms", super::victim::alt_key_stops_a_window());
-    step_done();
     println!("a window can be shown; in front: {front}; pictures through {picture}");
     if !front {
         println!("::warning::the window did not come to the front; programs that look at the front window are at a disadvantage");

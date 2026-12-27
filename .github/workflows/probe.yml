@@ -3,8 +3,8 @@
 # 2. Does a snapshot contain context switches and wake-ups, and does Windows' own tool count the same?
 # 3. How many events per second are there, and how many seconds fit into 32 MB?
 # 4. How many processors, and which Windows?
-# The second job tries out the program itself: which freezes it notices, and what it costs. It
-# prints raw answers and only fails if the program cannot be built.
+# The second job tries out the program itself: which freezes it notices. It prints
+# raw answers and only fails if the program cannot be built. What it costs is measured in cost.yml.
 name: probe
 
 on:
@@ -185,7 +185,7 @@ jobs:
 
   program:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -218,29 +218,6 @@ jobs:
           look very-long "--ms 8000 --every 12000 --count 1 --input"
           look short-150 "--ms 150 --every 11000 --count 3 --input"
           look short-250 "--ms 250 --every 11000 --count 3 --input"
-
-      # From here on nothing else may run beside the measurement.
-      - name: What the program itself uses
-        timeout-minutes: 6
-        if: always()
-        working-directory: probe
-        run: |
-          timeout 150 ./lagcam.exe cost --seconds 60 || echo "ended with $?"
-          timeout 150 ./lagcam.exe cost --seconds 60 --always || echo "ended with $?"
-
-      - name: How much it slows other work
-        timeout-minutes: 6
-        if: always()
-        working-directory: probe
-        run: timeout 300 ./lagcam.exe slowdown --pairs 200 || echo "ended with $?"
-
-      - name: How far back the memory reaches at the highest load
-        timeout-minutes: 4
-        if: always()
-        working-directory: probe
-        run: |
-          timeout 90 ./lagcam.exe record --seconds 20 --load --out heavy.etl || echo "ended with $?"
-          timeout 90 ./lagcam.exe explain heavy.etl || echo "ended with $?"
 
       - name: Keep the raw answers
         if: always()
