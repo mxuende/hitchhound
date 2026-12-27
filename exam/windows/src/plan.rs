@@ -8,8 +8,10 @@ use crate::rng::Rng;
 pub const LEAD_MS: u32 = 40;
 /// The memory culprit needs this long before the stall to drive the victim's memory to the disk.
 pub const PRESSURE_MS: u32 = 4_000;
-/// A silence of the victim this long is a stall; anything shorter is not.
+/// A silence of the victim this long is written down, and voids the round if the culprit was silent.
 pub const STALL_MS: f64 = 100.0;
+/// A planted stall counts from here on. None is planned shorter; one that is did not work.
+pub const PLANTED_MS: f64 = 300.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord)]
 pub enum Cause {
@@ -30,10 +32,14 @@ pub enum Cause {
     /// The same, but the second thread sleeps on a timer object, as Rust's `thread::sleep` does.
     OwnTimer,
     SlowNet,
+    // At the end, so that the seeds of the others keep their meaning.
+    /// `Chain2` and `SlowNet`, but there were some quick answers before the slow one.
+    Chain2Known,
+    SlowNetKnown,
 }
 
 impl Cause {
-    pub const ALL: [Cause; 16] = [
+    pub const ALL: [Cause; 18] = [
         Cause::Hog,
         Cause::HighBurst,
         Cause::ChildSwarm,
@@ -50,6 +56,8 @@ impl Cause {
         Cause::OwnWait,
         Cause::OwnTimer,
         Cause::SlowNet,
+        Cause::Chain2Known,
+        Cause::SlowNetKnown,
     ];
 
     pub fn key(self) -> &'static str {
@@ -70,6 +78,8 @@ impl Cause {
             Cause::OwnWait => "own-wait",
             Cause::OwnTimer => "own-timer",
             Cause::SlowNet => "slow-net",
+            Cause::Chain2Known => "chain-2-known",
+            Cause::SlowNetKnown => "slow-net-known",
         }
     }
 
@@ -91,11 +101,32 @@ impl Cause {
             Cause::OwnWait => "the victim waits for its own second thread",
             Cause::OwnTimer => "the victim waits for its own second thread, which sleeps on a timer object",
             Cause::SlowNet => "the victim waits for a slow network answer from another program on this computer",
+            Cause::Chain2Known => "like chain-2, after some quick answers",
+            Cause::SlowNetKnown => "like slow-net, after some quick answers",
         }
     }
 
     pub fn parse(s: &str) -> Option<Cause> {
         Cause::ALL.into_iter().find(|c| c.key() == s)
+    }
+
+    /// The cause without the difference that only concerns what happened before.
+    pub fn plain(self) -> Cause {
+        match self {
+            Cause::Chain2Known => Cause::Chain2,
+            Cause::SlowNetKnown => Cause::SlowNet,
+            c => c,
+        }
+    }
+
+    /// The same questions were already answered quickly some times.
+    pub fn known(self) -> bool {
+        self.plain() != self
+    }
+
+    /// Fixed before the first result. The others came later and have no part in any comparison.
+    pub fn compared(self) -> bool {
+        !self.known() && self != Cause::OwnTimer
     }
 
     pub fn own_fault(self) -> bool {
@@ -230,7 +261,7 @@ impl Plan {
             Decoy::Processor | Decoy::Disk => v.push(Role::Decoy),
             Decoy::Sleeper => v.extend([Role::Decoy, Role::DecoyFriend]),
         }
-        match self.cause {
+        match self.cause.plain() {
             Cause::OwnWork | Cause::OwnWait | Cause::OwnTimer => {}
             // Servers before those who call them.
             Cause::HelperFlood => v.extend([Role::MidA, Role::Culprit]),

@@ -3,7 +3,7 @@
 
 use crate::contestants::{Contestant, Family};
 use crate::json::Json;
-use crate::plan::{Cause, STALL_MS};
+use crate::plan::{Cause, PLANTED_MS};
 use std::path::Path;
 
 /// Where the top finding ends up. Order matters: the best one of several counts.
@@ -90,7 +90,7 @@ fn silent() -> Answer {
 
 fn short(s: &str) -> String {
     let one_line = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    one_line.chars().take(700).collect()
+    one_line.chars().take(1_000).collect()
 }
 
 /// One round as it was recorded, with the contestant's own files.
@@ -230,7 +230,7 @@ fn lagcam(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
             "itself" => by_part(s.frozen()),
             // A program that is not even in the play is innocent.
             "program" => s.part_of(j.get("name").str(), j.get("pid").int()).map_or(Innocent, by_part),
-            "network" if s.cause == Cause::SlowNet => Right,
+            "network" if s.cause.plain() == Cause::SlowNet => Right,
             "memory" if s.cause == Cause::Memory => Kind,
             "slow_disk" if s.cause == Cause::DiskFlood => Kind,
             "driver" | "slow_disk" | "memory" | "network" | "system" => Other,
@@ -267,7 +267,7 @@ fn in_words(j: &Json) -> String {
     let share = |l: &Json| format!("{} {} {:.0}", l.get("kind").str(), l.get("name").str(), l.get("ms").num());
     let list = |k: &str, f: &dyn Fn(&Json) -> String| j.get(k).arr().iter().take(8).map(f).collect::<Vec<_>>().join(", ");
     format!(
-        "[{}] {} {}, {}, {} | chain: {} | shares: {} | by {}, {:.0} ms, lost {}",
+        "[{}] {} {}, {}, {} | chain: {} | shares: {} | by {}, {:.0} ms, lost {}, {}",
         j.get("victim").get("name").str(),
         j.get("culprit").str(),
         j.get("name").str(),
@@ -277,7 +277,13 @@ fn in_words(j: &Json) -> String {
         list("shares", &share),
         j.get("by").str(),
         j.get("took_ms").num(),
-        j.get("recording").get("lost").int()
+        j.get("recording").get("lost").int(),
+        ["look_after_ms", "saved_ms", "helper_ms", "helper_cpu_ms", "steps_ms", "questions_removed"]
+            .iter()
+            .filter(|k| !j.get(k).is_null())
+            .map(|k| format!("{k} {}", j.get(k)))
+            .collect::<Vec<_>>()
+            .join(" ")
     )
 }
 
@@ -433,7 +439,7 @@ fn wtfis(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
         let said: String = log.iter().filter(here).map(|(_, text)| blamed_in(text)).collect();
         let right = s.names_culprit(&said)
             || s.cause.own_fault() && said.contains("look inside the app")
-            || s.cause == Cause::SlowNet && said.to_lowercase().contains("network");
+            || s.cause.plain() == Cause::SlowNet && said.to_lowercase().contains("network");
         let top = match first {
             _ if right => Right,
             Nothing if s.named(&said).contains(&"middle") => Middle,
@@ -463,8 +469,8 @@ fn longest(silences: &[Silence], i: usize) -> Option<Silence> {
 
 impl Round {
     /// Did the victim freeze at planned moment `i`?
-    pub fn froze(&self, i: usize) -> bool {
-        self.silences.iter().any(|s| s.planned == Some(i) && s.ms >= STALL_MS)
+    pub fn froze(&self, i: usize, at_least: f64) -> bool {
+        self.silences.iter().any(|s| s.planned == Some(i) && s.ms >= at_least)
     }
     /// `proven`: the same round without the culprit's doing went smoothly.
     pub fn rows(&self, proven: bool) -> Vec<Row> {
@@ -474,7 +480,7 @@ impl Round {
             contestant: self.contestant.clone(),
             stall: i,
             ms: longest(&self.silences, i).map_or(0.0, |s| s.ms),
-            top: (proven && self.froze(i)).then_some(self.answers[i].top),
+            top: (proven && self.froze(i, PLANTED_MS)).then_some(self.answers[i].top),
             anywhere: self.answers[i].anywhere,
             said: self.answers[i].said.clone(),
             hand: self.hand,
@@ -616,7 +622,7 @@ mod tests {
         let j = round("mutex", "lagcam");
         assert!(score(&j, &[]).unwrap().rows(true)[0].top.is_some());
         assert!(score(&j, &[]).unwrap().rows(false)[0].top.is_none());
-        let short = Json::parse(&j.to_string().replace("999.5", "60.5")).unwrap();
+        let short = Json::parse(&j.to_string().replace("999.5", "299.0")).unwrap();
         assert!(score(&short, &[]).unwrap().rows(true)[0].top.is_none());
     }
 

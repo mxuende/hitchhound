@@ -3,7 +3,7 @@
 
 use crate::contestants::{Contestant, Family, CONTROL};
 use crate::json::Json;
-use crate::plan::Cause;
+use crate::plan::{Cause, PLANTED_MS, STALL_MS};
 use crate::rng::Rng;
 use crate::score::{Outcome, Round, Row};
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,10 +13,10 @@ use std::fmt::Write;
 const SHARED: [Cause; 5] = [Cause::Hog, Cause::HighBurst, Cause::ChildSwarm, Cause::DiskFlood, Cause::Memory];
 
 /// Share of `good` rows among the valid ones, every cause with the same weight. None without data.
-/// Own-timer was added after the first results; so that it moves no comparison, it has no part here.
+/// Causes added after the first results move no comparison: they have no part here.
 fn share(rows: &[&Row], good: impl Fn(&Row) -> bool) -> Option<f64> {
     let mut causes: BTreeMap<Cause, (f64, f64)> = BTreeMap::new();
-    for r in rows.iter().filter(|r| r.top.is_some() && r.cause != Cause::OwnTimer) {
+    for r in rows.iter().filter(|r| r.top.is_some() && r.cause.compared()) {
         let c = causes.entry(r.cause).or_default();
         c.0 += f64::from(u8::from(good(r)));
         c.1 += 1.0;
@@ -67,7 +67,7 @@ pub fn rows(rounds: &[Round]) -> (Vec<Row>, String) {
     let mut proven: BTreeMap<(i64, Cause), bool> = BTreeMap::new();
     for r in rounds.iter().filter(|r| r.contestant == CONTROL.name) {
         let ran = r.trouble.is_empty() && (0..r.planned).all(|i| r.silences.iter().any(|s| s.planned == Some(i)));
-        let smooth = ran && !(0..r.planned).any(|i| r.froze(i));
+        let smooth = ran && !(0..r.planned).any(|i| r.froze(i, STALL_MS));
         proven.insert((r.seed, r.cause), smooth);
     }
     let unproven: Vec<String> = proven.iter().filter(|(_, ok)| !**ok).map(|((s, c), _)| format!("{} {s}", c.key())).collect();
@@ -217,7 +217,7 @@ pub fn contest(rounds: &[Round]) -> String {
         v.get(v.len() / 2).copied().unwrap_or(0.0)
     };
     let _ = writeln!(out, "\n## What was left out\n\n* {void}");
-    let _ = writeln!(out, "* {short} of {} planted stalls not counted (void round, or shorter than 100 ms)", rows.len());
+    let _ = writeln!(out, "* {short} of {} planted stalls not counted (void round, or shorter than {PLANTED_MS:.0} ms)", rows.len());
     let medians: Vec<String> = names.iter().map(|n| format!("{n} {:.0} ms", lengths(n))).collect();
     let _ = writeln!(out, "* Middle length of the counted stalls: {}", medians.join(", "));
     let troubles: BTreeSet<String> = rounds

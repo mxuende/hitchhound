@@ -316,6 +316,24 @@ pub fn processors() -> u32 {
     std::thread::available_parallelism().map_or(4, |n| n.get() as u32)
 }
 
+/// Starts a program without a console, straight through Windows: Rust's `Command` lets only one
+/// thread at a time start something. Waits for its end. Returns its process number.
+pub fn run_program(exe: &str, argument: &str, class: PROCESS_CREATION_FLAGS) -> Option<u32> {
+    unsafe {
+        let mut line = wide(&format!("\"{exe}\" {argument}"));
+        let mut s: STARTUPINFOW = std::mem::zeroed();
+        s.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        let mut p: PROCESS_INFORMATION = std::mem::zeroed();
+        let flags = class | DETACHED_PROCESS;
+        if CreateProcessW(wide(exe).as_ptr(), line.as_mut_ptr(), null(), null(), 0, flags, null(), null(), &s, &mut p) == 0 {
+            return None;
+        }
+        let (process, _thread) = (Handle(p.hProcess), Handle(p.hThread));
+        WaitForSingleObject(process.0, 10_000);
+        Some(p.dwProcessId)
+    }
+}
+
 /// (all, free) physical memory.
 pub fn memory_mb() -> (u64, u64) {
     use windows_sys::Win32::System::SystemInformation::*;

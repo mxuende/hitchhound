@@ -1,7 +1,7 @@
 //! The program that freezes: a real window whose one thread answers messages and shows a new
 //! picture about sixty times a second. It writes down every silence of its own, to the tick.
 
-use super::cast::{make_big_file, make_file, Orders, Play, BIG_FILE};
+use super::cast::{make_big_file, make_file, Orders, Play, BIG_FILE, CHAT_END_MS, CHAT_EVERY_MS, CHAT_MS};
 use super::sys::*;
 use crate::json::Json;
 use crate::plan::*;
@@ -150,6 +150,7 @@ fn play(o: &Orders, start: i64, mut act: Action, w: HWND, screen: &mut Screen) {
     let before = 2 * LEAD_MS + if o.plan.cause == Cause::Memory { PRESSURE_MS } else { 0 };
     let windows: Vec<(i64, i64)> = moments.iter().map(|(begin, end)| (begin - ticks(f64::from(before)), *end)).collect();
     let mut next = 0;
+    let mut next_chat = 0;
     let mut acted: Option<usize> = None;
     pump();
     let mut alive = qpc();
@@ -184,6 +185,12 @@ fn play(o: &Orders, start: i64, mut act: Action, w: HWND, screen: &mut Screen) {
             next += 1;
             continue;
         }
+        // Real programs have usually asked the same question before, and got a quick answer.
+        let chat = |(begin, _): &(i64, i64)| now > begin - ticks(CHAT_MS) && now < begin - ticks(CHAT_END_MS);
+        if o.plan.cause.known() && now >= next_chat && moments.get(next).is_some_and(chat) {
+            act(0, 0);
+            next_chat = qpc() + ticks(f64::from(CHAT_EVERY_MS));
+        }
         if now >= frame {
             screen.show();
             frame = (frame + ticks(FRAME_MS)).max(now);
@@ -198,7 +205,8 @@ type Action = Box<dyn FnMut(usize, i64)>;
 
 fn action(o: &Orders) -> Result<Action, String> {
     let p = &o.plan;
-    Ok(match p.cause {
+    Ok(match p.cause.plain() {
+        Cause::Chain2Known | Cause::SlowNetKnown => return Err("not a plain cause".into()),
         Cause::Hog | Cause::HighBurst | Cause::ChildSwarm => {
             work(1.0); // measures how fast this processor is, before it matters
             Box::new(|_, _| work(CLICK_MS))

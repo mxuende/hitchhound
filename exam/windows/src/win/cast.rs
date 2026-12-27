@@ -10,7 +10,6 @@ use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex};
-use std::os::windows::process::CommandExt;
 use windows_sys::Win32::System::Threading::{ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS};
 
 /// What every member of the cast is told on its first input line.
@@ -73,6 +72,10 @@ impl Orders {
 
 /// Size of the files that are read and written past the cache.
 pub const BIG_FILE: u64 = 192 << 20;
+/// Quick questions before a slow one: from when, until when, how often.
+pub const CHAT_MS: f64 = 6_000.0;
+pub const CHAT_END_MS: f64 = 800.0;
+pub const CHAT_EVERY_MS: u32 = 600;
 
 /// What a program does from "ready" on. The common start arrives through the receiver.
 pub type Play = Box<dyn FnOnce(Receiver<i64>)>;
@@ -134,11 +137,28 @@ fn prepare(o: Orders) -> Result<Play, String> {
             let m = mutex(o.plan.object(1))?;
             let next = Caller::connect(o.plan.object(0))?;
             from_start(move |start| {
-                o.at_each_stall(start, LEAD_MS, |end| {
+                let ask = |n: u64| {
                     lock(&m);
-                    next.ask(if o.silent { 0 } else { end as u64 });
+                    next.ask(n);
                     unlock(&m);
-                })
+                };
+                if o.plan.cause.known() {
+                    // The same question before, with quick answers. The last one long enough before
+                    // the slow one that they do not get in each other's way.
+                    for s in &o.plan.stalls {
+                        let begin = start + ticks(f64::from(s.at_ms + LEAD_MS));
+                        sleep_until(begin - ticks(CHAT_MS));
+                        while qpc() < begin - ticks(CHAT_END_MS) {
+                            ask(0);
+                            sleep_ms(CHAT_EVERY_MS);
+                        }
+                        sleep_until(begin);
+                        let end = start + ticks(f64::from(s.at_ms + 2 * LEAD_MS + s.hold_ms));
+                        ask(if o.silent { 0 } else { end as u64 });
+                    }
+                    return;
+                }
+                o.at_each_stall(start, LEAD_MS, |end| ask(if o.silent { 0 } else { end as u64 }))
             })
         }
         // Second program of the long chain: to answer, it needs a lock the culprit has.
@@ -184,7 +204,7 @@ fn one_worker_service(each_ms: f64) -> impl Fn(u64) + Send + Sync + 'static {
 
 fn culprit(o: Orders) -> Result<Play, String> {
     let n = processors();
-    Ok(match o.plan.cause {
+    Ok(match o.plan.cause.plain() {
         Cause::Hog | Cause::HighBurst => {
             let high = o.plan.cause == Cause::HighBurst;
             // At normal priority Windows lets the window in front pass, and nothing freezes.
@@ -208,14 +228,9 @@ fn culprit(o: Orders) -> Result<Play, String> {
                         std::thread::spawn(move || {
                             let mut pids = Vec::new();
                             while qpc() < end {
-                                let child = std::process::Command::new(&exe)
-                                    .arg("150")
-                                    .stdin(std::process::Stdio::null())
-                                    .creation_flags(ABOVE_NORMAL_PRIORITY_CLASS)
-                                    .spawn();
-                                if let Ok(mut c) = child {
-                                    pids.push(Json::from(i64::from(c.id())));
-                                    let _ = c.wait();
+                                match run_program(&exe, "150", ABOVE_NORMAL_PRIORITY_CLASS) {
+                                    Some(pid) => pids.push(Json::from(i64::from(pid))),
+                                    None => sleep_ms(5),
                                 }
                             }
                             pids
@@ -235,19 +250,26 @@ fn culprit(o: Orders) -> Result<Play, String> {
             make_big_file(&path)?;
             from_start(move |start| {
                 o.at_each_stall(start, 0, |end| {
-                    let writer = |i: u64| {
+                    // Many large orders at once, or the disk still finds time for the victim.
+                    const PIECE: u64 = 4 << 20;
+                    let flood = |i: u64| {
                         let path = path.clone();
                         std::thread::spawn(move || {
-                            let (Ok(f), Some(mut b)) = (open(&path, Open::Direct), Block::new(1 << 20)) else { return };
+                            let (Ok(f), Some(mut b)) = (open(&path, Open::Direct), Block::new(PIECE as usize)) else { return };
                             let mut r = Rng::new(i + 1);
                             while qpc() < end {
                                 b.bytes()[0] = i as u8;
-                                write_at(&f, u64::from(r.range(0, (BIG_FILE >> 20) as u32 - 1)) << 20, b.bytes());
+                                let at = u64::from(r.range(0, (BIG_FILE / PIECE) as u32 - 1)) * PIECE;
+                                if i % 2 == 0 {
+                                    write_at(&f, at, b.bytes());
+                                } else {
+                                    read_at(&f, at, b.bytes());
+                                }
                             }
                         })
                     };
                     if !o.silent {
-                        together((0..16).map(writer).collect());
+                        together((0..64).map(flood).collect());
                     }
                 })
             })
@@ -307,6 +329,7 @@ fn culprit(o: Orders) -> Result<Play, String> {
             let start = super::victim::sluggish_window(o)?;
             from_start(move |t| drop(start.send(t)))
         }
+        Cause::Chain2Known | Cause::SlowNetKnown => return Err("not a plain cause".into()),
         Cause::Chain2 => {
             let name = o.plan.object(0).to_string();
             serve(&name, move |end| if end == 0 { work(0.5) } else { o.hold_until(end as i64) })?;

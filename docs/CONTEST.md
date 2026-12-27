@@ -29,11 +29,12 @@ All of them get their orders once at the start. Nobody is prompted during a free
 | chain-3 | lock holder waits for a second program, that one for the culprit | the culprit (others = middlemen) |
 | memory | takes nearly all free memory, and 3 GB more around the freeze | the culprit |
 | slow-net | a server on this computer answers late | the server's name, or "network" |
+| chain-2-known, slow-net-known | the same, but the same question got some quick answers in the seconds before | as above |
 | own-work | the victim calculates | the victim itself |
 | own-wait | the victim waits for its own second thread | the victim itself |
 | own-timer | the same, but the second thread sleeps on a timer object (Rust's `thread::sleep`) instead of `Sleep` | the victim itself |
 
-**Proof that the culprit is the cause.** Every seed and cause is also played with a culprit that does nothing. If the victim still freezes for 100 ms or more, that round is void for everybody. A planted freeze that stays under 100 ms in some contestant's run is void for that contestant. Both numbers are printed. If a planted freeze comes in pieces, the longest piece while the culprit was at work is the one that is asked about.
+**Proof that the culprit is the cause.** Every seed and cause is also played with a culprit that does nothing. If the victim still freezes for 100 ms or more, that round is void for everybody. A planted freeze that stays under 300 ms in some contestant's run is void for that contestant: none is planned shorter, so the scene did not work. Both numbers are printed. If a planted freeze comes in pieces, the longest piece while the culprit was at work is the one that is asked about.
 
 ## The contestants
 Every contestant plays the same seeds. The order is shuffled per seed. All run as administrator.
@@ -100,3 +101,8 @@ Same noise, no planted freeze, the mouse is moved. A fixed job runs (calculation
 * 2026-12-27, after the fourth run (same four causes, seeds 5000 to 5004): hog and high-burst now give 10 usable freezes in 10. Still too weak and changed again:
   * child-swarm (5 of 10 under 100 ms): the children now work for 150 ms instead of 60 ms.
   * memory (6 of 10 under 200 ms: Windows had taken the pages away but not yet used them for anything else): what the victim looks through is now a file it sees as memory, as it does with every program's own code, and no longer private memory.
+* 2026-12-27, after the first full run (seeds 6000 to 6004), before the next one:
+  * A planted freeze now counts from 300 ms on, before from 100 ms. Every freeze is planned for 300 ms or more; a shorter one means that the scene did not work. This also turns some "not noticed" of LagCam into void (12 of its 14 in the first full run), and applies to everybody. How many are void is printed.
+  * child-swarm (113 to 173 ms): the children are now started side by side. Rust starts only one program at a time, so the processors were never full.
+  * disk-flood (30 to 92 ms, since the programs have the disk priority they have at home): 64 threads with pieces of 4 MB, half of them reading, instead of 16 writing 1 MB.
+  * chain-2-known and slow-net-known added, because real programs have usually asked the same question before. Like own-timer they are reported on their own and have no part in the comparison with the rivals.

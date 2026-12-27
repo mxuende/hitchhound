@@ -121,7 +121,7 @@ fn show_plans(o: &Options) -> Result<(), String> {
             let p = plan::Plan::new(seed, cause, 2);
             let when: Vec<String> = p.stalls.iter().map(|s| format!("{} ms at {:.1} s", s.hold_ms, f64::from(s.at_ms) / 1000.0)).collect();
             let who: Vec<String> = p.cast().into_iter().map(|r| format!("{} {}", p.part(r), p.exe(r))).collect();
-            println!("{seed} {}: {}\n    {}; mouse moved: {}; decoy: {:?}\n    {}", cause.key(), cause.text(), when.join(", "), p.hand, p.decoy, who.join(", "));
+            println!("{seed} {}: {}\n    {}; culprit works: {}; mouse moved: {}; decoy: {:?}\n    {}", cause.key(), cause.text(), when.join(", "), p.busy, p.hand, p.decoy, who.join(", "));
         }
     }
     Ok(())
