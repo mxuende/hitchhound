@@ -7,6 +7,7 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Security::*;
 use windows_sys::Win32::System::Console::*;
 use windows_sys::Win32::System::Diagnostics::Debug::CheckRemoteDebuggerPresent;
+use windows_sys::Win32::System::Power::{CallNtPowerInformation, SystemExecutionState, ES_DISPLAY_REQUIRED};
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
 use windows_sys::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount};

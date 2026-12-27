@@ -42,7 +42,7 @@ Three reporters, because each one misses something. Compared on real Windows:
 * A late heartbeat (200 ms) counts only if the recording shows that our thread wanted to run and got no processor, or that the clock itself came late. Waiting for a disk or for memory of its own does not count: that gave 3 false "whole computer" alarms on real Windows. [M]
 * Heartbeat and window tell of the same freeze: one answer, the one about the window, unless only the other one knows the cause. [M]
 * **We look when the freeze is over.** What a program waited for is proven by what ends the wait; before that the answer can only be "not sure" (seen on real Windows). Only a window that hangs for 30 s is looked at while it hangs, because it may never come back; if it does, the new answer takes the place of the first. Whether it hangs we ask Windows once a second ([IsHungAppWindow][hung]). [W]; 30 s [M]
-* Nobody there for 6 s: no heartbeat, no questions, only Windows' own reports. So a film that stops because of a processor hog may go unnoticed. For 5 minutes: nothing at all until the next input, which [raw input][raw] reports once and is then switched off again; we never look at what was typed. 0 wake-ups in 60 s. [W]; that the first input wakes it again [M]
+* Nobody there for 6 s: no heartbeat, no questions, only Windows' own reports. So a freeze that only a processor hog causes may go unnoticed then. Not so while a program keeps the screen on (a film, a call, a game with a controller): somebody is watching, so everything goes on ([SystemExecutionState][power]) [?]. For 5 minutes: nothing at all until the next input, which [raw input][raw] reports once and is then switched off again; we never look at what was typed. 0 wake-ups in 60 s. [W]; that the first input wakes it again [M]
 
 **Marked:** freezes of programs younger than 10 s are judged like all others and marked as `starting`; no note for them.
 
@@ -71,6 +71,7 @@ From an administrator prompt. "GitHub" = possible there, "PC" = needs a real com
 
 | Question | How | Where |
 | --- | --- | --- |
+| Films, calls and games with a controller count as somebody watching | `watch --log w.jsonl --seconds 40`, then `freeze.exe --film --every 12000 --count 2` without touching anything: `"state":"Quiet"` must not appear and both freezes must be there; then a real browser video and a real game | GitHub, PC |
 | Ctrl+C and Ctrl+Break end `watch` and its recording | press it, then `logman query -ets` | PC |
 | Driver names on Windows 11 24H2 and later (addresses need a [special right][drivers]) | `record --seconds 5 --out x.etl`, then `explain x.etl` and count `drivers` in the answer of `record` (0 = failed; 257 seen on Server 2025) | [W] for Server, PC for Windows 11 |
 | Install asks once, starts at log-on without asking, uninstall leaves nothing | start the program, log off and on, `lagcam.exe uninstall`; then no task, no folder in Program Files after a restart, no folder in %LOCALAPPDATA% | PC |
@@ -89,5 +90,6 @@ From an administrator prompt. "GitHub" = possible there, "PC" = needs a real com
 [prio]: https://github.com/MicrosoftDocs/win32/blob/docs/desktop-src/TaskSchd/taskschedulerschema-priority-settingstype-element.md
 [manifest]: https://github.com/repnz/etw-providers-docs/blob/master/Manifests-Win10-17134/Microsoft-Windows-Win32k.xml
 [hung]: https://github.com/MicrosoftDocs/sdk-api/blob/docs/sdk-api-src/content/winuser/nf-winuser-ishungappwindow.md
+[power]: https://github.com/MicrosoftDocs/sdk-api/blob/docs/sdk-api-src/content/powerbase/nf-powerbase-callntpowerinformation.md
 [raw]: https://github.com/MicrosoftDocs/win32/blob/docs/desktop-src/inputdev/about-raw-input.md
 [drivers]: https://github.com/MicrosoftDocs/sdk-api/blob/docs/sdk-api-src/content/psapi/nf-psapi-enumdevicedrivers.md

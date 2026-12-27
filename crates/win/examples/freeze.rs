@@ -1,6 +1,6 @@
 //! Test helper: a window in front that freezes on purpose and prints when (one JSON line per freeze).
-//! freeze.exe [--ms 600] [--every 4000] [--count 5] [--input] [--spin]
-//! --input moves the mouse during every freeze, --spin burns the processor instead of sleeping.
+//! freeze.exe [--ms 600] [--every 4000] [--count 5] [--input] [--spin] [--film]
+//! --film keeps the screen on, as a video player does. --input moves the mouse during every freeze, --spin burns the processor instead of sleeping.
 #[cfg(not(windows))]
 fn main() {}
 
@@ -10,6 +10,7 @@ fn main() {
     use std::time::{Duration, Instant};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Performance::QueryPerformanceCounter;
+    use windows_sys::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED};
     use windows_sys::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{mouse_event, MOUSEEVENTF_MOVE};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -27,6 +28,9 @@ fn main() {
         DefWindowProcW(h, m, w, l)
     }
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    if has("--film") {
+        unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED) };
+    }
     unsafe {
         let class = wide("FreezeOnPurpose");
         let c = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: GetModuleHandleW(null()), lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
