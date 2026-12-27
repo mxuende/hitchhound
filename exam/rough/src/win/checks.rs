@@ -9,7 +9,7 @@ use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::SystemInformation::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-pub const GROUPS: [&str; 11] = ["basic", "kill", "twins", "sessions", "beside", "disk", "loss", "long", "reuse", "names", "misc"];
+pub const GROUPS: [&str; 12] = ["basic", "kill", "twins", "sessions", "beside", "disk", "loss", "long", "reuse", "names", "misc", "film"];
 const CAUSES: [&str; 4] = ["sleep", "spin", "held", "hog"];
 
 fn run(program: &str, args: &[&str]) -> (i32, String) {
@@ -51,6 +51,7 @@ pub fn group(name: &str, lagcam: &str) -> bool {
         "reuse" => reuse(&mut s, &mut r),
         "names" => names(&mut s, &mut r),
         "misc" => misc(&mut s, &mut r),
+        "film" => film(&mut s, &mut r),
         _ => r.check("group", false, format!("there is no group {name}")),
     }
     s.sweep();
@@ -595,13 +596,16 @@ fn loss(s: &mut Stage, r: &mut Report) {
             p.ended(20_000);
             last = crate::real::holes(&file, t.tid, t.from, t.to, &t.who, 1300).map_err(|e| format!("{e}; the recorder said: {}", p.rest()));
             match &last {
-                Ok((_, x)) if x.wrong + x.wrong_before + x.right > 0 => break,
-                Ok((text, _)) => {
-                    println!("  not sure to begin with: {}", text.chars().take(600).collect::<String>());
+                Ok((_, x)) if x.right > 0 => break,
+                Ok((text, x)) => {
+                    println!("  {}: {}", if x.wrong + x.wrong_before > 0 { "WRONG" } else { "not sure to begin with" }, text.chars().take(600).collect::<String>());
                     if let Ok(v) = crate::real::verdicts(&file, t.tid, t.from, t.to, &[]) {
                         println!("  {}", format!("{:?} {:?}", v[0].chain, v[0].shares).chars().take(500).collect::<String>());
                     }
                     crate::real::story(&file, t.tid, t.from, t.to);
+                    if x.wrong + x.wrong_before > 0 {
+                        break;
+                    }
                 }
                 Err(_) => break,
             }
@@ -707,7 +711,7 @@ fn long(s: &mut Stage, r: &mut Report) {
 
     r.step("freezes longer than the recording reaches back");
     let mut sum = Sum::default();
-    for (i, (c, ms)) in [("sleep", 3000), ("held", 3000), ("held-spin", 3000), ("sleep", 14_000), ("held", 14_000), ("held-spin", 9000)].into_iter().enumerate() {
+    for (i, (c, ms)) in [("sleep", 3000), ("held", 3000), ("held-spin", 3000), ("held", 3000), ("sleep", 3000), ("held", 3000), ("sleep", 14_000), ("held", 14_000), ("held-spin", 9000)].into_iter().enumerate() {
         stormy(s, &w, &mut v, c, ms, &mut sum, i);
     }
     if sum.silent > 0 {
@@ -715,7 +719,7 @@ fn long(s: &mut Stage, r: &mut Report) {
     }
     let reach = w.lines().iter().filter(|l| l.contains("\"t\":\"stall\"")).map(|l| number(l, "\"recording\":", "seconds")).min();
     let incomplete = w.lines().iter().filter(|l| l.contains("\"complete\":false")).count();
-    r.check("longer-than-the-recording", sum.wrong == 0 && sum.answered() >= 5 && incomplete > 0, format!("shortest_recording_s={reach:?} incomplete={incomplete} {}", sum.text()));
+    r.check("longer-than-the-recording", sum.wrong == 0 && sum.missed == 0 && sum.answered() >= 7 && incomplete > 0, format!("shortest_recording_s={reach:?} incomplete={incomplete} {}", sum.text()));
 
     r.step("how short may a freeze be and still be noticed");
     let mut heard = String::new();
@@ -866,14 +870,24 @@ fn names(s: &mut Stage, r: &mut Report) {
     r.step("strange names, living and already gone");
     for (living, name) in [(true, "names-living"), (false, "names-gone")] {
         let mut sum = Sum::default();
+        let (mut named, mut exact) = (0, 0);
         for n in &list {
             for cause in ["held", "hog"] {
                 let t = s.freeze(&mut v, cause, 600, n, if living { 5000 } else { 0 });
                 w.said(&t, 8000, &mut sum, &format!("{cause} by {}", n.chars().take(30).collect::<String>()));
+                let l = w.answer(&t, 0).unwrap_or_default();
+                if value(&l, "", "culprit").as_deref() == Some("program") {
+                    named += 1;
+                    let name = value(&l, "\"culprit\":", "name").unwrap_or_default();
+                    exact += (name == *n) as u32;
+                    if name != *n {
+                        println!("  NAME {cause}: the program is called {n:?}, the verdict says {name:?}");
+                    }
+                }
                 sleep(400);
             }
         }
-        r.check(name, sum.wrong == 0 && sum.answered() >= 18 && (!living || sum.right >= 10), sum.text());
+        r.check(name, sum.wrong == 0 && sum.answered() >= 18 && named >= 15 && exact == named && (!living || sum.right >= 10), format!("verdicts_with_a_program={named} letter_for_letter={exact} {}", sum.text()));
     }
     r.step("strange names of the frozen program");
     let mut sum = Sum::default();
@@ -964,4 +978,27 @@ fn misc(s: &mut Stage, r: &mut Report) {
     }
     r.check("screen-locked", ok && sum.wrong == 0 && w.alive(), format!("locked={ok} a_window_in_front={} {}", !front.is_null(), sum.text()));
     clean_end(s, r, "misc-clean-end", w);
+}
+
+/// Nobody at the computer: the program rests. Somebody who only looks at the screen is still somebody.
+fn film(s: &mut Stage, r: &mut Report) {
+    r.step("somebody watches a film and touches nothing");
+    s.always = false;
+    for (film, name) in [(true, "film-somebody-is-there"), (false, "nobody-is-there")] {
+        let Some(w) = go(s, r, name, &[]) else { continue };
+        let mut v = s.victim("victim.exe");
+        v.grow_up();
+        v.p.tell(if film { "film" } else { "no-film" });
+        v.truth(5000);
+        sleep(15_000); // no keys, no mouse
+        let quiet = w.lines().iter().any(|l| l.contains("\"Quiet\""));
+        let t = s.freeze(&mut v, "sleep", 1200, "", 0);
+        let mut sum = Sum::default();
+        w.said(&t, 8000, &mut sum, name);
+        w.digest(6);
+        // with a film it goes on watching; without one it must rest, or this check shows nothing
+        r.check(name, quiet != film && (!film || sum.right + sum.unsure == 1), format!("resting={quiet} {}", sum.text()));
+        clean_end(s, r, &format!("{name}-clean-end"), w);
+    }
+    s.always = true;
 }

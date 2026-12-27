@@ -5,6 +5,7 @@ use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED};
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -140,6 +141,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
 fn freeze(h: HWND, job: &str) {
     let w: Vec<&str> = job.split_whitespace().collect();
     let n = |i: usize| w.get(i).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let first = w.first() == Some(&"front") || unsafe { GetForegroundWindow() } == h;
     let from = qpc();
     match w.first().copied().unwrap_or("") {
         "sleep" => sleep(n(1)),
@@ -164,10 +166,23 @@ fn freeze(h: HWND, job: &str) {
             }
         }
         "front" => front(h),
+        // as a film or a game does: the screen has to stay on although nobody touches anything
+        "film" => unsafe {
+            SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED);
+        },
+        "no-film" => unsafe {
+            SetThreadExecutionState(ES_CONTINUOUS);
+        },
         "quit" => unsafe { PostQuitMessage(0) },
         _ => {}
     }
-    say(&format!("{{\"job\":\"{job}\",\"pid\":{},\"tid\":{},\"from_qpc\":{from},\"to_qpc\":{},\"front\":{}}}", std::process::id(), unsafe { GetCurrentThreadId() }, qpc(), unsafe { GetForegroundWindow() } == h));
+    let to = qpc();
+    // when a window hangs for 5 s, Windows puts a copy of it ("Ghost") in its place; that is still our window
+    let now = unsafe { GetForegroundWindow() };
+    let mut class = [0u16; 16];
+    unsafe { GetClassNameW(now, class.as_mut_ptr(), 16) };
+    let front = first && (now == h || text(&class) == "Ghost");
+    say(&format!("{{\"job\":\"{job}\",\"pid\":{},\"tid\":{},\"from_qpc\":{from},\"to_qpc\":{to},\"front\":{front}}}", std::process::id(), unsafe { GetCurrentThreadId() }));
 }
 
 /// Gets the window to the front in every way Windows knows, the gentle ones first.

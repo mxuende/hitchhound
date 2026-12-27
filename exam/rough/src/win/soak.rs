@@ -72,7 +72,7 @@ pub fn run(lagcam: &str, how: &str, minutes: usize) -> bool {
         all.push(x);
     }
     r.check("soak-alive", w.alive() && all.len() == minutes, format!("minutes={}", all.len()));
-    r.check("soak-never-wrong", sum.wrong == 0 && sum.answered() as usize >= n * 9 / 10, format!("freezes={n} {}", sum.text()));
+    r.check("soak-never-wrong", sum.wrong == 0 && sum.missed == 0 && sum.answered() as usize >= n * 9 / 10, format!("freezes={n} {}", sum.text()));
     // the second round against the last one: by then everything has been used once
     let rounds = all.len() / ROUND;
     if rounds < 3 {

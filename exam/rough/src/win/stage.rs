@@ -167,6 +167,8 @@ pub struct Sum {
     pub unsure: u32,
     pub wrong: u32,
     pub silent: u32,
+    /// Freezes of a second or more in the window in front without any answer: people would feel that.
+    pub missed: u32,
     pub slowest: u64,
     pub notes: Vec<String>,
 }
@@ -191,6 +193,7 @@ impl Sum {
         self.unsure += x.unsure;
         self.wrong += x.wrong;
         self.silent += x.silent;
+        self.missed += x.missed;
         self.slowest = self.slowest.max(x.slowest);
         self.notes.extend(x.notes);
     }
@@ -199,7 +202,7 @@ impl Sum {
     }
     pub fn text(&self) -> String {
         let notes = self.notes.iter().take(6).cloned().collect::<Vec<_>>().join("; ");
-        format!("right={} unsure={} WRONG={} silent={} slowest_ms={} {notes}", self.right, self.unsure, self.wrong, self.silent, self.slowest)
+        format!("right={} unsure={} WRONG={} silent={} missed={} slowest_ms={} {notes}", self.right, self.unsure, self.wrong, self.silent, self.missed, self.slowest)
     }
 }
 
@@ -208,6 +211,8 @@ pub struct Stage {
     pub lagcam: String,
     me: String,
     pub count: u32,
+    /// Tells the program not to rest when nobody touches keys or mouse, as is the case on a test machine.
+    pub always: bool,
 }
 
 impl Stage {
@@ -218,11 +223,11 @@ impl Stage {
         std::fs::create_dir_all(&dir).unwrap();
         let to = format!("{dir}\\lagcam.exe");
         std::fs::copy(lagcam, &to).unwrap_or_else(|e| panic!("{lagcam}: {e}"));
-        Stage { dir, lagcam: to, me: std::env::current_exe().unwrap().to_string_lossy().into_owned(), count: 0 }
+        Stage { dir, lagcam: to, me: std::env::current_exe().unwrap().to_string_lossy().into_owned(), count: 0, always: true }
     }
     /// The same stage once more, for a helper that needs one of its own.
     pub fn borrow(s: &Stage) -> Stage {
-        Stage { dir: s.dir.clone(), lagcam: s.lagcam.clone(), me: s.me.clone(), count: s.count + 1000 }
+        Stage { dir: s.dir.clone(), lagcam: s.lagcam.clone(), me: s.me.clone(), count: s.count + 1000, always: s.always }
     }
     /// Ourselves under another file name.
     pub fn actor(&self, name: &str) -> String {
@@ -250,7 +255,10 @@ impl Stage {
     pub fn program(&mut self, how: &str, more: &[&str]) -> Result<Watch, String> {
         self.count += 1;
         let log = format!("{}\\log{}.jsonl", self.dir, self.count);
-        let mut args = vec![how, "--log", &log, "--always", "--no-limit"];
+        let mut args = vec![how, "--log", &log, "--no-limit"];
+        if self.always {
+            args.push("--always");
+        }
         args.extend(more);
         let mut p = Player::start(&self.lagcam, &args)?;
         // the installed program says nothing; its log starts when it is ready
@@ -419,6 +427,11 @@ impl Watch {
         };
         if matches!(s, Said::Wrong(_)) {
             println!("  WRONG {what}: {}", self.answer(t, 0).unwrap_or_default().chars().take(1500).collect::<String>());
+        }
+        if let Said::Silent(why) = &s {
+            let long = ms(t.to.saturating_sub(t.from));
+            println!("  SILENT {what}: the freeze lasted {long} ms, in front: {}, {}", t.front, why.chars().take(120).collect::<String>());
+            sum.missed += (long >= 1000 && t.front) as u32;
         }
         if s == Said::Unsure {
             // why it did not dare; the engine's author needs this
