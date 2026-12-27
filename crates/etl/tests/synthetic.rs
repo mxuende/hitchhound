@@ -693,6 +693,35 @@ fn names_that_are_not_english() {
     assert_eq!(other, ["", "", "", "-'.exe", "", "", "notepad.exe", ""]);
 }
 
+/// Names of more than 14 characters are written in the code page of the computer instead.
+#[test]
+fn long_names_that_are_not_english() {
+    let long = format!("{}.exe", "很长的名字abcdefghij".repeat(13));
+    let names = ["“quoted” ünï-ö.exe", "długi program.exe", "超级无敌好用的视频播放器软件2.exe", "游戏😀🎮启动器 v1.2 x.exe", "plain english name.exe", &long];
+    // One byte (Western Europe), two bytes whose second one looks like a letter or a backslash (Chinese), three (UTF-8).
+    let western = |u: u16| if u < 0x100 { vec![u as u8] } else { vec![[0x93, b'l', b'?'][u as usize % 3]] };
+    let chinese = |u: u16| if u < 0x80 { vec![u as u8] } else { vec![0x81 + (u % 0x70) as u8, [b'a', b'\\', 0xb0][u as usize % 3]] };
+    let utf8 = |u: u16| if u < 0x80 { vec![u as u8] } else { vec![0xe0 | (u >> 12) as u8, 0x80 | (u >> 6 & 63) as u8, 0x80 | (u & 63) as u8] };
+    let pages: [&dyn Fn(u16) -> Vec<u8>; 3] = [&western, &chinese, &utf8];
+    for page in pages {
+        let read = |known: &Known, command: &dyn Fn(&str) -> String| {
+            let mut e = etl(true);
+            e.buf(0, |b| (0..).zip(names).for_each(|(i, n)| b.process_in(2000 + i * 10, 1, 100 + i as u32, 4, n, &command(n), page)));
+            let t = read_with(&e.bytes(), known).unwrap().trace;
+            (100..106).map(|p| t.processes[&p].name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(read(&Known::default(), &|n| format!("\"C:\\a b\\{n}\" -x 1.exe")), names);
+        assert_eq!(read(&Known::default(), &|n| format!("{n} -x")), names);
+        let known = |names: &[&str]| Known { processes: (100..).zip(names).map(|(p, n)| (p, Process { name: n.to_string(), path: None, parent: 0 })).collect(), ..Default::default() };
+        assert_eq!(read(&known(&names), &|_| String::new()), names);
+        // Another program's name does not fit: one letter more, one letter different, a short one.
+        let others = ["“quoted” ünï-öx.exe", "długi programm.exe", "超级无敌好用的视频播放器软件3.exe", "游戏😀🎮启动器 v1.3 x.exe", "plain english nåmed.exe", "微信.exe"];
+        for (n, o) in read(&known(&others), &|_| "C:\\windows\\cmd.exe /c 微信.exe".into()).iter().zip(others) {
+            assert!(n.is_empty() || n.is_ascii(), "{n} is not {o}");
+        }
+    }
+}
+
 /// Windows numbers the buffers of all processors together.
 #[test]
 fn missing_buffers_count_as_lost() {

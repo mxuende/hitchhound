@@ -219,9 +219,21 @@ impl Buf {
         self.system(ts, 0x0500 + opcode, 4, 1, false, d);
     }
     pub fn process(&mut self, ts: u64, opcode: u16, pid: u32, parent: u32, name: &str, command: &str) {
+        let english = |u: u16| match u {
+            0..=0xff => vec![u as u8],
+            0x201c | 0x201d => vec![(u - 0x201c) as u8 + 0x93],
+            0x142 => vec![b'l'],
+            _ => vec![b'?'],
+        };
+        self.process_in(ts, opcode, pid, parent, name, command, &english);
+    }
+    /// Long names are written in the code page of the computer: these bytes for each UTF-16 unit.
+    #[allow(clippy::too_many_arguments)]
+    pub fn process_in(&mut self, ts: u64, opcode: u16, pid: u32, parent: u32, name: &str, command: &str, page: &dyn Fn(u16) -> Vec<u8>) {
+        let short = if name.encode_utf16().count() > 14 { name.encode_utf16().flat_map(page).collect() } else { low_bytes(name) };
         let mut d = self.p().ptr(0xffff_a00c).u32(pid).u32(parent).u32(1).u32(0).ptr(0x1ab000).u32(0);
         d = d.ptr(0xffff_a00c).ptr(0).raw(&[1, 2, 0, 0, 0, 0, 0, 5]).u32(21).u32(500);
-        let d = d.raw(&low_bytes(name)).u8(0).text(command).text("").text("");
+        let d = d.raw(&short).u8(0).text(command).text("").text("");
         self.system(ts, 0x0300 + opcode, 4, 1, false, d);
     }
     /// `hook` 0x030a load, 0x1402 unload, 0x1403 and 0x1404 lists at start and end.

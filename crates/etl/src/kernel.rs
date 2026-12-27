@@ -147,11 +147,36 @@ fn base_name(path: &str) -> &str {
 
 /// Process events carry only the low byte of every UTF-16 unit of the file name, end it at the
 /// first unit whose low byte is zero, and cut it to 14 or 15 characters on some versions.
+/// Names of more than 14 characters are whole, in the computer's old code page instead.
 /// Could `process`, such a name, mean `file`?
 fn same_program(file: &str, process: &str) -> bool {
     let low = |s: &str| s.encode_utf16().map(|u| u as u8).take_while(|&b| b != 0).collect::<Vec<u8>>();
     let (f, p) = (low(file), low(process));
     !file.is_empty() && (file == process || f.len() >= p.len() && f[..p.len()].eq_ignore_ascii_case(&p) && (f.len() == p.len() || p.len() >= 14))
+        || in_code_page(file, &p)
+}
+
+/// Can `p` be `file` in some code page? English letters are the same in all of them; anything else is one to three bytes,
+/// which may also look like letters: a similar one without its accent, a question mark, or the second half of a Chinese character.
+fn in_code_page(file: &str, p: &[u8]) -> bool {
+    let units: Vec<u16> = file.encode_utf16().collect();
+    if file.is_ascii() || !(15..=1024).contains(&units.len()) || !(units.len()..=3 * units.len()).contains(&p.len()) {
+        return false;
+    }
+    // Which beginnings of `p` can stand for the units so far?
+    let mut ends = vec![false; p.len() + 1];
+    ends[0] = true;
+    for u in units {
+        let before = std::mem::replace(&mut ends, vec![false; p.len() + 1]);
+        for i in (0..p.len()).filter(|i| before[*i]) {
+            if u < 0x80 {
+                ends[i + 1] |= p[i].eq_ignore_ascii_case(&(u as u8));
+            } else {
+                (i + 1..=p.len().min(i + 3)).for_each(|j| ends[j] = true);
+            }
+        }
+    }
+    ends[p.len()]
 }
 
 /// Bytes that cannot be meant as they are go here until we find the real name. The low byte stays.

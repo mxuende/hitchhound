@@ -103,6 +103,10 @@ Things to know when using the trace:
   the full name from the command line, the loaded program file or `Known`, and only if its low bytes agree. If none
   does, the name is "", never a wrong one. Checked with files built for it (Chinese, emoji, spaces, dots, 200
   characters).
+- Names of more than 14 characters are written whole, but in the old code page of the computer (seen on Server 2022,
+  2025 and Windows 11 on ARM: `“` is the byte 93, a Chinese character is `?`). So there the English letters must agree
+  and every other character may be one to three bytes of any kind. Checked with files built for a western, a Chinese and
+  a UTF-8 code page; on a real Windows only the western one.
 
 ### Why a thread stopped
 
