@@ -65,7 +65,7 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | Program names in any script, with emoji, very long, with special characters | 🔧 the reader is changed; proof on real Windows to come |
 | Dark, light, high contrast, 200% size, keyboard only, screen readers | 🔧 dark, light, letters at 200% and keyboard only: ✅ Windows Server 2025 (same run), lowest contrast 6.9. High contrast, screen readers and a real high-resolution screen are open |
 | No real product is the villain in an example | ✅ examples in the program, pictures on the front page |
-| English first, other languages as translations | ✅ front page and this list; 🔧 the texts of the program move into one file per language |
+| English first, other languages as translations | ✅ front page and this list; ⬜ one text file per language in the program, so that anybody can add a language |
 
 ## 6. Safety and privacy
 | Detail | State |

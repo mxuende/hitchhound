@@ -7,7 +7,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/freeze-en-dark.png">
-    <img src="docs/images/freeze-en-light.png" width="620" alt="Example page: a chat app froze for 1.2 seconds because it waited for the input method, which waited for a cloud drive">
+    <img src="docs/images/freeze-en-light.png" width="620" alt="Example page: a chat app froze for 1.2 seconds because it waited for a keyboard helper, which waited for a cloud drive">
   </picture>
 </p>
 
