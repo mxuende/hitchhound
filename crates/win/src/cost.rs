@@ -7,6 +7,7 @@ use crate::tables::switches;
 use std::mem::zeroed;
 use std::process::{Command, Stdio};
 use std::ptr::{null, null_mut};
+use std::os::windows::process::CommandExt;
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -196,7 +197,6 @@ pub fn wait(args: &[String], time: Duration) {
 pub fn slow(args: &[String]) -> Result<Vec<String>, String> {
     let pairs: usize = option(args, "--pairs").and_then(|s| s.parse().ok()).unwrap_or(100).max(2);
     unsafe { SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS) };
-    let mut out = Vec::new();
     let few = pairs.div_ceil(4).max(2);
     type Job = dyn Fn(u32, u32) -> (f64, u64);
     #[cfg_attr(not(feature = "network-job"), allow(unused_mut))]
@@ -222,14 +222,10 @@ pub fn slow(args: &[String]) -> Result<Vec<String>, String> {
             Ok(t)
         };
         let mut all = Vec::new();
-        // The one that decides goes on until the error is small enough, up to three times as long. Only the error ends it,
-        // never the result: who stops when he likes the number measures nothing.
+        // The one that decides gets three times as many. How many is fixed beforehand: who stops when he likes the number
+        // measures nothing.
         let decides = spin == BUSY && !plain;
-        let enough = |all: &[(f64, f64)]| all.len() >= pairs && (!decides || 2.0 * slowdown(all).1 < 0.5 || all.len() >= 3 * pairs || began.elapsed().as_secs() > 290);
-        for i in 0.. {
-            if enough(&all) {
-                break;
-            }
+        for i in 0..if decides { 3 * pairs } else { pairs } {
             let first = run(i % 2 == 1)?;
             let second = run(i % 2 == 0)?;
             all.push(if i % 2 == 0 { (first, second) } else { (second, first) });
@@ -238,13 +234,13 @@ pub fn slow(args: &[String]) -> Result<Vec<String>, String> {
         let took = began.elapsed().as_secs();
         let (t, handovers) = job(rounds, spin);
         let extra = t * mean / 100.0 / handovers as f64 * 1e9;
-        out.push(format!("{{\"job\":\"{name}\",\"pairs\":{},\"seconds\":{t:.3},\"handovers_per_second\":{:.0},\"slowdown_percent\":{mean:.3},\"standard_error\":{err:.3},\"extra_ns_per_handover\":{extra:.0},\"measured_for_s\":{took}}}", all.len(), handovers as f64 / t));
+        tell(format!("{{\"job\":\"{name}\",\"pairs\":{},\"seconds\":{t:.3},\"handovers_per_second\":{:.0},\"slowdown_percent\":{mean:.3},\"standard_error\":{err:.3},\"extra_ns_per_handover\":{extra:.0},\"measured_for_s\":{took}}}", all.len(), handovers as f64 / t));
         if decides {
             let verdict = if 2.0 * err >= 0.5 { "NOT MEASURED WELL ENOUGH" } else if mean < 1.0 { "pass" } else { "FAIL" };
-            out.push(format!("C2 slowdown under 1 %, 2 x standard error under 0.5: {mean:.3} %, {:.3} {verdict}", 2.0 * err));
+            tell(format!("C2 slowdown under 1 %, 2 x standard error under 0.5: {mean:.3} %, {:.3} {verdict}", 2.0 * err));
         }
     }
-    Ok(out)
+    Ok(vec![])
 }
 
 /// Everything the system disk has written since Windows started.
@@ -322,17 +318,100 @@ impl Traffic {
     }
 }
 
-/// `disk --looks N`: where the time of a look goes, for several sizes of the pieces in which Windows writes the ring, on a
+/// At once, so that what we know already is not lost if we are stopped.
+fn tell(line: String) {
+    use std::io::Write;
+    println!("{line}");
+    let _ = std::io::stdout().flush();
+}
+
+/// A program that draws 60 pictures a second and works 4 ms for each. When was each one done?
+fn pictures(stop: Arc<AtomicBool>) -> std::thread::JoinHandle<Vec<Instant>> {
+    std::thread::spawn(move || {
+        let (mut next, mut done) = (Instant::now(), vec![]);
+        while !stop.load(Relaxed) {
+            next = (next + Duration::from_micros(16_667)).max(Instant::now());
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_millis(4) {
+                std::hint::spin_loop();
+            }
+            done.push(Instant::now());
+        }
+        done
+    })
+}
+
+/// What ten freezes in a row (0.5 s each, 0.3 s apart) cost others through our looks: small readings and pictures, in the 12 s
+/// from the first freeze on. `at`: when we look, in ms.
+fn row(s: &Session, kb: u32, at: &[u64], traffic: &Traffic) -> Result<String, String> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let screen = pictures(stop.clone());
+    let begin = Instant::now();
+    for ms in at {
+        std::thread::sleep(Duration::from_millis(*ms).saturating_sub(begin.elapsed()));
+        let mine = crate::setup::Folder::new()?;
+        let file = mine.file("look.etl");
+        let until = now_file_time();
+        s.save(&file).map_err(|e| e.text)?;
+        let to = qpc();
+        let mut c = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+        c.args(["analyze", &file, "0", "0", &kb.to_string(), &until.to_string(), &std::process::id().to_string()]);
+        c.arg(format!("{}:{}:{}:{to}:0:0:x", std::process::id(), unsafe { GetCurrentThreadId() }, to.saturating_sub(freq() / 2)));
+        c.stdin(std::process::Stdio::null()).creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+        let done = c.output().map_err(|e| e.to_string())?;
+        if !done.status.success() || !done.stdout.starts_with(b"J") {
+            return Err(format!("a look failed: {} {}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr)));
+        }
+    }
+    std::thread::sleep(Duration::from_secs(12).saturating_sub(begin.elapsed()));
+    let small = traffic.small_between(begin, Instant::now());
+    stop.store(true, Relaxed);
+    let done = screen.join().map_err(|_| "pictures")?;
+    let gaps: Vec<u128> = done.windows(2).map(|w| (w[1] - w[0]).as_millis()).collect();
+    let slow: Vec<u64> = small.iter().copied().filter(|us| *us > 20_000).collect();
+    Ok(format!(
+        "\"looks\":{},\"small_readings\":{},\"over_20_ms\":{},\"those_waited_ms\":{},\"longest_ms\":{},\"pictures\":{},\"pictures_late\":{},\"longest_gap_ms\":{}",
+        at.len(),
+        small.len(),
+        slow.len(),
+        slow.iter().sum::<u64>() / 1000,
+        small.last().unwrap_or(&0) / 1000,
+        done.len(),
+        gaps.iter().filter(|g| **g > 33).count(),
+        gaps.iter().max().unwrap_or(&0)
+    ))
+}
+
+/// Before: pieces of 128 KB, two looks, then one in 10 s. Now: 1024 KB, three looks, then one in 5 s. In turns, so that a
+/// change of the computer meanwhile hits both.
+fn rows(traffic: &Traffic) -> Result<(), String> {
+    let kb = ring(cpus(), &[]).kb;
+    let session = |i: usize, buffer_kb| Session::recorder(&names(false)[i], Ring { buffer_kb, ..ring(cpus(), &[]) });
+    let (old, new) = (session(0, 128)?, session(2, 1024)?);
+    wait(&["--load".into()], Duration::from_secs(10)); // fills both
+    let (before, now): (&[u64], &[u64]) = (&[900, 2_600, 10_900], &[900, 2_900, 4_500, 6_100, 10_900]);
+    for flood in [false, true] {
+        traffic.flood.store(flood, Relaxed);
+        std::thread::sleep(Duration::from_millis(1_500));
+        for (name, s, at) in [("nobody looks", &new, &[][..]), ("before", &old, before), ("now", &new, now), ("now", &new, now), ("before", &old, before)] {
+            tell(format!("{{\"row_of_ten\":\"{name}\",\"flood\":{flood},{}}}", row(s, kb, at, traffic)?));
+        }
+    }
+    traffic.flood.store(false, Relaxed);
+    Ok(())
+}
+
+/// `disk --looks N`: where the time of a look goes, for two sizes of the pieces in which Windows writes the ring, on a
 /// quiet disk and on one that somebody floods; and what others feel of it: small readings, and how fast the flood runs,
-/// before a look and for as long during it.
+/// before a look and for as long during it. Then the same for a row of freezes.
 pub fn disk(args: &[String]) -> Result<Vec<String>, String> {
     let looks: usize = option(args, "--looks").and_then(|s| s.parse().ok()).unwrap_or(5);
     let folder = crate::setup::Folder::new()?;
     let small = folder.file("small.etl");
     let traffic = Arc::new(Traffic::default());
     traffic.begin(small.rsplit_once('\\').map_or("", |x| x.0))?;
-    let mut out = Vec::new();
-    for piece in [64, 128, 512, 1024] {
+    for piece in [128, 1024] {
         let s = Session::recorder(&names(false)[0], Ring { buffer_kb: piece, ..ring(cpus(), args) })?;
         wait(&["--load".into()], Duration::from_secs(10)); // fills the ring
         for flood in [false, true] {
@@ -367,7 +446,7 @@ pub fn disk(args: &[String]) -> Result<Vec<String>, String> {
             };
             let [save, read, before, during] = [&mut save, &mut read, &mut before, &mut during].map(mid);
             let each = |n: f64| n / looks.max(1) as f64;
-            out.push(format!(
+            tell(format!(
                 "{{\"piece_kb\":{piece},\"flood\":{flood},\"looks\":{looks},\"mb\":{:.1},\"writes_of_the_disk\":{:.0},\"save_ms\":{:?},\"read_ms\":{:?},\"small_us_without\":{before:?},\"small_us_with\":{during:?},\"flood_mb_s\":[{:.0},{:.0}]}}",
                 each(bytes as f64 / 1_048_576.0),
                 each(writes as f64),
@@ -379,7 +458,8 @@ pub fn disk(args: &[String]) -> Result<Vec<String>, String> {
         }
         traffic.flood.store(false, Relaxed);
     }
+    let result = rows(&traffic);
     traffic.stop.store(true, Relaxed);
     std::thread::sleep(Duration::from_millis(300)); // so that the folder can go
-    Ok(out)
+    result.map(|()| vec![])
 }
