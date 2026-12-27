@@ -565,6 +565,7 @@ pub fn fill(r: &mut Recording, bytes: &[u8], etl: &str) -> String {
                     let (from, to) = (r.ns(num(from)), r.ns(num(to)));
                     r.trace.strings.push(file.into());
                     let refused = Refused { tid: r.thread_at(tid, to), from, to, file: r.trace.strings.len() as u32 - 1, holder: r.process_at(num(holder) as Pid, to) };
+                    notes += &format!("a file was held by {holder} for {} ms. ", to.saturating_sub(from) / 1_000_000);
                     r.trace.refused.push(refused);
                 }
                 _ => {}

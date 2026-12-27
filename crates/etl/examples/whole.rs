@@ -105,6 +105,9 @@ mod windows {
         fn SetForegroundWindow(h: isize) -> i32;
         fn keybd_event(key: u8, scan: u8, flags: u32, extra: usize);
         fn GetForegroundWindow() -> isize;
+        fn GetWindowThreadProcessId(h: isize, pid: *mut u32) -> u32;
+        fn AttachThreadInput(one: u32, other: u32, on: i32) -> i32;
+        fn BringWindowToTop(h: isize) -> i32;
         fn ShowWindowAsync(h: isize, how: i32) -> i32;
         fn GetClassNameW(h: isize, name: *mut u16, len: i32) -> i32;
         fn GetWindowTextW(h: isize, name: *mut u16, len: i32) -> i32;
@@ -176,6 +179,15 @@ mod windows {
                     SendInput(1, &Mouse { kind: 0, x: 0, y: 0, data: 0, flags, time: 0, extra: 0 }, size_of::<Mouse>() as i32);
                 }
                 Sleep(100);
+            }
+            let other = GetForegroundWindow();
+            if other != h && other != 0 {
+                // As one input queue with the one in front, we may hand the front on.
+                let (me, them) = (GetCurrentThreadId(), GetWindowThreadProcessId(other, std::ptr::null_mut()));
+                AttachThreadInput(me, them, 1);
+                BringWindowToTop(h);
+                SetForegroundWindow(h);
+                AttachThreadInput(me, them, 0);
             }
             if GetForegroundWindow() != h {
                 keybd_event(0x12, 0, 0, 0);
@@ -586,7 +598,10 @@ mod windows {
         let watch = Program::start(program, &["watch", "--always", "--no-limit", "--log", &log]);
         println!("{program}: {:?}", watch.line(60));
         std::thread::sleep(Duration::from_secs(9));
-        println!("in front: {}", if native.to_front() { "yes".into() } else { front() });
+        if !native.to_front() {
+            println!("{} stays in front: nothing would be noticed, so nothing is tested", front());
+            std::process::exit(2);
+        }
 
         let mut freq = 0;
         unsafe { QueryPerformanceFrequency(&mut freq) };
