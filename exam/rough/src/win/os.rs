@@ -548,3 +548,31 @@ pub fn read_uncached(path: &str) {
         while f.read(&mut buffer[from..from + (1 << 20)]).is_ok_and(|n| n > 0) {}
     }
 }
+
+/// Can this computer show icons at all? Adds one of our own: added, found by its place, found by a change.
+pub fn own_icon() -> (bool, bool, bool) {
+    use windows_sys::Win32::UI::Shell::{Shell_NotifyIconGetRect, Shell_NotifyIconW, NIF_ICON, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER};
+    unsafe {
+        let w = CreateWindowExW(0, wide("STATIC").as_ptr(), wide("icon").as_ptr(), WS_OVERLAPPED, 0, 0, 1, 1, null_mut(), null_mut(), null_mut(), null());
+        let mut n: NOTIFYICONDATAW = zeroed();
+        n.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+        n.hWnd = w;
+        n.uID = 1;
+        n.uFlags = NIF_ICON | NIF_TIP;
+        n.hIcon = LoadIconW(null_mut(), IDI_APPLICATION);
+        n.szTip[0] = 'x' as u16;
+        let added = Shell_NotifyIconW(NIM_ADD, &n) != 0;
+        sleep(500);
+        let mut id: NOTIFYICONIDENTIFIER = zeroed();
+        id.cbSize = size_of::<NOTIFYICONIDENTIFIER>() as u32;
+        id.hWnd = w;
+        id.uID = 1;
+        let mut r = zeroed();
+        let place = Shell_NotifyIconGetRect(&id, &mut r) >= 0;
+        n.uFlags = 0;
+        let change = Shell_NotifyIconW(NIM_MODIFY, &n) != 0;
+        Shell_NotifyIconW(NIM_DELETE, &n);
+        DestroyWindow(w);
+        (added, place, change)
+    }
+}

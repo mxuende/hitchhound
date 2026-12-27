@@ -580,12 +580,14 @@ fn disk(s: &mut Stage, r: &mut Report) {
         for (t, c) in &all {
             w.said(t, 5000, &mut sum, &format!("filled while saving {c}"));
         }
-        let refused = w.lines().iter().filter(|l| l.contains("(112)")).count();
+        // Windows says it while the file is written, or the program says it right before that
+        let saving = w.lines().iter().filter(|l| l.contains("(112)")).count();
+        let before = w.lines().iter().filter(|l| l.contains("disk is full")).count();
         println!("  free again: {} MB, our folders: {:?}", free("C:\\") >> 20, leftovers());
         let b = patient(s, &w, &mut v, 4, "space again");
         w.digest(24);
         println!("  our folders now: {:?}", leftovers());
-        r.check("disk-fills-up", hits >= 4 && refused >= 3 && sum.wrong + b.wrong == 0 && sum.answered() == 8 && b.right >= 3 && w.alive(), format!("windows_said_full={refused} hits={hits} free_and_file_kb={torn:?} {} | space again: {}", sum.text(), b.text()));
+        r.check("disk-fills-up", hits >= 4 && saving + before >= 3 && sum.wrong + b.wrong == 0 && sum.answered() == 8 && b.right >= 3 && w.alive(), format!("full_while_saving={saving} full_right_before={before} hits={hits} free_and_file_kb={torn:?} {} | space again: {}", sum.text(), b.text()));
         clean_end(s, r, "disk-fills-up-clean-end", w);
     }
 }
@@ -1034,6 +1036,7 @@ fn misc(s: &mut Stage, r: &mut Report) {
             Err(e) => -(e.duration().as_secs() as i64),
         };
         println!("  the clock moved by {real} s");
+        let at = sum.slowest.max(2000);
         let x = rounds(s, &w, &mut v, &["sleep", "held"], 1, 700, "clock moved");
         sum.join(x);
         // and in the middle of a freeze
@@ -1042,10 +1045,10 @@ fn misc(s: &mut Stage, r: &mut Report) {
         sleep(400);
         moved += set_clock(-hours) as u32;
         let t = v.truth(5000);
-        let at = sum.slowest;
         w.said(&t, 8000, &mut sum, "clock moved during a freeze");
-        if sum.slowest > at.max(2000) {
-            println!("  at that moment 24 MB took {} ms to write and {} ms to read without us", disk_ms().0, disk_ms().1);
+        if sum.slowest > at {
+            let d = disk_ms();
+            println!("  at that moment 24 MB took {} ms to write and {} ms to read without us", d.0, d.1);
         }
     }
     r.check("clock-changed", moved == 8 && sum.wrong == 0 && sum.answered() == 12 && sum.slowest <= 2000 && w.alive(), format!("jumps={moved} {}", sum.text()));
@@ -1154,7 +1157,7 @@ fn guard(s: &mut Stage, r: &mut Report) {
             sleep(1500);
             let left = s.left();
             if main {
-                swept += left.is_empty() as u32;
+                swept += !(left.contains("recording") || left.contains("process")) as u32; // a file may wait for the next start
                 seen = left;
             } else {
                 // it goes on as if nothing had happened, and looks after itself again
@@ -1216,7 +1219,8 @@ fn home(s: &mut Stage, r: &mut Report) {
         Err(e) => return r.check("home", false, format!("the program did not start: {e}")),
     };
     v.grow_up();
-    println!("  screen {:?}, taskbar {}, icon {}, session state {}", screen_size(), taskbar(), icon(w.p.pid), session_state());
+    let own = own_icon();
+    println!("  screen {:?}, taskbar {}, icon {}, an icon of our own (added, found by its place, found by a change) {own:?}, session state {}", screen_size(), taskbar(), icon(w.p.pid), session_state());
 
     // `f` is what happens, 1.2 s after the beginning of a freeze of 5 s. Afterwards everything has to work again.
     // `quiet` is the reason the program may give for saying nothing about that freeze.
@@ -1281,7 +1285,8 @@ fn home(s: &mut Stage, r: &mut Report) {
             }
             sleep(200);
         }
-        (before && taskbar() && icon(w.p.pid), format!("icon before={before} after={} taskbar={} started by {by} after {:.1} s", icon(w.p.pid), taskbar(), start.elapsed().as_secs_f64()))
+        // A computer that shows nobody's icon cannot show whether ours comes back.
+        (taskbar() && if own.0 { before && icon(w.p.pid) } else { !before }, format!("this computer has icons={own:?} icon before={before} after={} taskbar={} started by {by} after {:.1} s", icon(w.p.pid), taskbar(), start.elapsed().as_secs_f64()))
     });
 
     // a second copy; it only shows the history and goes
@@ -1318,7 +1323,15 @@ fn home(s: &mut Stage, r: &mut Report) {
     test(s, r, &mut w, "user-switched-in-a-freeze", "", &mut |_| {
         let before = session_state();
         let mut how = leave_screen();
-        sleep(1000);
+        let mut states = vec![];
+        for _ in 0..100 {
+            let x = session_state();
+            if states.last() != Some(&x) {
+                states.push(x);
+            }
+            sleep(10);
+        }
+        how += &format!("; states {states:?}; {}", run("qwinsta", &[]).1.split_whitespace().collect::<Vec<_>>().join(" "));
         if session_state() == 0 {
             how += &format!("; as SYSTEM: {}", run("schtasks", &["/run", "/tn", "rough-away"]).1);
             sleep(2000);
