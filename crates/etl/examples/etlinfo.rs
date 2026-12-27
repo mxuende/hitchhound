@@ -3,6 +3,7 @@
 //!                                programs or files, only of drivers.
 //! etlinfo <file.etl> --waits=12,34   how the waits of these threads began and ended
 //! etlinfo <file.etl> --rounds=list.txt  the same for the known waits of `examples/waits.rs`
+//! etlinfo <file.etl> --near=list.txt    what the kernel recorded right around those wake-ups
 //! Names that `lagcam record` saved as <file.etl>.names are used if they are there.
 #[path = "../tests/sanity/mod.rs"]
 mod sanity;
@@ -18,8 +19,9 @@ fn main() {
     let has = |o: &str| options.iter().any(|a| *a == o);
     let tids = options.iter().find_map(|a| a.strip_prefix("--waits=")).map(|l| l.split(',').filter_map(|t| t.parse().ok()).collect::<Vec<Tid>>());
     let list = options.iter().find_map(|a| a.strip_prefix("--rounds="));
-    if paths.is_empty() || options.iter().any(|a| !["--all", "--check"].contains(&a.as_str()) && !a.starts_with("--waits=") && !a.starts_with("--rounds=")) {
-        eprintln!("etlinfo <file.etl> [--all | --check | --waits=<thread>,<thread>... | --rounds=<list>]");
+    let near = options.iter().find_map(|a| a.strip_prefix("--near="));
+    if paths.is_empty() || options.iter().any(|a| !["--all", "--check"].contains(&a.as_str()) && !a.starts_with("--waits=") && !a.starts_with("--rounds=") && !a.starts_with("--near=")) {
+        eprintln!("etlinfo <file.etl> [--all | --check | --waits=<thread>,<thread>... | --rounds=<list> | --near=<list>]");
         std::process::exit(2);
     }
     let mut end = 0;
@@ -27,6 +29,7 @@ fn main() {
         let result = match (&tids, list) {
             (Some(t), _) => waits(p, t).map(|_| true),
             (_, Some(l)) => rounds(p, l).map(|_| true),
+            _ if near.is_some() => around(p, near.unwrap()).map(|_| true),
             _ if has("--check") => check(p),
             _ => show(p, has("--all")).map(|_| true),
         };
@@ -133,31 +136,111 @@ fn waits(path: &str, tids: &[Tid]) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// A wait that somebody planted, and what the recording has of it.
+struct Planted {
+    kind: String,
+    what: String,
+    /// The end of the wait, if there was one.
+    woken: Option<(Tid, Ns)>,
+}
+
 /// The list has lines of "from to thread kind", times as clock values. What counts in a round
 /// is its longest wait.
-fn rounds(path: &str, list: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let r = open(path, &std::fs::read(path)?)?;
+fn planted(r: &Recording, list: &str) -> Result<Vec<Planted>, Box<dyn std::error::Error>> {
     let list = std::fs::read_to_string(list)?;
-    let mut planted: Vec<(Ns, Ns, Tid, &str)> = vec![];
+    let mut lines: Vec<(Ns, Ns, Tid, &str)> = vec![];
     for l in list.lines() {
         let mut f = l.splitn(4, ' ');
         let (Some(a), Some(b), Some(tid), Some(kind)) = (f.next(), f.next(), f.next(), f.next()) else { continue };
-        planted.push((r.ns(a.parse()?), r.ns(b.parse()?), tid.parse()?, kind));
+        lines.push((r.ns(a.parse()?), r.ns(b.parse()?), tid.parse()?, kind));
     }
-    let mut tids: Vec<Tid> = planted.iter().map(|p| p.2).collect();
+    let mut tids: Vec<Tid> = lines.iter().map(|p| p.2).collect();
     tids.dedup();
     let all = waits_of(&r.trace, &tids);
-    let mut kinds: Vec<&str> = planted.iter().map(|p| p.3).collect();
-    kinds.dedup();
+    let one = |&(from, to, tid, kind): &(Ns, Ns, Tid, &str)| {
+        let w = all.iter().filter(|w| w.tid == tid && w.from >= from && w.to <= to).max_by_key(|w| w.to - w.from);
+        let none = if from == 0 { "before the recording" } else { "did not wait" };
+        Planted { kind: kind.into(), what: w.map_or(none.into(), |w| w.what.clone()), woken: w.map(|w| (w.tid, w.to)) }
+    };
+    Ok(lines.iter().map(one).collect())
+}
+
+fn rounds(path: &str, list: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let r = open(path, &std::fs::read(path)?)?;
     println!("planted waits in {path}, lost {}", r.trace.lost);
-    for kind in kinds {
-        let of: Vec<_> = planted.iter().filter(|p| p.3 == kind).collect();
-        println!("{kind}: {} rounds", of.len());
-        let what = of.iter().map(|p| {
-            let inside = all.iter().filter(|w| w.tid == p.2 && w.from >= p.0 && w.to <= p.1);
-            inside.max_by_key(|w| w.to - w.from).map_or_else(|| if p.0 == 0 { "before the recording".into() } else { "did not wait".to_string() }, |w| w.what.clone())
+    for p in planted(&r, list)?.chunk_by(|a, b| a.kind == b.kind) {
+        println!("{}: {} rounds", p[0].kind, p.len());
+        for (n, w) in count(p.iter().map(|p| p.what.clone())) {
+            println!("  {n:>3} x {w}");
+        }
+    }
+    Ok(())
+}
+
+/// For each kind: what was recorded on the same processor just before and after the wake-up,
+/// and the neighbourhood of the first one in full.
+fn around(path: &str, list: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let bytes = std::fs::read(path)?;
+    let r = open(path, &bytes)?;
+    let u = |d: &[u8], at: usize| d.get(at..at + 8).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap()));
+    let mut drivers: BTreeMap<u64, (u64, String)> = names(path).drivers.into_iter().map(|d| (d.base, (d.size, d.name))).collect();
+    let mut events: Vec<(u64, u16, u16, u64, u64)> = vec![];
+    lagcam_etl::raw(&bytes, |e| {
+        if matches!(e.hook, 0x030a | 0x1403 | 0x1404) && u(e.data, 0) >> 47 != 0 {
+            let name: Vec<u16> = e.data[56.min(e.data.len())..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+            let name = String::from_utf16_lossy(&name);
+            drivers.insert(u(e.data, 0), (u(e.data, 8), name.rsplit('\\').next().unwrap_or("").into()));
+        } else {
+            events.push((e.ts, e.cpu, e.hook, u(e.data, 0), u(e.data, 8)));
+        }
+    })?;
+    let module = |a: u64| drivers.range(..=a).next_back().filter(|(b, d)| d.0 == 0 || a < *b + d.0).map_or("?", |(_, d)| &d.1);
+    let label = |&(ts, _, hook, a, b): &(u64, u16, u16, u64, u64)| match hook {
+        0x0524 => format!("switch({}<-{})", a as u32, a >> 32),
+        0x0532 => format!("ready({}{})", a as u32, if a >> 48 & 1 == 1 { ",dpc" } else { "" }),
+        0x0f44 | 0x0f45 | 0x0f42 => format!("{}({},{:.1}us)", ["", "threaded", "", "dpc", "timerdpc"][hook as usize - 0x0f41], module(b), (r.ns(ts) - r.ns(a)) as f64 / 1e3),
+        0x0f43 | 0x0f32 => format!("isr({},{:.1}us)", module(b), (r.ns(ts) - r.ns(a)) as f64 / 1e3),
+        0x0f4f => "clock".into(),
+        0x0f50 => "timers".into(),
+        0x0f51 => format!("expired({:05x})", b & 0xfffff),
+        0x0f52..=0x0f54 => format!("{}({:05x})", ["set-periodic", "set", "set-thread"][hook as usize - 0x0f52], b & 0xfffff),
+        0x0f55 => format!("cancel({:05x})", a & 0xfffff),
+        0x0f68 => "set2".into(),
+        0x0f69 => "expired2".into(),
+        0x060b | 0x061b => format!("tcp-receive(pid {})", a as u32),
+        0x080b | 0x081b => format!("udp-receive(pid {})", a as u32),
+        0x0600..=0x06ff => format!("tcp-{:02x}(pid {})", hook & 255, a as u32),
+        h => format!("{h:04x}"),
+    };
+    // Without its numbers, for counting.
+    let kind_of = |l: &str| match l.split_once('(') {
+        Some((k, rest)) if k.contains("dpc") || k == "isr" || k == "threaded" => format!("{k} {}", rest.split(',').next().unwrap()),
+        Some((k, _)) => k.to_string(),
+        None => l.to_string(),
+    };
+    println!("around the wake-ups in {path}");
+    for p in planted(&r, list)?.chunk_by(|a, b| a.kind == b.kind) {
+        println!("{}:", p[0].kind);
+        let mut shown = false;
+        let patterns = p.iter().filter_map(|p| {
+            let (tid, t) = p.woken?;
+            let i = events.iter().position(|e| e.2 == 0x0532 && e.3 as u32 == tid && r.ns(e.0) == t)?;
+            let same = |e: &&(u64, u16, u16, u64, u64)| e.1 == events[i].1;
+            let at = |e: &(u64, u16, u16, u64, u64)| (r.ns(e.0) as f64 - t as f64) / 1e3;
+            let before: Vec<_> = events[..i].iter().rev().filter(same).take(7).collect();
+            let after: Vec<_> = events[i + 1..].iter().filter(same).take(3).collect();
+            if !shown {
+                shown = true;
+                let all: Vec<String> = before.iter().rev().chain([&&events[i]]).chain(&after).map(|e| format!("{:.1} {}", at(e), label(e))).collect();
+                println!("  first: {}", all.join(" | "));
+            }
+            let bucket = |d: f64| [1.0, 3.0, 10.0, 30.0, 100.0].iter().find(|b| d.abs() < **b).map_or("far".into(), |b| format!("<{b}us"));
+            let last = before.iter().find(|e| e.2 != 0x0532);
+            let next = after.iter().find(|e| e.2 != 0x0532);
+            let near = |e: Option<&&(u64, u16, u16, u64, u64)>| e.map_or("nothing".into(), |e| format!("{} {}", kind_of(&label(e)), bucket(at(e))));
+            Some(format!("{} | before: {} | after: {}", p.what.split(", during").next().unwrap(), near(last), near(next)))
         });
-        for (n, w) in count(what) {
+        for (n, w) in count(patterns).into_iter().take(6) {
             println!("  {n:>3} x {w}");
         }
     }

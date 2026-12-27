@@ -538,3 +538,38 @@ fn random_damage() {
     eprintln!("{rounds} damaged files, {readable} still readable");
     assert!(readable > rounds / 2);
 }
+
+/// A full ring of 32 MB that holds nothing but switches, wake-ups and driver routines, the
+/// densest case there is. Run alone, with nothing else going on:
+/// cargo test --release -p lagcam-etl --test synthetic -- --ignored --nocapture full_ring
+#[test]
+#[ignore = "a measurement"]
+fn full_ring() {
+    let mut e = Etl { size: 128 << 10, cpus: 8, ..Default::default() };
+    for n in 0..256u64 {
+        // Eight processors at a time, stored in reverse.
+        let start = 2000 + (255 - n) / 8 * 100_000;
+        e.buf((n % 8) as u16, |b| {
+            for i in 0..1360 {
+                let (t, tid) = (start + i * 70, (n % 8 * 1000 + i % 100) as u32);
+                b.ready(t, tid + 1, (i % 4 == 0) as u8);
+                if i % 4 == 0 {
+                    b.routine(t + 5, 68, t - 1, NTFS + i);
+                }
+                b.switch(t + 10, tid, tid + 1, 5, 6);
+                b.ready(t + 20, tid, 0);
+            }
+        });
+    }
+    let bytes = e.bytes();
+    drop(e);
+    let peak = || std::fs::read_to_string("/proc/self/status").ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("VmHWM:")?.trim().strip_suffix(" kB")?.trim().parse::<f64>().ok())).unwrap_or(0.0) / 1024.0;
+    let _ = std::fs::write("/proc/self/clear_refs", "5"); // forget the peak of making the file
+    let before = peak();
+    let start = std::time::Instant::now();
+    let t = read(&bytes).unwrap();
+    let took = start.elapsed();
+    println!("{:.1} MB, {} events, read in {took:?}; memory before {before:.0} MB, at most {:.0} MB", bytes.len() as f64 / 1048576.0, t.events.len(), peak());
+    assert_eq!(t.lost, 0);
+    assert!(took.as_millis() < 500);
+}

@@ -69,6 +69,28 @@ impl Recording {
     }
 }
 
+/// A kernel event as it is in the file, for looking at things the reader does not use.
+#[derive(Clone, Copy, Debug)]
+pub struct Raw<'a> {
+    /// Clock value.
+    pub ts: u64,
+    pub cpu: u16,
+    /// Group in the high byte, type in the low byte.
+    pub hook: u16,
+    pub data: &'a [u8],
+}
+
+/// All kernel events, oldest first.
+pub fn raw(bytes: &[u8], mut f: impl FnMut(Raw<'_>)) -> Result<(), Error> {
+    let mut file = file::File::open(bytes).ok_or(Error::NotEtl)?;
+    file.each(|e, _| {
+        if e.hook != file::NO_HOOK {
+            f(Raw { ts: e.ts, cpu: e.cpu, hook: e.hook, data: e.data });
+        }
+    });
+    Ok(())
+}
+
 fn to_ns(ticks: u64, zero: u64, freq: u64) -> Ns {
     let d = ticks.saturating_sub(zero);
     if freq == 10_000_000 {

@@ -1,0 +1,70 @@
+# How do waits end whose cause we know, and what does the reader make of them? Started by hand.
+name: waits
+
+on:
+  workflow_dispatch:
+    inputs:
+      windows:
+        description: Which machine
+        default: windows-latest
+      rounds:
+        description: Rounds of each kind
+        default: "20"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+    working-directory: waits
+
+env:
+  CARGO_TERM_COLOR: never
+  ROUNDS: ${{ inputs.rounds }}
+
+jobs:
+  waits:
+    runs-on: ${{ inputs.windows }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        timeout-minutes: 5
+        working-directory: .
+        run: |
+          cargo build --release --locked --manifest-path crates/etl/Cargo.toml --examples
+          mkdir -p waits
+          cp target/release/examples/{waits,etlinfo}.exe waits/
+
+      - name: Quiet computer
+        timeout-minutes: 3
+        run: |
+          ./waits.exe quiet.txt "$ROUNDS" --record=quiet.etl --more
+          ls -l quiet.etl
+          ./etlinfo.exe quiet.etl --rounds=quiet.txt
+          ./etlinfo.exe quiet.etl | grep "group 0x0f\|group 0x06\|group 0x08\|lost" | cut -c1-120
+
+      - name: What was recorded around the wake-ups
+        if: always()
+        timeout-minutes: 3
+        run: ./etlinfo.exe quiet.etl --near=quiet.txt | cut -c1-600
+
+      - name: Busy computer
+        if: always()
+        timeout-minutes: 3
+        run: |
+          ./waits.exe busy.txt "$ROUNDS" --record=busy.etl --more --load
+          ls -l busy.etl
+          ./etlinfo.exe busy.etl --rounds=busy.txt
+          ./etlinfo.exe busy.etl --near=busy.txt | grep -v "first:" | cut -c1-300
+
+      - name: Do the recordings hold together?
+        if: always()
+        timeout-minutes: 2
+        run: |
+          ./etlinfo.exe quiet.etl --check
+          ./etlinfo.exe busy.etl --check
