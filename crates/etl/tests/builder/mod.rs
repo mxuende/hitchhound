@@ -144,6 +144,15 @@ impl Buf {
         let d = self.p().u32(tid).raw(&[1, 0, flags, 0]);
         self.perf(ts, 0x0532, 2, d);
     }
+    /// Where a thread was at the moment `of` (a switch or a sample). Windows writes it a little later.
+    pub fn stack(&mut self, ts: u64, of: u64, pid: u32, tid: u32, addresses: &[u64]) {
+        let d = addresses.iter().fold(self.p().u64(of).u32(pid).u32(tid), |d, a| d.u64(*a));
+        self.perf(ts, 0x1820, 2, d);
+    }
+    pub fn sample(&mut self, ts: u64, address: u64, tid: u32) {
+        let d = self.p().ptr(address).u32(tid).u32(1);
+        self.perf(ts, 0x0f2e, 2, d);
+    }
     /// `kind` 0 read, 1 write, 5 flush.
     pub fn io_init(&mut self, ts: u64, kind: u16, irp: u64, tid: u32) {
         let hook = if kind == 5 { 0x010f } else { 0x010c + kind };

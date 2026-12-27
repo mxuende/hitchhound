@@ -5,10 +5,12 @@
 #![forbid(unsafe_code)]
 mod file;
 mod kernel;
+mod stacks;
 mod summary;
 mod xpress;
 
 pub use kernel::{Info, DEV_UNKNOWN};
+pub use stacks::{Inside, Loaded};
 pub use summary::{summary, Count, Summary};
 
 use lagcam_core::model::{Ns, Pid, Process, Tid, Trace};

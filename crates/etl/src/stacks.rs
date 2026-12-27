@@ -1,0 +1,212 @@
+//! Whose code was a frozen program in? From the addresses Windows records with switches and samples
+//! while somebody looks closer, to files. How it was checked: docs/ETL.md.
+use crate::{raw, Error, Recording};
+use lagcam_core::model::{Module, PartOf, Pid, Stack, Str, Tid};
+use std::collections::{HashMap, HashSet};
+
+const SWITCH: u16 = 0x0524;
+const SAMPLE: u16 = 0x0f2e;
+const STACK: u16 = 0x1820;
+/// Programs live below, Windows' core above.
+const PROGRAMS_END: u64 = 1 << 47;
+/// A call into Windows is a handful of instructions, and the way back leads into the middle of them.
+const CALL_BYTES: u64 = 0x20;
+/// A thread that came back and waits again within this time has not left Windows' core.
+const MOMENT_US: u64 = 100;
+/// So often in a row at most.
+const MOMENTS: usize = 64;
+
+/// What a program had loaded while it was frozen. Must be asked while it lives.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Inside {
+    pub pid: Pid,
+    /// A thread of it, and when it was the program's (clock value).
+    pub tid: Tid,
+    pub at: u64,
+    pub loaded: Vec<Loaded>,
+    /// Where the functions begin through which programs call Windows' core, in this program.
+    pub calls: Vec<(u64, String)>,
+}
+
+/// A file in the memory of a program.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Loaded {
+    pub from: u64,
+    /// The first address behind it.
+    pub to: u64,
+    /// Whole path. Empty = it is not certain what was there.
+    pub file: String,
+}
+
+/// The stack of one switch or sample as it arrives: the core's part and the program's part come separately.
+#[derive(Default)]
+struct Parts {
+    core: bool,
+    /// Twice the same moment would mean that something is mixed up.
+    times: u32,
+    program: Vec<u64>,
+}
+
+struct Names<'a> {
+    /// Sorted, none overlaps another.
+    loaded: Vec<&'a Loaded>,
+    calls: Vec<&'a (u64, String)>,
+    part_of: &'a mut dyn FnMut(&str) -> Option<PartOf>,
+    asked: HashMap<&'a str, Option<PartOf>>,
+    strings: HashMap<String, Str>,
+}
+
+impl<'a> Names<'a> {
+    fn new(inside: &'a Inside, part_of: &'a mut dyn FnMut(&str) -> Option<PartOf>) -> Names<'a> {
+        let mut all: Vec<&Loaded> = inside.loaded.iter().filter(|l| l.from < l.to).collect();
+        all.sort();
+        all.dedup();
+        // Where two overlap nobody knows which of them it was.
+        let loaded = all.iter().filter(|l| all.iter().filter(|o| o.from < l.to && l.from < o.to).count() == 1).copied().collect();
+        let mut calls: Vec<_> = inside.calls.iter().collect();
+        calls.sort();
+        Names { loaded, calls, part_of, asked: HashMap::new(), strings: HashMap::new() }
+    }
+
+    fn file(&self, at: u64) -> Option<&'a Loaded> {
+        let i = self.loaded.partition_point(|l| l.from <= at).checked_sub(1)?;
+        Some(self.loaded[i]).filter(|l| at < l.to && !l.file.is_empty())
+    }
+
+    /// The function that begins at or before this address in the same file, and how far away.
+    fn function(&self, at: u64, file: &Loaded) -> Option<(&'a str, u64)> {
+        let (from, name) = self.calls[self.calls.partition_point(|c| c.0 <= at).checked_sub(1)?];
+        (*from >= file.from).then_some((name.as_str(), at - from))
+    }
+
+    fn call(&self, first: u64) -> &'a str {
+        let found = self.file(first).and_then(|f| self.function(first, f));
+        found.filter(|(name, far)| name.starts_with("Nt") && *far <= CALL_BYTES).map_or("", |f| f.0)
+    }
+
+    /// Is this where a thread begins? Without the names of the functions (the ntdll.dll for 32-bit programs) the file must do.
+    fn begins(&self, at: u64) -> bool {
+        self.file(at).filter(|l| l.file.to_ascii_lowercase().ends_with("\\ntdll.dll")).is_some_and(|l| {
+            let known = self.calls.iter().any(|c| (l.from..l.to).contains(&c.0));
+            !known || self.function(at, l).is_some_and(|f| f.0 == "RtlUserThreadStart")
+        })
+    }
+
+    /// The files from the inside out, up to the first one that is not certain; and whether the beginning of the thread was reached.
+    fn files(&mut self, addresses: &[u64]) -> (Vec<(&'a str, PartOf)>, bool) {
+        let mut out: Vec<(&str, PartOf)> = vec![];
+        for at in addresses {
+            let Some(l) = self.file(*at) else { return (out, false) };
+            let part_of = &mut self.part_of;
+            let Some(p) = *self.asked.entry(&l.file).or_insert_with(|| part_of(&l.file)) else { return (out, false) };
+            if out.last().is_none_or(|o| o.0 != l.file) {
+                out.push((&l.file, p));
+            }
+        }
+        (out, addresses.last().is_some_and(|at| self.begins(*at)))
+    }
+
+    fn string(&mut self, all: &mut Vec<String>, s: &str) -> Str {
+        if let Some(i) = self.strings.get(s) {
+            return *i;
+        }
+        let i = all.iter().position(|x| x == s).unwrap_or_else(|| {
+            all.push(s.into());
+            all.len() - 1
+        }) as Str;
+        self.strings.insert(s.into(), i);
+        i
+    }
+}
+
+impl Recording {
+    /// Fills `trace.stacks` for one program. `bytes`: the file this recording was read from. `part_of`: whose file is it?
+    /// `None` = not clear; a stack is cut off there, because nothing is better than something wrong.
+    /// Returns how many were found.
+    pub fn add_stacks(&mut self, bytes: &[u8], inside: &Inside, part_of: &mut dyn FnMut(&str) -> Option<PartOf>) -> Result<usize, Error> {
+        if self.info.pointer_size != 8 {
+            return Ok(0);
+        }
+        // Numbers of programs and threads are given again: only what belonged to this program counts.
+        let owner = |r: &Recording, tid: Tid, ts: u64| r.trace.threads.get(&r.thread_at(tid, r.ns(ts))).map(|t| t.pid);
+        let Some(program) = owner(self, inside.tid, inside.at) else { return Ok(0) };
+        let theirs = |tid: &Tid| self.trace.threads.get(tid).is_some_and(|t| t.pid == program);
+        let reused = self.earlier.iter().filter(|e| e.1.iter().any(|l| theirs(&l.1))).map(|e| *e.0);
+        let mine: HashSet<Tid> = self.trace.threads.keys().copied().filter(theirs).chain(reused).collect();
+
+        let mut switches: HashMap<Tid, Vec<(u64, bool)>> = HashMap::new(); // it comes = true, it goes = false
+        let mut samples: Vec<(u64, Tid)> = vec![];
+        let mut parts: HashMap<(u64, Tid), Parts> = HashMap::new();
+        raw(bytes, |e| {
+            let u32_at = |i: usize| e.data.get(i..i + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
+            match e.hook {
+                SWITCH => {
+                    let (Some(new), Some(old)) = (u32_at(0), u32_at(4)) else { return };
+                    if mine.contains(&old) {
+                        switches.entry(old).or_default().push((e.ts, false));
+                    }
+                    if mine.contains(&new) {
+                        switches.entry(new).or_default().push((e.ts, true));
+                    }
+                }
+                SAMPLE => samples.extend(u32_at(8).filter(|t| mine.contains(t)).map(|t| (e.ts, t))),
+                STACK if u32_at(8) == Some(inside.pid) => {
+                    let mut all = e.data.chunks_exact(8).map(|b| u64::from_le_bytes(b.try_into().unwrap_or_default()));
+                    let (Some(ts), Some(tid)) = (all.next(), u32_at(12)) else { return };
+                    let addresses: Vec<u64> = all.skip(1).collect();
+                    let p = parts.entry((ts, tid)).or_default();
+                    if addresses.first().is_some_and(|a| *a < PROGRAMS_END) {
+                        p.times += 1;
+                        p.program = addresses;
+                    } else {
+                        p.core = true;
+                    }
+                }
+                _ => {}
+            }
+        })?;
+
+        let whole = |p: &&Parts| p.times == 1 && p.program.iter().all(|a| *a < PROGRAMS_END);
+        let moment = (self.qpc_freq / 1_000_000 * MOMENT_US).max(1);
+        // time, thread, addresses, does the innermost one say what was called?
+        let mut found: Vec<(u64, Tid, &[u64], bool)> = vec![];
+        for (tid, all) in &switches {
+            for (i, (ts, _)) in all.iter().enumerate().filter(|s| s.1 .1) {
+                // Windows writes the program's part when the thread returns to its own code. If it only came back for a
+                // moment inside the core and waited again, that part is missing here, and the next one is the same.
+                for k in (i..all.len()).step_by(2).take(MOMENTS) {
+                    let Some(p) = parts.get(&(all[k].0, *tid)).filter(|_| all[k].1) else { break };
+                    if p.times > 0 {
+                        found.extend(whole(&p).then_some((*ts, *tid, &p.program[..], true)));
+                        break;
+                    }
+                    if !p.core || all.get(k + 1).is_none_or(|n| n.1 || n.0 - all[k].0 > moment) {
+                        break;
+                    }
+                }
+            }
+        }
+        samples.sort_unstable();
+        samples.dedup();
+        found.extend(samples.iter().filter_map(|s| parts.get(s).filter(whole).map(|p| (s.0, s.1, &p.program[..], false))));
+
+        let mut names = Names::new(inside, part_of);
+        let before = self.trace.stacks.len();
+        for (ts, tid, addresses, waited) in found {
+            if owner(self, tid, ts) != Some(program) {
+                continue;
+            }
+            let (files, complete) = names.files(addresses);
+            if files.is_empty() {
+                continue;
+            }
+            let call = if waited { names.call(addresses[0]) } else { "" };
+            let call = names.string(&mut self.trace.strings, call);
+            let modules = files.into_iter().map(|(f, part_of)| Module { file: names.string(&mut self.trace.strings, f), part_of }).collect();
+            let t = self.ns(ts);
+            self.trace.stacks.push(Stack { t, tid: self.thread_at(tid, t), call, modules, complete });
+        }
+        self.trace.stacks.sort_by_key(|s| (s.t, s.tid));
+        Ok(self.trace.stacks.len() - before)
+    }
+}

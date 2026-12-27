@@ -1,0 +1,248 @@
+//! Whose code was a frozen program in? Files made by `builder`; real pieces are in tests/pieces.
+mod builder;
+use builder::*;
+use lagcam_core::model::{PartOf::*, *};
+use lagcam_etl::{read_with, Inside, Known, Loaded, Recording};
+
+const NTDLL: &str = r"\Device\HarddiskVolume3\Windows\System32\ntdll.dll";
+const BASE: &str = r"\Device\HarddiskVolume3\Windows\System32\KernelBase.dll";
+const APP: &str = r"\Device\HarddiskVolume3\Apps\Editor\editor.exe";
+const HOOK: &str = r"\Device\HarddiskVolume3\Apps\Keys\hook.dll";
+const ODD: &str = r"\Device\HarddiskVolume3\Apps\Shared\odd.dll";
+const PID: u32 = 400;
+const TID: u32 = 404;
+/// In the core, and in the files above.
+const CORE: u64 = 0xffff_f803_1234_5678;
+const SLEEP: u64 = 0x7ff8_0000_1014;
+const START: u64 = 0x7ff8_0000_2010;
+const KB: u64 = 0x7ff8_1000_0100;
+const EXE: u64 = 0x7ff6_0000_0100;
+const DLL: u64 = 0x7ff7_0000_0100;
+const SHARED: u64 = 0x7ff7_1000_0100;
+const NOWHERE: u64 = 0x0001_0000_0100;
+
+fn part_of(f: &str) -> Option<PartOf> {
+    match f {
+        NTDLL | BASE => Some(Windows),
+        APP => Some(TheProgram),
+        HOOK => Some(Others),
+        _ => None,
+    }
+}
+fn inside() -> Inside {
+    let l = |from: u64, file: &str| Loaded { from: from & !0xffff, to: (from & !0xffff) + 0x10_0000, file: file.into() };
+    Inside {
+        pid: PID,
+        tid: TID,
+        at: 2000,
+        loaded: vec![l(SLEEP, NTDLL), l(KB, BASE), l(EXE, APP), l(DLL, HOOK), l(SHARED, ODD)],
+        calls: [(SLEEP - 0x14, "NtDelayExecution"), (SLEEP + 0xc, "NtSetTimer"), (START - 0x10, "RtlUserThreadStart"), (START + 0x90, "RtlWait")].map(|c| (c.0, c.1.into())).into(),
+    }
+}
+/// A program with one thread, and what `fill` adds.
+fn recording(inside: &Inside, fill: impl FnOnce(&mut Buf)) -> (Recording, usize) {
+    let mut e = Etl::default();
+    e.buf(0, |b| {
+        b.process(1000, 3, PID, 4, "editor.exe", "");
+        b.thread(1000, 3, PID, TID, "");
+        b.thread(1000, 3, 800, 804, "");
+        fill(b);
+    });
+    let bytes = e.bytes();
+    let mut r = read_with(&bytes, &Known::default()).unwrap();
+    let n = r.add_stacks(&bytes, inside, &mut part_of).unwrap();
+    (r, n)
+}
+/// Time, call, files with whose they are, complete.
+type Seen = (Ns, String, Vec<(String, PartOf)>, bool);
+fn seen(r: &Recording) -> Vec<Seen> {
+    let s = |i: Str| r.trace.strings[i as usize].clone();
+    r.trace.stacks.iter().map(|x| (x.t, s(x.call), x.modules.iter().map(|m| (s(m.file).rsplit('\\').next().unwrap().into(), m.part_of)).collect(), x.complete)).collect()
+}
+fn files(of: &[(&str, PartOf)]) -> Vec<(String, PartOf)> {
+    of.iter().map(|f| (f.0.to_string(), f.1)).collect()
+}
+
+#[test]
+fn a_wait_and_a_sample() {
+    let (r, n) = recording(&inside(), |b| {
+        b.switch(2000, TID, 0, 5, 4);
+        b.switch(5000, 0, TID, 0, 0);
+        b.stack(5003, 5000, PID, TID, &[CORE, CORE + 8]);
+        b.stack(5020, 5000, PID, TID, &[SLEEP, KB, KB + 9, DLL, EXE, START]);
+        b.sample(6000, EXE, TID);
+        b.stack(6001, 6000, PID, TID, &[EXE, KB, START]);
+        b.sample(7000, SLEEP, TID); // it only happens to be in there
+        b.stack(7001, 7000, PID, TID, &[SLEEP, EXE, START]);
+    });
+    assert_eq!(n, 3);
+    let at = |t| r.ns(t);
+    let end = ("ntdll.dll", Windows);
+    assert_eq!(
+        seen(&r),
+        [
+            (at(5000), "NtDelayExecution".into(), files(&[end, ("KernelBase.dll", Windows), ("hook.dll", Others), ("editor.exe", TheProgram), end]), true),
+            (at(6000), "".into(), files(&[("editor.exe", TheProgram), ("KernelBase.dll", Windows), end]), true),
+            (at(7000), "".into(), files(&[end, ("editor.exe", TheProgram), end]), true),
+        ]
+    );
+    // It belongs to the switch that ends the wait, and holds whole paths.
+    assert!(r.trace.events.iter().any(|e| e.t == r.trace.stacks[0].t && matches!(e.kind, Kind::Switch { next: TID, .. })));
+    assert_eq!(r.trace.strings[r.trace.stacks[0].modules[2].file as usize], HOOK);
+}
+
+#[test]
+fn a_stack_ends_where_something_is_not_clear() {
+    let cases: [(&[u64], &[(&str, PartOf)], bool); 7] = [
+        // code that lies in no file
+        (&[SLEEP, KB, NOWHERE, EXE, START], &[("ntdll.dll", Windows), ("KernelBase.dll", Windows)], false),
+        // a file whose owner is not clear
+        (&[SLEEP, SHARED, EXE, START], &[("ntdll.dll", Windows)], false),
+        (&[DLL, SHARED, START], &[("hook.dll", Others)], false),
+        // the outer end is missing, also when it happens to end in the right file
+        (&[SLEEP, KB, EXE], &[("ntdll.dll", Windows), ("KernelBase.dll", Windows), ("editor.exe", TheProgram)], false),
+        (&[SLEEP, EXE, START + 0x90], &[("ntdll.dll", Windows), ("editor.exe", TheProgram), ("ntdll.dll", Windows)], false),
+        // just before the first function and far behind the last one
+        (&[EXE, SLEEP - 0x20], &[("editor.exe", TheProgram), ("ntdll.dll", Windows)], false),
+        (&[EXE, START], &[("editor.exe", TheProgram), ("ntdll.dll", Windows)], true),
+    ];
+    for (addresses, right, complete) in cases {
+        let (r, _) = recording(&inside(), |b| {
+            b.switch(5000, 0, TID, 0, 0);
+            b.stack(5020, 5000, PID, TID, addresses);
+        });
+        let s = seen(&r);
+        assert_eq!((s[0].2.clone(), s[0].3), (files(right), complete), "{addresses:x?}");
+    }
+    // Nothing certain at all: no stack.
+    assert_eq!(recording(&inside(), |b| { b.switch(5000, 0, TID, 0, 0); b.stack(5020, 5000, PID, TID, &[NOWHERE, EXE, START]); }).1, 0);
+}
+
+#[test]
+fn the_name_of_the_call_is_exact_or_missing() {
+    for (first, right) in [(SLEEP, "NtDelayExecution"), (SLEEP + 0x40, ""), (START, ""), (KB, ""), (EXE, "")] {
+        let (r, _) = recording(&inside(), |b| {
+            b.switch(5000, 0, TID, 0, 0);
+            b.stack(5020, 5000, PID, TID, &[first, EXE, START]);
+        });
+        assert_eq!(seen(&r)[0].1, right, "{first:x}");
+    }
+}
+
+#[test]
+fn coming_back_for_a_moment_is_still_the_same_wait() {
+    // Three waits in a row in one call; the program's part comes with the last.
+    let run = |moment: u64, last: bool| {
+        recording(&inside(), |b| {
+            for i in 0..3 {
+                b.switch(3000 + i * 5000, 0, TID, 0, 0);
+                b.stack(3001 + i * 5000, 3000 + i * 5000, PID, TID, &[CORE]);
+                if i < 2 {
+                    b.switch(3000 + i * 5000 + moment, TID, 0, 5, 4);
+                }
+            }
+            if last {
+                b.stack(13_040, 13_000, PID, TID, &[SLEEP, EXE, START]);
+            }
+        })
+    };
+    let (r, n) = run(900, true); // 90 us
+    assert_eq!((n, r.trace.stacks[0].t, &r.trace.stacks[0].modules), (3, r.ns(3000), &r.trace.stacks[2].modules));
+    let (r, n) = run(1100, true); // long enough to have done something else in between
+    assert_eq!((n, r.trace.stacks[0].t), (1, r.ns(13_000)));
+    assert_eq!(run(900, false).1, 0);
+}
+
+#[test]
+fn only_the_frozen_program_counts() {
+    // The same thread number belonged to somebody else before.
+    let (r, n) = recording(&inside(), |b| {
+        b.switch(2500, 0, 804, 0, 0);
+        b.stack(2520, 2500, 800, 804, &[SLEEP, EXE, START]); // another program
+        b.switch(3000, 0, TID, 0, 0);
+        b.stack(3020, 3000, PID, TID, &[SLEEP, EXE, START]);
+        b.thread(4000, 2, PID, TID, "");
+        b.thread(5000, 1, 800, TID, "");
+        b.switch(6000, 0, TID, 0, 0);
+        b.stack(6020, 6000, 800, TID, &[SLEEP, DLL, START]); // not ours any more
+        b.switch(7000, 0, TID, 0, 0);
+        b.stack(7020, 7000, PID, TID, &[SLEEP, DLL, START]); // says it is, but the thread is not
+    });
+    assert_eq!((n, r.trace.stacks[0].t), (1, r.ns(3000)));
+    assert_ne!(r.trace.stacks[0].tid, TID); // the number the earlier owner has in the trace
+    assert_eq!(r.trace.stacks[0].tid, r.thread_at(TID, r.ns(3000)));
+    // Nobody we know.
+    assert_eq!(recording(&Inside { tid: 999, ..inside() }, |b| b.switch(3000, 0, TID, 0, 0)).1, 0);
+}
+
+#[test]
+fn what_does_not_fit_together_is_left_out() {
+    let whole = [SLEEP, EXE, START];
+    // Twice the same moment.
+    assert_eq!(recording(&inside(), |b| { b.switch(3000, 0, TID, 0, 0); b.stack(3010, 3000, PID, TID, &whole); b.stack(3020, 3000, PID, TID, &whole); }).1, 0);
+    // The switch or the sample is missing.
+    assert_eq!(recording(&inside(), |b| b.stack(3010, 3000, PID, TID, &whole)).1, 0);
+    // Program and core mixed up.
+    assert_eq!(recording(&inside(), |b| { b.switch(3000, 0, TID, 0, 0); b.stack(3010, 3000, PID, TID, &[SLEEP, CORE, START]); }).1, 0);
+    // Two files at the same place: whatever was there, we do not know it.
+    let mut two = inside();
+    two.loaded.push(Loaded { from: DLL & !0xffff, to: DLL + 0x1000, file: APP.into() });
+    let (r, _) = recording(&two, |b| { b.switch(3000, 0, TID, 0, 0); b.stack(3010, 3000, PID, TID, &[SLEEP, DLL, START]); });
+    assert_eq!(seen(&r)[0].2, files(&[("ntdll.dll", Windows)]));
+    // The same one twice is no contradiction.
+    let mut same = inside();
+    same.loaded.extend(inside().loaded);
+    let (r, _) = recording(&same, |b| { b.switch(3000, 0, TID, 0, 0); b.stack(3010, 3000, PID, TID, &[SLEEP, DLL, START]); });
+    assert!(seen(&r)[0].3);
+    // The same file for 32-bit programs: no names, so the file must do.
+    let mut small = inside();
+    small.loaded.push(Loaded { from: 0x7700_0000, to: 0x7710_0000, file: NTDLL.replace("System32", "SysWOW64") });
+    let mut p = |f: &str| if f.contains("SysWOW64") { Some(Windows) } else { part_of(f) };
+    let mut e = Etl::default();
+    e.buf(0, |b| { b.thread(1000, 3, PID, TID, ""); b.switch(3000, 0, TID, 0, 0); b.stack(3010, 3000, PID, TID, &[EXE, 0x7700_1234]); });
+    let mut r = read_with(&e.bytes(), &Known::default()).unwrap();
+    r.add_stacks(&e.bytes(), &small, &mut p).unwrap();
+    assert!(seen(&r)[0].3);
+}
+
+/// Cut anywhere and every byte changed: never a panic, and never a file that was not in there.
+#[test]
+fn damaged_ones() {
+    let mut e = Etl::default();
+    e.buf(0, |b| {
+        b.thread(1000, 3, PID, TID, "");
+        b.switch(2000, TID, 0, 5, 4);
+        b.switch(5000, 0, TID, 0, 0);
+        b.stack(5003, 5000, PID, TID, &[CORE]);
+        b.stack(5020, 5000, PID, TID, &[SLEEP, KB, EXE, START]);
+        b.sample(6000, EXE, TID);
+        b.stack(6001, 6000, PID, TID, &[EXE, START]);
+    });
+    let good = e.bytes();
+    let (mut read, mut found, mut wrong) = (0, 0, vec![]);
+    let mut check = |bytes: &[u8], what: String| {
+        let Ok(mut r) = read_with(bytes, &Known::default()) else { return };
+        let _ = r.add_stacks(bytes, &inside(), &mut part_of);
+        read += 1;
+        found += (r.trace.stacks.len() == 2) as u32;
+        // A changed address may lie in another of the program's files. But whatever claims to be whole must begin and end properly.
+        for s in seen(&r) {
+            if s.3 && s.2.last().is_none_or(|l| l.0 != "ntdll.dll") {
+                wrong.push(format!("{what}: {s:?}"));
+            }
+        }
+    };
+    for cut in (0..good.len().min(6000)).step_by(8) {
+        check(&good[..cut], format!("cut at {cut}"));
+    }
+    let used = good.iter().rposition(|b| *b != 0 && *b != 0xff).unwrap();
+    for at in 0..=used {
+        for bit in [0x01, 0x80, 0xff] {
+            let mut b = good.clone();
+            b[at] ^= bit;
+            check(&b, format!("byte {at} ^ {bit:x}"));
+        }
+    }
+    assert!(read > 1000 && found > read / 3, "{found} of {read}");
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
