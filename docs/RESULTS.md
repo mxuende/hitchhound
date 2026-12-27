@@ -192,3 +192,10 @@ Engine 2c8bf22, new recordings (Linux), 10 causes never used before, plus record
 * The mistakes: three times it said "the program itself" although a helper was busy with orders that nearly all came from another program; once "slow disk" for a virtual disk whose real disk was flooded.
 * The first kind is new: the engine learned something wrong from round 2. On the old round 2 it now makes that mistake 14 times (98.5% before, 96.4% now); the four old mistakes are gone.
 * The engine's author saw one of the invented worlds by accident in a list of running programs. It was replaced. Without everything that world contained: 322 of 326, and 3 innocents of 613.
+
+## 2026-12-27: the two known exams again with a newer engine (comparison only)
+Engine 77ea8f1. It has learned from both, so this proves nothing about new causes; round 4 will.
+
+* Round 2: named rightly 402 of 403, innocents 0 of 668, not sure 228 (34.1%).
+* Round 3: named rightly 419 of 420, innocents 0 of 750, not sure 215 (28.7%), own faults never blamed on others.
+* The same worlds without the planted culprit: 561 incidents, no false alarm.
