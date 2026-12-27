@@ -2,6 +2,7 @@
 # What is checked and how we know that every check can fail: docs/ROUGH.md. Started by hand.
 # Every check prints one line to the job log: CHECK name PASS|FAIL numbers.
 name: rough
+run-name: "rough${{ inputs.damage && format(', BROKEN ON PURPOSE: {0}', inputs.damage) || '' }}"
 
 on:
   workflow_dispatch:
