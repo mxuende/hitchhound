@@ -261,7 +261,7 @@ fn world(seed: u64, cause: &str) -> Case {
             for k in 0..n {
                 let q = s.process(["mail.exe", "chat.exe", "notes.exe"][k], false);
                 let (mine, next) = (if k + 1 == n { 1 } else { 5 + k }, if k == 0 { 4 } else { 4 + k });
-                s.thread(q, normal, t0 + (5 + 5 * k as u64) * MS, list(vec![Op::Lock(mine), Op::Cpu(100 * US), Op::Lock(next), Op::Cpu(100 * US), Op::Unlock(next), Op::Unlock(mine)]));
+                s.thread(q, normal, t0 + (5 + 5 * k as u64) * MS, list(vec![Op::Lock(mine), Op::Cpu(100 * US), Op::Lock(next), Op::Cpu(100 * US), Op::Unlock(next), Op::Unlock(mine), Op::Sleep(5_000 * MS)]));
             }
         }
         "flood with answers" => {

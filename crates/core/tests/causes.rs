@@ -356,3 +356,23 @@ fn a_helper_flooded_by_many_callers_that_all_wait_for_answers() {
     let v = flood_of_callers(false);
     assert!(v.sure == Unsure || name(&v.culprit) == "flood.exe", "{v:#?}");
 }
+
+/// The app shows a picture and waits for the graphics driver. The driver can only answer once dwm.exe has run,
+/// and dwm.exe gets no processor.
+#[test]
+fn a_driver_that_waits_for_a_starved_helper() {
+    let mut d = Draw::new(2);
+    let (app, dwm, hog) = (d.program("app.exe"), d.program("dwm.exe"), d.program("hog.exe"));
+    let hog2 = d.thread(hog);
+    let gpu = Waker::Driver(d.text("dxgkrnl.sys"));
+    d.run(0, dwm, 0.0, 0.5, WAIT).run(1, app, 0.0, 1.0, WAIT).run(0, hog, 0.5, 500.0, READY).run(1, hog2, 1.0, 600.0, READY);
+    d.woken_by(5.0, dwm, gpu).run(0, dwm, 500.0, 500.4, WAIT).woken_by(500.6, app, gpu).run(0, app, 500.6, 501.0, WAIT);
+    expect(&d.ask(app, 1.0, 500.6), "hog.exe", How::TookProcessor, Likely);
+    // without the starved helper nobody knows what the driver was waiting for
+    let mut d = Draw::new(2);
+    let (app, busy) = (d.program("app.exe"), d.program("busy.exe"));
+    let gpu = Waker::Driver(d.text("dxgkrnl.sys"));
+    d.run(1, app, 0.0, 1.0, WAIT).run(0, busy, 0.0, 600.0, READY).woken_by(500.6, app, gpu).run(1, app, 500.6, 501.0, WAIT);
+    let v = d.ask(app, 1.0, 500.6);
+    assert_eq!(v.sure, Unsure, "{v:#?}");
+}

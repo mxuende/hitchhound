@@ -425,12 +425,41 @@ impl<'a> Blame<'a> {
                 self.charge(n, NOBODY, len(a, b))
             }
             Outside::Device(m) => {
+                // The driver may have had to wait for a part of the system that got no processor.
+                if let Some((x, before, run, since)) = self.starved_helper(g0, tw) {
+                    self.guessing = was;
+                    let soft = std::mem::replace(&mut self.soft, true);
+                    self.ready(x, before, Some(run), since.max(a), run.a.min(b), at);
+                    (self.guessing, self.soft) = (true, soft);
+                    let rest = len(a, b) - len(since.max(a), run.a.min(b));
+                    self.lost_track(at, rest);
+                    self.guessing = was;
+                    return;
+                }
                 let n = self.step(at, Actor::Driver(m), How::SlowAnswer);
                 self.charge(n, NOBODY, len(a, b))
             }
             Outside::Unclear => self.lost_track(at, len(a, b)),
         }
         self.guessing = was;
+    }
+
+    /// Part of the system that ran just before `tw` and had been waiting for a processor for most of `g0..tw`:
+    /// the thread, its runs before and after, and since when it was ready.
+    fn starved_helper(&self, g0: Ns, tw: Ns) -> Option<(Th, Option<Run>, Run, Ns)> {
+        let ix = self.ix;
+        let half = tw.saturating_sub(g0) / 2;
+        let late = (0..ix.cpus.len()).flat_map(|c| ix.on_cpu(c, tw.saturating_sub(2 * MS).max(g0), tw)).filter(|r| r.a > g0 && r.a < tw && (self.passes_on(r.th) || ix.sort(r.th) == Sort::Kernel));
+        late.filter_map(|r| {
+            let me = &ix.threads[r.th as usize];
+            let k = me.runs.partition_point(|x| ix.runs[*x as usize].a < r.a);
+            let before = k.checked_sub(1).map(|k| ix.runs[me.runs[k] as usize]);
+            let since = match before {
+                Some(p) if p.end == End::Ready => p.b,
+                p => self.woken(r.th, p.map_or(ix.start, |p| p.b), r.a, p.map_or(ix.start, |p| p.a))?.t,
+            };
+            (r.a.saturating_sub(since.max(g0)) > half).then_some((r.th, before, *r, since))
+        }).min_by_key(|x| x.3)
     }
 
     /// `th` slept from `g0` to `tw`; we look at `a..b` of it.
