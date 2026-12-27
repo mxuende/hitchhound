@@ -13,6 +13,7 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | No innocent program blamed | ❌ secret exam 4 times in round 2 (9 in round 1); ❌ real Windows 2 of 152, both times our own program, changed since, to be repeated |
 | A program that froze itself is not blamed on others | ❌ secret exam 4 of 82 in round 2 (7 of 78 in round 1); ✅ real Windows 30 of 30 (second full run) |
 | "Not sure" in at most 20% | ❌ secret exam 34.6% in round 2 (17% in round 1); real Windows 31.6% |
+| Right for random people with random habits, not only for causes we thought of ([how](TESTPLAN.md#random-people-line-10)) | ⬜ 100 people |
 | Tells apart: clock, network, disk, another program | 🔧 measured on six machines |
 | Gaps in a recording make it less sure, never wrong | 🔧 |
 | Names the plug-in, input method or right-click add-on inside a program | 🔧 not built in; the experiment named 270 of 270 planted DLLs and never a wrong one in 822 freezes (docs/ETL.md); real add-ons not tried yet |
