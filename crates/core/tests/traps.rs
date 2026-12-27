@@ -781,3 +781,131 @@ fn a_middleman_that_ends_after_its_answer_was_not_dying() {
     d.wake(500.6, app, mid).run(0, app, 500.7, 503.0, WAIT).wake(550.0, mid, boss).run(2, mid, 550.1, 550.3, Off::Wait(Why::Exited));
     expect(&d.ask(app, 1.0, 502.0), "boss.exe", How::HeldLock, Likely);
 }
+
+// ---- pages from the disk: short memory, or just loading? ----
+
+const DLL: &str = "C:\\Program Files\\App\\big.dll";
+const OTHER: &str = "C:\\Program Files\\Other\\other.dll";
+
+/// app.exe waits 300 ms for pages of its own library; `free`: MB free of 16384.
+fn loading(free: Option<u64>, prepare: impl Fn(&mut Draw, Tid)) -> Verdict {
+    let mut d = Draw::new(4);
+    let app = d.program("app.exe");
+    let old = d.program("old.exe");
+    // the recording began long before
+    d.run(3, old, 0.0, 1.0, SLEEP);
+    prepare(&mut d, app);
+    d.loads(0, app, 1000.0, 50, 5.0, DLL).run(0, app, 1300.0, 1301.0, WAIT);
+    if let Some(f) = free {
+        d.free(f, 16384);
+    }
+    d.ask(app, 1000.0, 1301.0)
+}
+fn memory(v: &Verdict) -> bool {
+    matches!(v.culprit, Culprit::Memory { .. }) && v.sure != Unsure
+}
+
+#[test]
+fn a_program_that_starts_reads_its_own_files() {
+    // nobody looked how much memory was free; its first moment is in the recording
+    expect(&loading(None, |_, _| ()), "itself", How::OwnWait, Likely);
+    expect(&loading(Some(9000), |_, _| ()), "itself", How::OwnWait, Certain);
+    // even with hardly any memory free: what was never there cannot have been thrown out
+    let v = loading(Some(20), |_, _| ());
+    assert!(!memory(&v), "{v:#?}");
+}
+
+#[test]
+fn two_programs_that_start_together_are_no_short_memory() {
+    let two = |d: &mut Draw, _: Tid| {
+        let other = d.program("second.exe");
+        d.loads(1, other, 990.0, 60, 4.0, OTHER);
+    };
+    for free in [None, Some(9000), Some(1000), Some(20)] {
+        let v = loading(free, two);
+        assert!(!memory(&v), "{free:?}: {v:#?}");
+        expect_not(&v, "second.exe");
+    }
+    // three that have been there for long, and nobody looked how much was free: that may be short memory, or not
+    let v = loading(None, |d, app| {
+        for (c, n) in [(1, "second.exe"), (2, "third.exe")] {
+            let t = d.program(n);
+            d.run(c, t, 1.0 + c as f64, 2.0 + c as f64, SLEEP).loads(c, t, 990.0, 60, 4.0, OTHER);
+        }
+        d.run(0, app, 1.0, 2.0, WAIT);
+    });
+    assert_eq!(v.sure, Unsure, "{v:#?}");
+}
+
+#[test]
+fn a_start_while_the_virus_scanner_reads() {
+    let scan = |d: &mut Draw, _: Tid| {
+        let av = d.program("MsMpEng.exe");
+        d.run(2, av, 989.0, 990.0, IO);
+        for i in 0..80 {
+            d.disk(av, 990.0 + 4.0 * i as f64, 998.0 + 4.0 * i as f64, 2048);
+        }
+    };
+    for free in [None, Some(9000)] {
+        let v = loading(free, scan);
+        assert!(!memory(&v), "{free:?}: {v:#?}");
+    }
+    // The scanner looks at every page before the program gets it: no page wait, and the scanner ends it.
+    let mut d = Draw::new(4);
+    let (app, av) = (d.program("app.exe"), d.program("MsMpEng.exe"));
+    d.run(0, app, 0.0, 1.0, WAIT).wake(0.9, av, app).run(1, av, 0.95, 900.0, WAIT).wake(899.9, app, av).run(0, app, 900.0, 901.0, WAIT);
+    d.fault(app, 1.0, 900.0, Some(DLL)).disk(app, 898.0, 899.8, 4);
+    let v = d.ask(app, 0.0, 901.0);
+    assert!(name(&v.culprit) == "MsMpEng.exe", "{v:#?}");
+}
+
+#[test]
+fn short_memory_without_a_swap_file() {
+    // a program that had long been there has to fetch its own code again and again, and so do others
+    let old = |d: &mut Draw, app: Tid| {
+        let other = d.program("big.exe");
+        d.run(0, app, 1.0, 2.0, SLEEP).run(1, other, 1.0, 2.0, SLEEP).loads(1, other, 990.0, 60, 4.0, OTHER);
+    };
+    expect(&loading(Some(60), old), "memory", How::AteMemory, Likely);
+    for free in [None, Some(1000), Some(9000)] {
+        let v = loading(free, old);
+        assert!(!memory(&v), "{free:?}: {v:#?}");
+    }
+}
+
+#[test]
+fn a_file_on_a_computer_that_does_not_answer() {
+    // the only page that came during the freeze came from a share that is gone; before, some ordinary pages
+    let mut d = Draw::new(4);
+    let (app, other) = (d.program("notepad.exe"), d.program("other.exe"));
+    d.loads(0, app, 0.0, 5, 5.0, DLL).loads(1, other, 0.0, 40, 10.0, OTHER);
+    d.run(0, app, 40.0, 41.0, WAIT).fault(app, 41.0, 1600.0, Some("\\Device\\Mup\\gone\\share\\notes.txt")).interrupt(1600.0, app).run(0, app, 1600.1, 1602.0, WAIT);
+    let v = d.ask(app, 0.0, 1601.0);
+    assert!(v.culprit == Culprit::Network || v.sure == Unsure, "{v:#?}");
+    // the same without a name, and the disk had nothing to do for most of the time: whatever it was, no memory
+    let mut d = Draw::new(4);
+    let (app, other) = (d.program("notepad.exe"), d.program("other.exe"));
+    d.loads(1, other, 0.0, 40, 10.0, OTHER).run(0, app, 40.0, 41.0, WAIT).fault(app, 41.0, 1600.0, Some(DLL)).disk(app, 1595.0, 1599.9, 4);
+    d.interrupt(1600.0, app).run(0, app, 1600.1, 1602.0, WAIT);
+    let v = d.ask(app, 40.0, 1601.0);
+    assert_eq!(v.sure, Unsure, "{v:#?}");
+}
+
+#[test]
+fn the_disk_under_the_disk() {
+    // app.exe reads from a disk that is a file on another disk; flood.exe keeps the real one busy
+    let mut d = Draw::new(3);
+    let (app, flood) = (d.program("app.exe"), d.program("flood.exe"));
+    for i in 0..20 {
+        // so quick is it otherwise
+        let t = 10.0 * i as f64;
+        d.run(0, app, t, t + 0.5, IO).disk_on(7, app, t + 0.4, t + 1.0, 16, None).interrupt(t + 1.0, app);
+    }
+    d.run(1, flood, 290.0, 291.0, IO);
+    for i in 0..60 {
+        d.disk(flood, 291.0 + 10.0 * i as f64, 391.0 + 10.0 * i as f64, 4096);
+    }
+    d.run(0, app, 300.0, 301.0, IO).disk_on(7, app, 300.9, 900.0, 16, None).interrupt(900.0, app).run(0, app, 900.1, 902.0, WAIT);
+    let v = d.ask(app, 300.0, 901.0);
+    assert!(v.sure == Unsure || name(&v.culprit) == "flood.exe", "{v:#?}");
+}

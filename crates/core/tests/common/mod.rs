@@ -88,10 +88,28 @@ impl Draw {
         self.disk_file(tid, a, b, kb, None)
     }
     pub fn disk_file(&mut self, tid: Tid, a: f64, b: f64, kb: u32, file: Option<Str>) -> &mut Draw {
+        self.disk_on(1, tid, a, b, kb, file)
+    }
+    pub fn disk_on(&mut self, dev: u32, tid: Tid, a: f64, b: f64, kb: u32, file: Option<Str>) -> &mut Draw {
         let id = self.io;
         self.io += 1;
-        self.other.push(Event { t: ms(a), kind: Kind::IoStart { id, tid, dev: 1, bytes: kb * 1024, write: false, file } });
-        self.other.push(Event { t: ms(b), kind: Kind::IoDone { id, dev: 1 } });
+        self.other.push(Event { t: ms(a), kind: Kind::IoStart { id, tid, dev, bytes: kb * 1024, write: false, file } });
+        self.other.push(Event { t: ms(b), kind: Kind::IoDone { id, dev } });
+        self
+    }
+    /// The least free memory and all memory, in MB.
+    pub fn free(&mut self, free: u64, all: u64) -> &mut Draw {
+        self.trace.free = Some((free << 20, all << 20));
+        self
+    }
+    /// `tid` waits for a page of `file` again and again, `n` times from `t` on, 1 ms of work and `took` ms of waiting each.
+    pub fn loads(&mut self, cpu: u16, tid: Tid, t: f64, n: usize, took: f64, file: &str) -> &mut Draw {
+        for i in 0..n {
+            let t = t + i as f64 * (took + 1.0);
+            let f = self.text(file);
+            self.run(cpu, tid, t, t + 0.9, Off::Wait(Why::PageIn)).disk_file(tid, t + 0.9, t + 0.9 + took, 64, Some(f)).fault(tid, t + 0.9, t + 0.9 + took, Some(file));
+            self.interrupt(t + 0.9 + took, tid);
+        }
         self
     }
     pub fn fault(&mut self, tid: Tid, a: f64, b: f64, file: Option<&str>) -> &mut Draw {

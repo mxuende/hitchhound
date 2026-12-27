@@ -142,6 +142,8 @@ pub struct Sim {
     pub exact: bool,
     /// Sleeping looks like waiting for something with a time limit (as `thread::sleep` does on Windows).
     pub hazy_sleep: bool,
+    /// The file pages come from that are not in the swap file.
+    pub code: Option<Str>,
     threads: Vec<Thread>,
     cpus: Vec<Cpu>,
     ready: VecDeque<usize>,
@@ -166,7 +168,7 @@ impl Sim {
             linux: false,
             vague: false,
             exact: false,
-            hazy_sleep: false,
+            code: None, hazy_sleep: false,
             threads: vec![],
             cpus: (0..cpus).map(|_| Cpu::default()).collect(),
             ready: VecDeque::new(),
@@ -550,7 +552,7 @@ impl Sim {
         if self.threads[i].pending_io == 0 {
             if let Some((from, swap)) = self.threads[i].fault.take() {
                 let tid = self.threads[i].tid;
-                self.emit(Kind::HardFault { tid, took: self.now - from, file: swap.then_some(2) });
+                self.emit(Kind::HardFault { tid, took: self.now - from, file: if swap { Some(2) } else { self.code } });
             }
             self.hardware(i, Waker::Driver(if self.linux { 5 } else { 4 }));
         }

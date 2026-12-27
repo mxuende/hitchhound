@@ -46,7 +46,7 @@ fn server(ch: usize, dev: u32, lock: Option<usize>, extra: (Ns, Ns, Vec<Op>)) ->
     })
 }
 
-const CAUSES: [&str; 50] = [
+const CAUSES: [&str; 65] = [
     "high burst", "swarm of children", "hung window", "own window timer", "own sleeping worker", "tries again and again",
     "hog", "pinned hog", "disk flood", "lock asleep", "lock computing", "lock reading", "chain of locks", "long chain of locks", "flood with answers", "flood without answers",
     "flood that reads", "helper needs a lock", "slow helper", "sleepy helper", "own computing", "own sleep", "own reading", "own worker", "network", "network behind helper", "slow disk",
@@ -54,6 +54,11 @@ const CAUSES: [&str; 50] = [
     "own questions", "own questions at once", "own questions to a pool", "own questions to a resting helper", "own questions to a reading helper",
     "own questions through a helper", "own questions, a word on the way", "own questions, another thread asks", "every answer slow", "own huge order",
     "two locks", "poked, two locks", "poked, hung window", "poked, lock asleep", "poked, lock computing", "poked, own worker", "poked, chain of locks",
+    "others ask 2 times as often", "others ask 5 times as often", "others ask 10 times as often", "others ask 90 times as often",
+    "others ask 5 times as often, without answers", "others ask 90 times as often, without answers",
+    "others ask 10 times as often, at once", "others ask 90 times as often, at once",
+    "own questions, 2 times as many as others", "own questions, 5 times as many as others", "own questions, 10 times as many as others", "own questions, 90 times as many as others",
+    "memory without a swap file", "own files, plenty of memory", "own files, nobody looked at the memory",
 ];
 
 struct Case {
@@ -159,6 +164,14 @@ fn world(seed: u64, cause: &str) -> Case {
             s.thread(quiz, normal, start, server(q2, 0, None, (0, 0, vec![])));
         }
     }
+    // it shares the helper with somebody who asks more often or less often
+    let times = cause.split(' ').find_map(|w| w.parse::<u64>().ok()).unwrap_or(0);
+    let (many, each) = if cause.starts_with("others ask") {
+        let n = r.range(5, 60);
+        (n, (r.range(200, 500) * MS / n / (times + 1)).max(10 * US))
+    } else {
+        (many, each)
+    };
     let kb_each = if cause == "own questions to a reading helper" { 64 } else { 0 };
     let cost_each = if cause == "own questions through a helper" { 20 * US } else { each };
     // sometimes it was asked before, now and then
@@ -204,6 +217,7 @@ fn world(seed: u64, cause: &str) -> Case {
             "tries again and again" if bad => Some((0..40).flat_map(|_| [Op::Cpu(30 * US), Op::Sleep(10 * MS)]).collect()),
             "network" if bad => Some(vec![Op::Net(r.range(120, 400) * MS)]),
             "memory" if bad => Some((0..900).map(|k| if k % 8 == 0 { Op::Cpu(200 * US) } else { Op::Fault { swap: k % 3 != 0 } }).collect()),
+            "memory without a swap file" | "own files, plenty of memory" | "own files, nobody looked at the memory" if bad => Some((0..900).map(|k| if k % 8 == 0 { Op::Cpu(200 * US) } else { Op::Fault { swap: false } }).collect()),
             "driver" if bad && hurt < 1 => {
                 hurt += 1;
                 Some(vec![Op::DriverHere(r.range(120, 300) * MS), Op::Cpu(2 * MS)])
@@ -218,8 +232,8 @@ fn world(seed: u64, cause: &str) -> Case {
                 Some((0..n).map(|_| Op::Send { to: q1, cost: cost_each, kb: 0, reply: true }).chain((0..n).flat_map(|_| [Op::Await, Op::Cpu(5 * US)])).collect())
             }
             "own questions, another thread asks" if bad => Some(vec![Op::Send { to: relay, cost: many * US, kb: 0, reply: true }, Op::Await]),
-            w if w.starts_with("own questions") && bad => Some((0..many).flat_map(|_| [Op::Send { to: q1, cost: cost_each, kb: kb_each, reply: true }, Op::Await, Op::Cpu(5 * US)]).collect()),
-            w if w.starts_with("own questions") && known && n % 5 == 0 => Some(vec![Op::Send { to: q1, cost: cost_each, kb: kb_each, reply: true }, Op::Await]),
+            w if (w.starts_with("own questions") || w.starts_with("others ask")) && bad => Some((0..many).flat_map(|_| [Op::Send { to: q1, cost: cost_each, kb: kb_each, reply: true }, Op::Await, Op::Cpu(5 * US)]).collect()),
+            w if (w.starts_with("own questions") || w.starts_with("others ask")) && known && n % 5 == 0 => Some(vec![Op::Send { to: q1, cost: cost_each, kb: kb_each, reply: true }, Op::Await]),
             _ => None,
         };
         let step = special.unwrap_or_else(|| match n % 4 {
@@ -265,14 +279,15 @@ fn world(seed: u64, cause: &str) -> Case {
         let p = s.process(name, false);
         let mut plan: Vec<Op> = vec![];
         let (load, uses1) = (r.range(200, 9000), r.chance(50));
-        let mem = cause == "memory" && r.chance(60);
+        let mem = (cause.starts_with("memory") || cause.starts_with("own files")) && r.chance(60);
+        let swap = cause == "memory";
         s.thread(p, normal - r.range(0, 1) as i16, start + r.range(0, 50) * MS, Box::new(move |r, now, _| {
             if let Some(op) = plan.pop() {
                 return op;
             }
             plan.push(Op::Sleep(r.range(20, 150) * MS));
             if mem && now >= t0 && now < t0 + d {
-                plan.extend((0..10).map(|_| Op::Fault { swap: true }));
+                plan.extend((0..10).map(|_| Op::Fault { swap }));
             }
             match r.range(0, 9) {
                 0..=2 => plan.push(Op::Read { dev: 0, kb: 64, n: 1 }),
@@ -324,6 +339,10 @@ fn world(seed: u64, cause: &str) -> Case {
         Box::new(move |r, now, m| if std::mem::take(&mut first) { hello } else { rest(r, now, m) })
     };
 
+    if cause.contains("memory") && r.chance(70) {
+        s.trace.strings.push(r.pick(&["C:\\Program Files\\App\\big.dll", "C:\\Program Files\\App\\data.bin"]).into());
+        s.code = Some(s.trace.strings.len() as u32 - 1);
+    }
     // the planted cause
     let bad = "culprit.exe";
     let p = s.process(bad, false);
@@ -415,7 +434,32 @@ fn world(seed: u64, cause: &str) -> Case {
         "helper needs a lock" => drop(s.thread(p, normal, t0, list(vec![Op::Lock(3), Op::Sleep(d), Op::Unlock(3)]))),
         "slow helper" | "sleepy helper" => truth = "service.exe",
         "own computing" | "own sleep" | "own reading" | "own worker" | "own sleeping worker" | "own window timer" | "own huge order" => truth = "itself",
-        c if c.starts_with("own questions") => truth = "itself",
+        c if c.starts_with("others ask") => {
+            let ask = Op::Send { to: q1, cost: each, kb: 0, reply: true };
+            if c.ends_with("without answers") {
+                // it just hands over one order after the other
+                let tell = Op::Send { to: q1, cost: each, kb: 0, reply: false };
+                let mut k = 0;
+                s.thread(p, normal, t0, Box::new(move |_, now, _| {
+                    k += 1;
+                    // first a pile, then as many as are worked off
+                    if now >= end { Op::Exit } else if k <= times || k % 2 == 0 { tell } else { Op::Sleep(each) }
+                }));
+            } else if c.ends_with("at once") {
+                s.thread(p, normal, t0, repeat((0..times).map(|_| ask).chain((0..times).map(|_| Op::Await)).collect(), end));
+            } else {
+                for k in 0..times {
+                    let pid = more(&mut s, k);
+                    s.thread(pid, normal, t0 + jitter(&mut r), repeat(vec![ask, Op::Await, Op::Cpu(5 * US)], end));
+                }
+            }
+        }
+        c if c.starts_with("own questions") => {
+            truth = "itself";
+            if times > 0 {
+                s.thread(p, normal, t0, repeat(vec![Op::Send { to: q1, cost: each, kb: 0, reply: true }, Op::Await, Op::Sleep(times * each)], end));
+            }
+        }
         "every answer slow" => truth = "answers.exe",
         "network" | "network behind helper" => truth = "network",
         "slow disk" => {
@@ -423,6 +467,15 @@ fn world(seed: u64, cause: &str) -> Case {
             truth = "slow disk";
         }
         "memory" => truth = "memory",
+        "memory without a swap file" => {
+            s.trace.free = Some((40 << 20, 8 << 30));
+            truth = "memory";
+        }
+        "own files, plenty of memory" => {
+            s.trace.free = Some((3 << 30, 8 << 30));
+            truth = "itself";
+        }
+        "own files, nobody looked at the memory" => truth = "itself",
         "driver" => truth = "driver nvlddmkm.sys",
         "writes by a kernel worker" => {
             let k = s.process("kworker/u8:3", true);
@@ -467,6 +520,12 @@ fn world(seed: u64, cause: &str) -> Case {
         // which hardware ended the wait is not in the recording
         "network" | "network behind helper" => !s.exact,
         // it works for long after our own question: a slow helper or a huge order?
+        // a third of the work is a third of the time: that may well stay open
+        c if times == 2 && c.contains("times as") => true,
+        // pages of a library: thrown out before, or read for the first time?
+        "own files, nobody looked at the memory" => true,
+        // orders that find the helper busy and want no answer leave no trace at all
+        c if c.starts_with("others") && c.ends_with("without answers") => true,
         "slow helper" | "hung window" | "sleepy helper" | "every answer slow" | "own huge order" => true,
         _ => false,
     };

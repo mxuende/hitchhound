@@ -24,15 +24,19 @@ Every moment is charged to exactly one name. Processes of the same program count
 | kept a helper busy | the helper answered this program at least four times and at least three times as often as any other customer, or three times while we waited for one answer. A customer whose questions usually take a moment is not charged for more than a few times that |
 | flooded the disk | our own request was open, and requests of this program filled the queue. If the disk's speed is unknown, the disk must have worked the queue off steadily |
 | slow disk | our request took more than five times as long as all open requests together can explain, and others had no more than 4 MB on the way to that disk: a disk with a full cache is many times slower than before |
-| memory | pages were read back from swap space, or at least two other programs lost time to pages coming back. One page without a file name proves nothing |
+| memory | pages were read back from swap space, or pages of ordinary files were read although the program had long been running and hardly any memory was free (see below) |
 | network | the recording says that a network driver ended the wait, no program on this computer that had itself just been reached through the network was running at that moment, and the processors were not full meanwhile (a sender on this computer may have waited for one) |
 | driver | a driver routine sat on the processor. A wait that merely ended through a device driver is `Unsure`, unless a part of the system or another thread of the frozen program ran just before and had been kept from the processor for most of the wait; then whoever kept it is charged |
 | itself | it computed, read its own files, slept with a plain sleep, or got many answers of the same helper during the stall and no single one took most of the time: many answers are many questions, whichever thread of the helper gave them |
 
 ## What is never taken as proof
 * **A wait that ran into a time limit.** On Windows a sleep made with a timer object and a vain wait for a dead server look the same.
-* **Many short sleeps in a row.** The program looks again and again for something that leaves no trace, such as a file somebody has open.
-* **Being poked.** If a program wakes the frozen thread again and again and the thread goes straight back to waiting, the pokes did not end the wait.
+* **Many short sleeps in a row.** The program looks again and again for something that leaves no trace, such as a file somebody has open. (Short sleeps of a helper that belong to our many questions are not that.)
+* **Being poked.** A window that waits for another one wakes up for every message, answers it and goes on with the same wait. The wait is taken as one if whoever ended it had been asked before it began, or if everybody in between was answered and the one who ended it did one and the same thing all the time. First one lock and then the next looks much the same; where the two cannot be told apart the answer is `Unsure`.
+* **Pages of a program's own files.** Every program that starts reads its files page by page, and two that start together do so at the same time. That is no short memory.
+* **A page that came late although the disk had nothing to do.** Something held it up on its way, a virus scanner or a dead network drive. The engine follows whoever ended the wait.
+* **A slow disk while another disk was busy.** The slow one may be a file on the other one.
+* **Wake-ups there and back.** Questions and answers look like pokes that are answered. It counts who began: the first question finds a helper that had been waiting for longer.
 * **Being ended.** If a thread is woken and does next to nothing until it exits within 200 ms, somebody closed the program. That says nothing about why it hung. The same goes for a recording that ends before the thread has done anything.
 * **The system as the culprit at the disk.** Kernel workers write what programs left behind. If exactly one program set the worker to work, that program is named, otherwise nobody.
 * **csrss.exe, dwm.exe and the like.** They pass on what the clock, the mouse or the screen says. The engine looks at what they were waiting for. They never count as customers of a helper either.
@@ -40,6 +44,14 @@ Every moment is charged to exactly one name. Processes of the same program count
 * **A thread below a driver routine.** While the routine runs the thread stands still, so the wake-up was the driver's.
 * **Ourselves.** Hitchhound asks windows whether they are alive, and nobody ever waits for it. It is never given as the answer, whether known by its name or by its process number (`explain_for`), and a chain that leads through it ends in "not sure".
 * **Some interrupt or other.** If the recording does not say which hardware ended a wait, a network routine that ran at that moment may have been a coincidence.
+
+## Whose questions kept a helper busy
+If the frozen program got many answers during the stall, the question is who ordered most of the helper's work. The time before each answer belongs to the one who got it, the frozen program included; so whoever asked ten times as often pays ten times as much. This holds in both directions and is tested with 2, 5, 10 and 90 times as many questions, evenly and all at once.
+
+At least five processes of one program that a second program has just started count as one party with it.
+
+## When memory counts as short
+Only if the recording says how much was free (`Trace.free`), or if swap space was read. Short: at most three times the amount at which Windows itself reports low memory (32 MB for every 4 GB, at most 64 MB), so 192 MB on a computer with 16 GB. Plenty: a tenth of all memory or more. In between, or if nobody looked, page reads give `Unsure`, unless the program has only just started. Measured on real Windows with 16 GB: 0 MB in nine real shortages, 180 MB in one; 13.4 to 14.9 GB while programs were starting.
 
 ## Missing events
 Some gaps prove themselves: a thread goes on after a wait without having been woken, is woken twice in a row, seems to run in two places, wakes somebody while it is not running, or leaves a processor it never entered. The time around such a gap counts as unknown. The verdict is `Unsure` if
@@ -67,6 +79,8 @@ These limits were chosen by hand and checked on invented and practice recordings
 ## What it cannot do
 * Say who has a file open or who never answered, if nothing in the recording shows it.
 * Tell a slow helper from a huge order.
+* Tell one lock after the other from one wait that was interrupted, if nobody is woken in between.
+* See orders that want no answer while the helper is busy anyway: they leave no trace.
 * Notice a loss that leaves no trace, for example when all events of one processor are missing for a while and its story fits together again afterwards.
 * Name the program that uses up the memory; it only says that memory was short.
 
@@ -74,6 +88,6 @@ These limits were chosen by hand and checked on invented and practice recordings
 Drivers and interrupts are sorted into network, disk, clock and other by their file names (`kind_of` in `src/blame.rs`). Kernel threads are recognised in `src/index.rs`, the parts that only pass things on in `PASSERS`. An unknown driver counts as "other", which makes the answer more careful, never bolder.
 
 ## Tests
-`tests/causes.rs` draws one small recording per cause, `tests/traps.rs` one per way to be misled. `tests/worlds.rs` simulates a small computer with 42 planted causes and random innocent programs around them. To play more or other worlds:
+`tests/causes.rs` draws one small recording per cause, `tests/traps.rs` one per way to be misled. `tests/worlds.rs` simulates a small computer with 65 planted causes and random innocent programs around them. To play more or other worlds:
 
     WORLDS=40 SEED=7 cargo test --release -p lagcam-core --test worlds planted -- --nocapture
