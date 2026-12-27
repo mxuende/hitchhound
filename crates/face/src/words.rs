@@ -195,18 +195,33 @@ pub fn between(h: &Hiccup) -> Vec<&str> {
     out
 }
 
-/// What we did see when we do not know who did it.
-pub fn observed(how: How, lang: Lang) -> &'static str {
+/// What was going on, without saying who did it. `None`: no useful clue.
+pub fn seen(how: How, lang: Lang) -> Option<&'static str> {
+    Some(match how {
+        How::TookProcessor => lang.pick("当时处理器一直没空下来", "the processor had no time to spare"),
+        How::FloodedDisk => lang.pick("当时硬盘特别忙", "the disk was very busy"),
+        How::HeldLock => lang.pick("它在等别人放手", "it was waiting for something in use"),
+        How::KeptHelperBusy | How::SlowAnswer => lang.pick("它在等别人回话", "it was waiting for an answer"),
+        How::AteMemory => lang.pick("当时内存很紧张", "memory was short"),
+        How::DriverHeldCpu => lang.pick("当时处理器被硬件占着", "some hardware kept the processor busy"),
+        How::OwnWork => lang.pick("它自己一直在忙", "it was busy itself"),
+        How::OwnWait => lang.pick("它停着没动", "it stood still"),
+        How::Unknown => return None,
+    })
+}
+
+/// The question that stayed open, to go with `seen`.
+pub fn missing(how: How, lang: Lang) -> &'static str {
     match how {
-        How::TookProcessor => lang.pick("只看到当时处理器一直没空下来", "We only saw that the processor had no time to spare"),
-        How::FloodedDisk => lang.pick("只看到当时硬盘特别忙", "We only saw that the disk was very busy"),
-        How::HeldLock => lang.pick("只看到它在等别人放手", "We only saw that it was waiting for something in use"),
-        How::KeptHelperBusy | How::SlowAnswer => lang.pick("只看到它在等别人回话", "We only saw that it was waiting for an answer"),
-        How::AteMemory => lang.pick("只看到当时内存很紧张", "We only saw that memory was short"),
-        How::DriverHeldCpu => lang.pick("只看到当时处理器被硬件占着", "We only saw that some hardware kept the processor busy"),
-        How::OwnWork => lang.pick("只看到它自己一直在忙", "We only saw that it was busy itself"),
-        How::OwnWait => lang.pick("只看到它停着没动", "We only saw that it stood still"),
-        How::Unknown => lang.pick("当时没留下有用的线索", "There were no useful clues"),
+        How::TookProcessor => lang.pick("是谁让处理器忙成这样", "Who kept the processor so busy"),
+        How::FloodedDisk => lang.pick("是谁让硬盘忙成这样", "Who kept the disk so busy"),
+        How::HeldLock => lang.pick("它要用的东西在谁手里", "Who was using what it needed"),
+        How::KeptHelperBusy | How::SlowAnswer => lang.pick("它在等谁，对方又为什么没回话", "Whose answer it was waiting for, and why none came"),
+        How::AteMemory => lang.pick("是谁把内存用掉了", "Who used up the memory"),
+        How::DriverHeldCpu => lang.pick("是哪个硬件", "Which hardware it was"),
+        How::OwnWork => lang.pick("它是在忙自己的事，还是在替别人干活", "Whether it was busy for itself or for somebody else"),
+        How::OwnWait => lang.pick("它停下来等什么", "What it was waiting for"),
+        How::Unknown => lang.pick("它为什么停下来", "Why it stopped"),
     }
 }
 
@@ -217,10 +232,11 @@ pub fn explain(h: &Hiccup, lang: Lang) -> String {
     let sure = sure(h);
     let me = victim(h, lang);
     if sure == Sure::Unsure {
-        let seen = observed(v.how, lang);
-        return match zh {
-            true => format!("没查清是谁干的，所以不点名。{seen}。"),
-            false => format!("We could not tell who did it, so we name nobody. {seen}."),
+        return match (seen(v.how, lang), zh) {
+            (Some(s), true) => format!("没查清是谁干的，所以不点名。只看到{s}。"),
+            (Some(s), false) => format!("We could not tell who did it, so we name nobody. We only saw that {s}."),
+            (None, true) => "没查清是谁干的，所以不点名。当时没留下有用的线索。".into(),
+            (None, false) => "We could not tell who did it, so we name nobody. There were no useful clues.".into(),
         };
     }
     let likely = sure == Sure::Likely;
@@ -340,6 +356,17 @@ pub fn mute_label(h: &Hiccup, lang: Lang) -> &'static str {
     }
 }
 
+/// What the icon says when the mouse rests on it. Dates, not "today": Windows keeps the text for days.
+pub fn tip(last: Option<&Hiccup>, lang: Lang) -> String {
+    let watching = menu(lang).watching;
+    let Some(h) = last else { return format!("{watching}\n{}", menu(lang).nothing_yet) };
+    let (day, clock) = (when::day_name(when::day_of(h.at), when::day_of(h.at), lang), when::clock(h.at));
+    match lang {
+        Lang::Zh => format!("{watching}\n上次卡住：{day} {clock}"),
+        Lang::En => format!("{watching}\nLast freeze: {day}, {clock}"),
+    }
+}
+
 /// Everything the menu of the tray icon says.
 #[derive(Clone, Copy, Debug)]
 pub struct Menu {
@@ -376,7 +403,7 @@ pub fn menu(lang: Lang) -> Menu {
             watching: "正在留意卡顿",
             paused: "已暂停，不会记录",
             nothing_yet: "还没卡过",
-            needs_admin: "接下来 Windows 会问你是否允许，请点“是”。Windows 只让管理员看到各个程序在互相等谁，不允许就查不出是谁卡的。记录只留在这台电脑上。",
+            needs_admin: "电脑卡住时，告诉你是谁干的。\n\n接下来 Windows 会问你是否允许，请点“是”：只有管理员才能看到各个软件在互相等谁。\n\n记录只留在这台电脑上，从不联网。哪天不想要了，在“设置 > 应用”里就能卸载。",
             cannot_record: "没能开始记录，现在查不出是谁卡的",
         },
         Lang::En => Menu {
@@ -391,7 +418,7 @@ pub fn menu(lang: Lang) -> Menu {
             watching: "Watching for freezes",
             paused: "Paused, nothing is recorded",
             nothing_yet: "No freezes yet",
-            needs_admin: "Windows will now ask for permission. Please choose Yes. Windows only lets an administrator see which program is waiting for which, and without that we cannot tell who caused a freeze. The recording stays on this computer.",
+            needs_admin: "Tells you who did it when your computer freezes.\n\nWindows will now ask for permission. Please choose Yes: only an administrator can see which program is waiting for which.\n\nThe records stay on this computer, and nothing is ever sent anywhere. To remove it, go to Settings > Apps.",
             cannot_record: "Could not start recording, so we cannot tell who causes freezes",
         },
     }
@@ -568,6 +595,12 @@ pub(crate) mod tests {
         for lang in [Lang::Zh, Lang::En] {
             let text = format!("{:?}", menu(lang));
             assert!(!text.contains("\"\""), "{text}");
+            // Windows cuts what the icon says after 127 characters; the name of the program and a new line come first.
+            let h = hiccup(LONG, program(LONG), How::HeldLock, Sure::Certain, &[]);
+            for t in [tip(None, lang), tip(Some(&h), lang)] {
+                assert!(t.lines().count() == 2 && t.encode_utf16().count() < 100, "{t}");
+            }
+            assert!(tip(Some(&h), lang).contains(lang.pick("12 月 26 日 14:32", "26 December, 14:32")), "{}", tip(Some(&h), lang));
         }
     }
 }

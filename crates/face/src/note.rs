@@ -277,12 +277,13 @@ unsafe fn layout(hwnd: Handle, w: &Window, dpi: u32) {
     let (a, h) = measure(3, 0);
     let (b, h2) = measure(4, 0);
     let tall = h.max(h2) + px(14.0);
-    let (a, b, gap) = (if a > 0 { a + px(28.0) } else { 0 }, b + px(28.0), px(8.0));
+    let grown = |n: i32| if n > 0 { n + px(28.0) } else { 0 };
+    let (a, b, gap) = (grown(a), grown(b), px(8.0));
     let side_by_side = a + gap + b <= inner;
     if a > 0 {
         put(3, pad, y, a.min(inner), tall);
     }
-    match (a > 0, side_by_side) {
+    match (a > 0 && b > 0, side_by_side) {
         (true, true) => put(4, pad + a + gap, y, b, tall),
         (true, false) => {
             y += tall + gap;

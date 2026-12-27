@@ -1,0 +1,62 @@
+# The small note on real Windows: does it leave the keyboard alone, stay away from full-screen programs, answer to
+# mouse and keys, fit its text, leave nothing in memory. Started by hand. The pictures are kept for a week.
+name: note
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: note
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  note:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+      - name: Build
+        timeout-minutes: 6
+        run: |
+          mkdir -p pictures
+          cargo test --locked -p lagcam-face --test note_window --no-run
+      - name: Can it be read
+        timeout-minutes: 2
+        run: NOTE_PICTURES=pictures timeout 90 cargo test --locked -p lagcam-face --test note_window read -- --ignored --nocapture
+      - name: Does it behave
+        if: always()
+        timeout-minutes: 3
+        run: timeout 150 cargo test --locked -p lagcam-face --test note_window behaves -- --ignored --nocapture
+      - name: Pictures
+        if: always()
+        timeout-minutes: 1
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          Get-ChildItem pictures/*.bmp | ForEach-Object {
+            $b = [System.Drawing.Image]::FromFile($_.FullName)
+            $b.Save(($_.FullName -replace 'bmp$', 'png'), [System.Drawing.Imaging.ImageFormat]::Png)
+            $b.Dispose()
+          }
+          Remove-Item pictures/*.bmp
+          Get-ChildItem pictures | Select-Object Name, Length
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        timeout-minutes: 2
+        with:
+          name: note-pictures
+          path: pictures/*.png
+          retention-days: 7

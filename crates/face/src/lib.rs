@@ -12,7 +12,7 @@ pub mod words;
 use lagcam_core::model::Verdict;
 
 /// The product name lives here and nowhere else.
-pub const PRODUCT: &str = "LagCam";
+pub const PRODUCT: &str = "Hitchhound";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
@@ -58,6 +58,25 @@ pub struct Report<'a> {
     pub lang: Lang,
 }
 
+/// What the page should say about the recording itself.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Watch {
+    /// When we were installed (local time, same clock as `Hiccup::at`).
+    pub since: Option<i64>,
+    pub state: State,
+    /// Made-up data for pictures: the page says so in plain sight.
+    pub example: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum State {
+    #[default]
+    Watching,
+    Paused,
+    /// Recording could not start or was stopped by something else.
+    Broken,
+}
+
 /// Something this program can do for the user with one click. All of them can be undone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
@@ -76,6 +95,7 @@ pub struct Note {
     pub body: String,
     /// Button text and what it does. `None` in the second place means "open the page at its advice".
     pub action: Option<(String, Option<Act>)>,
+    /// Empty: no such button.
     pub mute: String,
     /// Spoken name of the close button, which only shows a cross.
     pub close: String,
@@ -108,5 +128,19 @@ pub fn note_for(h: &Hiccup, lang: Lang, can_do: &[Act]) -> Note {
         action: done.or_else(|| (!tips.is_empty()).then(read)),
         mute: words::mute_label(h, lang).to_string(),
         close: lang.pick("关闭", "Close").to_string(),
+    }
+}
+
+/// The first thing a new user sees, once, right after installing. `OpenAdvice` leads to an example on the page.
+pub fn hello(lang: Lang, notes_per_day: usize) -> Note {
+    Note {
+        title: lang.pick("好了，开始替你留意了", "All set, we are watching now").into(),
+        body: match lang {
+            Lang::Zh => format!("电脑卡住时，有把握说出是谁干的，就在这里告诉你，一天最多 {notes_per_day} 次。平时不出声，没消息就是好消息。记录只留在这台电脑上。"),
+            Lang::En => format!("When the computer freezes and we can say who did it, a note here tells you, at most {notes_per_day} times a day. Otherwise we keep quiet: no news is good news. Nothing leaves this computer."),
+        },
+        action: Some((lang.pick("看个例子", "Show me an example").into(), None)),
+        mute: String::new(),
+        close: lang.pick("关闭", "Close").into(),
     }
 }
