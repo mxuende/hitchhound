@@ -408,7 +408,10 @@ impl Watch {
                 let after = number(&l, "", "verdict_after_ms");
                 sum.slowest = sum.slowest.max(after);
                 if after > 2000 {
-                    println!("  slow {what}: {after} ms, saved after {} ms, helper took {} ms, file {} KB", number(&l, "", "saved_ms"), number(&l, "", "helper_ms"), number(&l, "", "file_bytes") >> 10);
+                    // where the time went: a list such as [12,30,80] is cut out as it stands
+                    let steps = l.find("\"steps_ms\":").map_or("", |a| &l[a + 11..a + 11 + l[a + 11..].find(']').map_or(0, |n| n + 1)]);
+                    let n = |k: &str| number(&l, "", k);
+                    println!("  slow {what}: {after} ms; looked after {} ms, saved in {} ms, helper {} ms (processor {} ms, who/read/parse {steps}), file {} KB", n("look_after_ms"), n("saved_ms"), n("helper_ms"), n("helper_cpu_ms"), n("file_bytes") >> 10);
                 }
                 judge(&l, &t.who)
             }

@@ -97,7 +97,7 @@ fn basic(s: &mut Stage, r: &mut Report) {
     v.grow_up();
     println!("  in front: {}", v.front());
     let sum = rounds(s, &w, &mut v, &CAUSES, 3, 700, "basic");
-    r.check("basic-every-freeze-answered", sum.silent == 0, sum.text());
+    r.check("basic-every-freeze-answered", sum.silent == 0 && sum.wrong == 0, sum.text());
     r.check("basic-right-names", sum.wrong == 0 && sum.right >= 8, sum.text());
     clean_end(s, r, "basic-clean-end", w);
 
@@ -719,7 +719,7 @@ fn long(s: &mut Stage, r: &mut Report) {
 
     r.step("how short may a freeze be and still be noticed");
     let mut heard = String::new();
-    let mut last = 0;
+    let mut all = true;
     for ms in [250u64, 300, 400, 500, 600] {
         let mut sum = Sum::default();
         for _ in 0..3 {
@@ -727,10 +727,10 @@ fn long(s: &mut Stage, r: &mut Report) {
             w.said(&t, 3000, &mut sum, "short");
             sleep(800);
         }
-        last = sum.answered();
-        heard += &format!("{ms} ms: {last} of 3 (wrong {}); ", sum.wrong);
+        all &= sum.wrong == 0 && (ms < 400 || sum.answered() == 3);
+        heard += &format!("{ms} ms: {} of 3 (wrong {}); ", sum.answered(), sum.wrong);
     }
-    r.check("short-freezes", last == 3, heard);
+    r.check("short-freezes", all, heard);
 
     r.step("thirty freezes in a row");
     let before = usage(w.p.pid).unwrap_or_default();
@@ -745,6 +745,8 @@ fn long(s: &mut Stage, r: &mut Report) {
         w.said(t, 0, &mut sum, if *k == 0 { "row sleep" } else { "row held" });
     }
     let after = usage(w.p.pid).unwrap_or_default();
+    let own: Vec<String> = w.lines().iter().filter(|l| l.contains("\"t\":\"stall\"")).filter_map(|l| Some(l[l.find("\"threads_handles_kb\":")? + 21..].split(']').next()?.to_string() + "]")).collect();
+    println!("  threads, handles, private KB of the program itself: {}", own.iter().step_by(5).cloned().collect::<Vec<_>>().join(" "));
     if sum.answered() < 10 {
         w.digest(25);
     }
