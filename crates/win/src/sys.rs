@@ -11,7 +11,8 @@ use windows_sys::Win32::System::Diagnostics::Debug::CheckRemoteDebuggerPresent;
 use windows_sys::Win32::System::Power::{CallNtPowerInformation, SystemExecutionState, ES_DISPLAY_REQUIRED};
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
-use windows_sys::Win32::System::ProcessStatus::{K32EmptyWorkingSet, K32EnumProcessModules};
+use windows_sys::Win32::System::Memory::*;
+use windows_sys::Win32::System::ProcessStatus::*;
 use windows_sys::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount, GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
@@ -204,6 +205,40 @@ pub fn free_bytes(file: &str) -> Option<u64> {
 pub fn open_process(pid: u32, access: u32) -> Option<Handle> {
     let h = unsafe { OpenProcess(access, 0, pid) };
     (!h.is_null()).then_some(Handle(h))
+}
+
+/// KB of our own memory: all of it, what the heap holds, and what of that is in use.
+pub fn own_memory_kb() -> [u64; 3] {
+    unsafe {
+        let mut c: PROCESS_MEMORY_COUNTERS_EX = zeroed();
+        K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c as *mut _ as *mut _, size_of_val(&c) as u32);
+        let (mut held, mut used) = (0u64, 0u64);
+        let heap = GetProcessHeap();
+        if HeapLock(heap) != 0 {
+            let mut e: PROCESS_HEAP_ENTRY = zeroed();
+            for _ in 0..200_000 {
+                if HeapWalk(heap, &mut e) == 0 {
+                    break;
+                }
+                if e.wFlags & 1 != 0 {
+                    held += e.Anonymous.Region.dwCommittedSize as u64; // PROCESS_HEAP_REGION
+                } else if e.wFlags & 4 != 0 {
+                    used += e.cbData as u64 + e.cbOverhead as u64; // PROCESS_HEAP_ENTRY_BUSY
+                }
+            }
+            HeapUnlock(heap);
+        }
+        [c.PrivateUsage as u64, held, used].map(|b| b >> 10)
+    }
+}
+
+/// Windows keeps freed memory for us in case we want it again soon. We do not.
+pub fn give_back() {
+    let how = [1u32, 0]; // HEAP_OPTIMIZE_RESOURCES_INFORMATION: version, flags
+    unsafe {
+        HeapSetInformation(null_mut(), HeapOptimizeResources, how.as_ptr() as *const c_void, size_of_val(&how));
+        HeapCompact(GetProcessHeap(), 0);
+    }
 }
 
 pub fn open_thread(tid: u32) -> Option<Handle> {
