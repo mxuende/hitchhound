@@ -1,0 +1,358 @@
+//! Small wrappers around Windows calls.
+use std::ffi::c_void;
+use std::mem::{size_of, zeroed};
+use std::ptr::{null, null_mut};
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Security::*;
+use windows_sys::Win32::Storage::FileSystem::*;
+use windows_sys::Win32::System::Diagnostics::Etw::*;
+use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
+use windows_sys::Win32::System::Performance::*;
+use windows_sys::Win32::System::ProcessStatus::*;
+use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+pub fn text(w: &[u16]) -> String {
+    String::from_utf16_lossy(&w[..w.iter().position(|c| *c == 0).unwrap_or(w.len())])
+}
+pub fn qpc() -> u64 {
+    let mut n = 0;
+    unsafe { QueryPerformanceCounter(&mut n) };
+    n as u64
+}
+pub fn freq() -> u64 {
+    let mut n = 0;
+    unsafe { QueryPerformanceFrequency(&mut n) };
+    n as u64
+}
+pub fn ms(ticks: u64) -> u64 {
+    (ticks as u128 * 1000 / freq() as u128) as u64
+}
+pub fn sleep(ms: u64) {
+    std::thread::sleep(std::time::Duration::from_millis(ms));
+}
+pub fn error() -> u32 {
+    unsafe { GetLastError() }
+}
+
+pub struct Handle(pub HANDLE);
+unsafe impl Send for Handle {}
+unsafe impl Sync for Handle {}
+impl Drop for Handle {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Proc {
+    pub pid: u32,
+    pub parent: u32,
+    pub name: String,
+}
+
+pub fn processes() -> Vec<Proc> {
+    let mut out = vec![];
+    unsafe {
+        let snap = Handle(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+        let mut p: PROCESSENTRY32W = zeroed();
+        p.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(snap.0, &mut p);
+        while more != 0 {
+            out.push(Proc { pid: p.th32ProcessID, parent: p.th32ParentProcessID, name: text(&p.szExeFile) });
+            more = Process32NextW(snap.0, &mut p);
+        }
+    }
+    out
+}
+
+/// Every thread number of every process.
+pub fn threads() -> Vec<(u32, u32)> {
+    let mut out = vec![];
+    unsafe {
+        let snap = Handle(CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0));
+        let mut t: THREADENTRY32 = zeroed();
+        t.dwSize = size_of::<THREADENTRY32>() as u32;
+        let mut more = Thread32First(snap.0, &mut t);
+        while more != 0 {
+            out.push((t.th32ThreadID, t.th32OwnerProcessID));
+            more = Thread32Next(snap.0, &mut t);
+        }
+    }
+    out
+}
+
+pub fn kill(pid: u32) -> bool {
+    unsafe {
+        let h = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid);
+        if h.is_null() {
+            return false;
+        }
+        let h = Handle(h);
+        let ok = TerminateProcess(h.0, 0xDEAD) != 0;
+        WaitForSingleObject(h.0, 5000);
+        ok
+    }
+}
+
+/// What a process uses at this moment.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Use {
+    pub private_kb: u64,
+    pub working_kb: u64,
+    pub handles: u32,
+    pub gdi: u32,
+    pub user: u32,
+    pub threads: u32,
+    pub cpu_ms: u64,
+}
+
+pub fn usage(pid: u32) -> Option<Use> {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let h = Handle(h);
+        let mut m: PROCESS_MEMORY_COUNTERS_EX = zeroed();
+        K32GetProcessMemoryInfo(h.0, &mut m as *mut _ as *mut PROCESS_MEMORY_COUNTERS, size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32);
+        let mut handles = 0;
+        GetProcessHandleCount(h.0, &mut handles);
+        let (mut a, mut b, mut k, mut u): (FILETIME, FILETIME, FILETIME, FILETIME) = zeroed();
+        GetProcessTimes(h.0, &mut a, &mut b, &mut k, &mut u);
+        let t = |f: FILETIME| ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) / 10_000;
+        Some(Use {
+            private_kb: m.PrivateUsage as u64 / 1024,
+            working_kb: m.WorkingSetSize as u64 / 1024,
+            handles,
+            gdi: GetGuiResources(h.0, 0),
+            user: GetGuiResources(h.0, 1),
+            threads: threads().iter().filter(|t| t.1 == pid).count() as u32,
+            cpu_ms: t(k) + t(u),
+        })
+    }
+}
+
+#[repr(C)]
+struct Props {
+    p: EVENT_TRACE_PROPERTIES,
+    name: [u16; 256],
+    file: [u16; 1024],
+}
+
+fn props() -> Props {
+    unsafe {
+        let mut x: Props = zeroed();
+        x.p.Wnode.BufferSize = size_of::<Props>() as u32;
+        x.p.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+        x.p.Wnode.ClientContext = 1;
+        x.p.LoggerNameOffset = size_of::<EVENT_TRACE_PROPERTIES>() as u32;
+        x.p.LogFileNameOffset = (size_of::<EVENT_TRACE_PROPERTIES>() + 512) as u32;
+        x
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Sess {
+    pub name: String,
+    pub lost: u32,
+    pub kb: u32,
+}
+
+/// Every recording that runs on this computer.
+pub fn sessions() -> Vec<Sess> {
+    let mut all: Vec<Props> = (0..64).map(|_| props()).collect();
+    let mut p: Vec<*mut EVENT_TRACE_PROPERTIES> = all.iter_mut().map(|x| &mut x.p as *mut _).collect();
+    let mut n = 0;
+    let rc = unsafe { QueryAllTracesW(p.as_mut_ptr(), 64, &mut n) };
+    if rc != 0 && rc != 234 {
+        println!("  QueryAllTracesW returned {rc}");
+    }
+    all.iter().take(n as usize).map(|x| Sess { name: text(&x.name), lost: x.p.EventsLost, kb: x.p.NumberOfBuffers * x.p.BufferSize }).collect()
+}
+
+pub fn stop_session(name: &str) -> u32 {
+    let mut x = props();
+    unsafe { ControlTraceW(CONTROLTRACE_HANDLE { Value: 0 }, wide(name).as_ptr(), &mut x.p, EVENT_TRACE_CONTROL_STOP) }
+}
+
+/// Starts a recording of ours that takes a place. `kernel` = one of the eight that may record the whole system.
+pub fn start_session(name: &str, kernel: bool) -> u32 {
+    let mut x = props();
+    x.p.LogFileMode = EVENT_TRACE_BUFFERING_MODE | if kernel { EVENT_TRACE_SYSTEM_LOGGER_MODE } else { 0 };
+    x.p.LogFileNameOffset = 0;
+    x.p.BufferSize = 4;
+    x.p.MinimumBuffers = 4;
+    x.p.MaximumBuffers = 8;
+    if kernel {
+        x.p.EnableFlags = EVENT_TRACE_FLAG_PROCESS;
+    }
+    let mut h = CONTROLTRACE_HANDLE { Value: 0 };
+    unsafe { StartTraceW(&mut h, wide(name).as_ptr(), &mut x.p) }
+}
+
+pub fn windows_folder() -> String {
+    std::env::var("SystemRoot").unwrap_or("C:\\Windows".into())
+}
+pub fn temp_folder() -> String {
+    format!("{}\\Temp", windows_folder())
+}
+
+/// Files and folders the program has left in Windows' temporary folder, with their size.
+pub fn leftovers() -> Vec<(String, u64)> {
+    let mut out = vec![];
+    for d in std::fs::read_dir(temp_folder()).into_iter().flatten().flatten() {
+        let name = d.file_name().to_string_lossy().into_owned();
+        if name.to_lowercase().starts_with("lagcam-") || name.to_lowercase().starts_with("hitchhound-") {
+            out.push((name.clone(), 0));
+            for f in std::fs::read_dir(d.path()).into_iter().flatten().flatten() {
+                out.push((format!("{name}\\{}", f.file_name().to_string_lossy()), f.metadata().map_or(0, |m| m.len())));
+            }
+        }
+    }
+    out
+}
+
+/// Free bytes on the drive of `path`.
+pub fn free(path: &str) -> u64 {
+    let mut n = 0;
+    unsafe { GetDiskFreeSpaceExW(wide(path).as_ptr(), &mut n, null_mut(), null_mut()) };
+    n
+}
+
+/// A file that takes `bytes` on the disk without writing them.
+pub fn ballast(path: &str, bytes: u64) -> Result<(), String> {
+    unsafe {
+        let h = CreateFileW(wide(path).as_ptr(), GENERIC_WRITE, 0, null(), CREATE_ALWAYS, 0, null_mut());
+        if h == INVALID_HANDLE_VALUE {
+            return Err(format!("cannot create {path}: {}", error()));
+        }
+        let h = Handle(h);
+        let size = FILE_ALLOCATION_INFO { AllocationSize: bytes as i64 };
+        if SetFileInformationByHandle(h.0, FileAllocationInfo, &size as *const _ as *const c_void, size_of::<FILE_ALLOCATION_INFO>() as u32) == 0 {
+            return Err(format!("cannot reserve {bytes} bytes: {}", error()));
+        }
+        // Space behind the end of a file is given back when it is closed, so the end has to move too.
+        let end = FILE_END_OF_FILE_INFO { EndOfFile: bytes as i64 };
+        if SetFileInformationByHandle(h.0, FileEndOfFileInfo, &end as *const _ as *const c_void, size_of::<FILE_END_OF_FILE_INFO>() as u32) == 0 {
+            return Err(format!("cannot take {bytes} bytes: {}", error()));
+        }
+    }
+    Ok(())
+}
+
+pub fn elevated() -> bool {
+    unsafe {
+        let mut t = null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t) == 0 {
+            return false;
+        }
+        let t = Handle(t);
+        let (mut sid, mut size) = ([0u8; 68], 68);
+        CreateWellKnownSid(WinBuiltinAdministratorsSid, null_mut(), sid.as_mut_ptr() as *mut c_void, &mut size);
+        let mut yes = 0;
+        // the token of the process itself is not one of a thread: null asks for a copy
+        let _ = &t;
+        CheckTokenMembership(null_mut(), sid.as_mut_ptr() as *mut c_void, &mut yes);
+        yes != 0
+    }
+}
+
+pub fn privilege(name: &str) -> bool {
+    unsafe {
+        let mut t = null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut t) == 0 {
+            return false;
+        }
+        let t = Handle(t);
+        let mut p: TOKEN_PRIVILEGES = zeroed();
+        p.PrivilegeCount = 1;
+        p.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        LookupPrivilegeValueW(null(), wide(name).as_ptr(), &mut p.Privileges[0].Luid);
+        AdjustTokenPrivileges(t.0, 0, &p, 0, null_mut(), null_mut()) != 0 && error() == 0
+    }
+}
+
+/// Runs a command line as an ordinary user would: without administrator rights. Output goes to `out`.
+/// Gives the exit code, None = still running after `limit` ms (then it was ended).
+pub fn run_limited(line: &str, out: &str, limit: u32) -> Result<Option<u32>, String> {
+    unsafe {
+        let mut t = null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut t) == 0 {
+            return Err(format!("OpenProcessToken: {}", error()));
+        }
+        let t = Handle(t);
+        let mut low = null_mut();
+        // the same way Windows makes the everyday half of an administrator: LUA_TOKEN
+        if CreateRestrictedToken(t.0, LUA_TOKEN, 0, null(), 0, null(), 0, null(), &mut low) == 0 {
+            return Err(format!("CreateRestrictedToken: {}", error()));
+        }
+        let low = Handle(low);
+        let (mut sid, mut size) = ([0u8; 68], 68);
+        CreateWellKnownSid(WinMediumLabelSid, null_mut(), sid.as_mut_ptr() as *mut c_void, &mut size);
+        let label = TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: sid.as_mut_ptr() as *mut c_void, Attributes: 0x20 } };
+        SetTokenInformation(low.0, TokenIntegrityLevel, &label as *const _ as *const c_void, size_of::<TOKEN_MANDATORY_LABEL>() as u32 + size);
+        let share = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: null_mut(), bInheritHandle: 1 };
+        let f = CreateFileW(wide(out).as_ptr(), GENERIC_WRITE, FILE_SHARE_READ, &share, CREATE_ALWAYS, 0, null_mut());
+        if f == INVALID_HANDLE_VALUE {
+            return Err(format!("{out}: {}", error()));
+        }
+        let f = Handle(f);
+        let mut s: STARTUPINFOW = zeroed();
+        s.cb = size_of::<STARTUPINFOW>() as u32;
+        s.dwFlags = STARTF_USESTDHANDLES;
+        s.hStdOutput = f.0;
+        s.hStdError = f.0;
+        let mut p: PROCESS_INFORMATION = zeroed();
+        let mut l = wide(line);
+        if CreateProcessAsUserW(low.0, null(), l.as_mut_ptr(), null(), null(), 1, CREATE_NO_WINDOW, null(), null(), &s, &mut p) == 0 {
+            return Err(format!("CreateProcessAsUserW: {}", error()));
+        }
+        let (h, _t) = (Handle(p.hProcess), Handle(p.hThread));
+        if WaitForSingleObject(h.0, limit) != 0 {
+            TerminateProcess(h.0, 0xDEAD);
+            return Ok(None);
+        }
+        let mut code = 0;
+        GetExitCodeProcess(h.0, &mut code);
+        Ok(Some(code))
+    }
+}
+
+/// The hidden window of the running program with this process number.
+pub fn hub_window(pid: u32) -> HWND {
+    unsafe extern "system" fn each(w: HWND, l: LPARAM) -> i32 {
+        let x = &mut *(l as *mut (u32, HWND));
+        let mut pid = 0;
+        GetWindowThreadProcessId(w, &mut pid);
+        let mut c = [0u16; 64];
+        GetClassNameW(w, c.as_mut_ptr(), 64);
+        if pid == x.0 && text(&c).ends_with("Hub") {
+            x.1 = w;
+            return 0;
+        }
+        1
+    }
+    let mut x: (u32, HWND) = (pid, null_mut());
+    unsafe { EnumWindows(Some(each), &mut x as *mut _ as LPARAM) };
+    x.1
+}
+
+pub fn send(w: HWND, m: u32, a: usize, b: isize, limit: u32) -> bool {
+    let mut r = 0;
+    unsafe { SendMessageTimeoutW(w, m, a, b, SMTO_NORMAL, limit, &mut r) != 0 }
+}
+
+pub fn urgent() {
+    unsafe {
+        SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    }
+}
+
+pub fn processors() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get())
+}

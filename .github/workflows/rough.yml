@@ -1,0 +1,143 @@
+# Rough treatment on real Windows: killed, started twice, no rights, no space, events lost, strange names, one long hour.
+# What is checked and how we know that every check can fail: docs/ROUGH.md. Started by hand.
+# Every check prints one line to the job log: CHECK name PASS|FAIL numbers.
+name: rough
+
+on:
+  workflow_dispatch:
+    inputs:
+      systems:
+        description: "Which Windows, with commas: 2022, 2025, arm (built for ARM), arm-x64 (the ordinary program on ARM)"
+        type: string
+        default: "2022,2025,arm,arm-x64"
+      groups:
+        description: "Which checks, with commas; empty for none"
+        type: string
+        default: "basic,kill,twins,sessions,beside,disk,loss,long,reuse,names,misc"
+      soak:
+        description: Minutes of the long run, 0 for none
+        type: choice
+        default: "0"
+        options: ["0", "20", "60"]
+      damage:
+        description: "Break the program on purpose first, to see that the checks notice; empty for not"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rough-${{ github.run_id }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      systems: ${{ steps.plan.outputs.systems }}
+      groups: ${{ steps.plan.outputs.groups }}
+    steps:
+      - id: plan
+        env:
+          SYSTEMS: ${{ inputs.systems }}
+          GROUPS_: ${{ inputs.groups }}
+          DAMAGE: ${{ inputs.damage }}
+        run: |
+          [[ "$SYSTEMS" =~ ^[a-z0-9,-]+$ && "$GROUPS_" =~ ^[a-z,]*$ && "$DAMAGE" =~ ^[a-z,-]*$ ]] || { echo "::error::only names and commas"; exit 1; }
+          list() { jq -cn --arg s "$1" '$s | split(",") | map(select(. != ""))'; }
+          echo "systems=$(jq -cn --argjson s "$(list "$SYSTEMS")" '
+            {"2022": {name: "2022", os: "windows-2022", built: "x64"}, "2025": {name: "2025", os: "windows-2025", built: "x64"},
+             "arm": {name: "arm", os: "windows-11-arm", built: "arm"}, "arm-x64": {name: "arm-x64", os: "windows-11-arm", built: "x64"}} as $all
+            | $s | map($all[.] // error("unknown system"))')" | tee -a "$GITHUB_OUTPUT"
+          echo "groups=$(list "$GROUPS_")" | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        built: [x64, arm]
+        exclude:
+          - built: ${{ contains(inputs.systems, 'arm') && 'none' || 'arm' }}
+    runs-on: ${{ matrix.built == 'arm' && 'windows-11-arm' || 'windows-2022' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Break the program on purpose
+        if: inputs.damage != ''
+        timeout-minutes: 2
+        env:
+          DAMAGE: ${{ inputs.damage }}
+        run: bash exam/rough/damage.sh "$DAMAGE"
+      - name: Build
+        timeout-minutes: 12
+        run: |
+          rustc -vV | grep host
+          mkdir -p out
+          cargo build --release --locked --manifest-path crates/win/Cargo.toml
+          cargo build --release --locked --manifest-path exam/rough/Cargo.toml
+          cp target/release/lagcam.exe exam/rough/target/release/rough.exe out/
+          ls -l out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rough-${{ matrix.built }}
+          path: out
+          retention-days: 3
+          if-no-files-found: error
+
+  checks:
+    needs: [plan, build]
+    if: needs.plan.outputs.groups != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON(needs.plan.outputs.systems) }}
+        group: ${{ fromJSON(needs.plan.outputs.groups) }}
+    name: ${{ matrix.system.name }} ${{ matrix.group }}
+    runs-on: ${{ matrix.system.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rough-${{ matrix.system.built }}
+      - name: ${{ matrix.group }}
+        env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          set -o pipefail
+          code=0
+          timeout 1020 ./rough.exe run "$GROUP" --lagcam lagcam.exe 2>&1 | tee out.txt || code=$?
+          { echo '```'; grep -E '^(CHECK|GROUP)' out.txt | cut -c1-600; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
+          [ "$code" != 124 ] || echo "::error::stopped after 17 minutes; the last step above is where it hung"
+          exit "$code"
+
+  soak:
+    needs: [plan, build]
+    if: inputs.soak != '0'
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON(needs.plan.outputs.systems) }}
+        how: [watch, tray]
+    name: soak ${{ matrix.system.name }} ${{ matrix.how }}
+    runs-on: ${{ matrix.system.os }}
+    timeout-minutes: 85
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rough-${{ matrix.system.built }}
+      - name: The long run
+        env:
+          MINUTES: ${{ inputs.soak }}
+          HOW: ${{ matrix.how }}
+        run: timeout 4800 ./rough.exe soak --lagcam lagcam.exe --minutes "$MINUTES" --how "$HOW"

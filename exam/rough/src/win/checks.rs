@@ -1,0 +1,810 @@
+//! The checks, in groups that run on machines of their own. Every "nothing is left" check first makes sure that
+//! the same look does find something while the program runs.
+use super::os::*;
+use super::stage::*;
+use std::process::Command;
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Storage::FileSystem::*;
+use windows_sys::Win32::System::SystemInformation::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+pub const GROUPS: [&str; 11] = ["basic", "kill", "twins", "sessions", "beside", "disk", "loss", "long", "reuse", "names", "misc"];
+const CAUSES: [&str; 4] = ["sleep", "spin", "held", "hog"];
+
+fn run(program: &str, args: &[&str]) -> (i32, String) {
+    match Command::new(program).args(args).output() {
+        Ok(o) => (o.status.code().unwrap_or(-1), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).replace(['\r', '\n'], " ").chars().filter(|c| *c != '\0').take(300).collect()),
+        Err(e) => (-1, e.to_string()),
+    }
+}
+
+/// `n` freezes of each cause, judged.
+fn rounds(s: &mut Stage, w: &Watch, v: &mut Victim, causes: &[&str], n: usize, ms: u64, what: &str) -> Sum {
+    let mut sum = Sum::default();
+    for i in 0..n {
+        for c in causes {
+            let t = s.freeze(v, c, ms, &format!("{}{}.exe", c.replace('-', ""), i % 5), 4000);
+            w.said(&t, 8000, &mut sum, &format!("{what} {c}"));
+            sleep(700);
+        }
+    }
+    sum
+}
+
+pub fn group(name: &str, lagcam: &str) -> bool {
+    urgent();
+    let mut r = Report { passed: 0, failed: 0, started: Instant::now() };
+    let mut s = Stage::new(lagcam);
+    s.sweep();
+    println!("GROUP {name}: {} processors, administrator: {}, {} recordings running", processors(), elevated(), sessions().len());
+    match name {
+        "basic" => basic(&mut s, &mut r),
+        "kill" => killed(&mut s, &mut r),
+        "twins" => twins(&mut s, &mut r),
+        "sessions" => places(&mut s, &mut r),
+        "beside" => beside(&mut s, &mut r),
+        "disk" => disk(&mut s, &mut r),
+        "loss" => loss(&mut s, &mut r),
+        "long" => long(&mut s, &mut r),
+        "reuse" => reuse(&mut s, &mut r),
+        "names" => names(&mut s, &mut r),
+        "misc" => misc(&mut s, &mut r),
+        _ => r.check("group", false, format!("there is no group {name}")),
+    }
+    s.sweep();
+    println!("GROUP {name}: {} passed, {} failed", r.passed, r.failed);
+    r.failed == 0
+}
+
+/// Starts the program or notes a failure.
+fn go(s: &mut Stage, r: &mut Report, name: &str, more: &[&str]) -> Option<Watch> {
+    match s.watch(more) {
+        Ok(w) => Some(w),
+        Err(e) => {
+            r.check(name, false, format!("the program did not start: {e}"));
+            None
+        }
+    }
+}
+
+/// Ends it politely; afterwards nothing may be left.
+fn clean_end(s: &Stage, r: &mut Report, name: &str, w: Watch) {
+    let before = s.left();
+    let code = w.quit();
+    let mut left = s.left();
+    for _ in 0..20 {
+        if left.is_empty() {
+            break;
+        }
+        sleep(100); // a helper may still be on its way out
+        left = s.left();
+    }
+    let seen = before.matches("recording").count();
+    r.check(name, code == Some(0) && left.is_empty() && seen > 0, format!("exit={code:?} recordings_seen_before={seen} left=[{left}]"));
+}
+
+/// Judged freezes: nothing wrong, and enough answers that the check means something.
+fn judged(r: &mut Report, name: &str, sum: &Sum, at_least: u32) {
+    r.check(name, sum.wrong == 0 && sum.answered() >= at_least, format!("{} wanted_answers={at_least}", sum.text()));
+}
+
+fn basic(s: &mut Stage, r: &mut Report) {
+    r.step("four causes, three times each, nothing in the way");
+    let mut v = s.victim("victim.exe");
+    let Some(w) = go(s, r, "basic", &[]) else { return };
+    v.grow_up();
+    println!("  in front: {}", v.front());
+    let sum = rounds(s, &w, &mut v, &CAUSES, 3, 700, "basic");
+    r.check("basic-every-freeze-answered", sum.silent == 0, sum.text());
+    r.check("basic-right-names", sum.wrong == 0 && sum.right >= 8, sum.text());
+    clean_end(s, r, "basic-clean-end", w);
+
+    // The judge itself: told the wrong truth, it must say "wrong".
+    let line = r#"{"t":"stall","victim":{"name":"a.exe","pid":1,"tid":2},"culprit":"program","name":"b.exe","pid":3,"how":"HeldLock","sure":"Likely"}"#;
+    let seen = [judge(line, "b.exe") == Said::Right, matches!(judge(line, "c.exe"), Said::Wrong(_)), judge(&line.replace("Likely", "Unsure"), "c.exe") == Said::Unsure];
+    r.check("judge-can-fail", seen == [true; 3], format!("{seen:?}"));
+
+    ordinary_user(s, r);
+}
+
+fn ordinary_user(s: &mut Stage, r: &mut Report) {
+    r.step("without administrator rights");
+    let out = format!("{}\\limited.txt", s.dir);
+    let me = s.actor("whoami2.exe");
+    let _ = run_limited(&format!("\"{me}\" act admin"), &out, 10_000);
+    let who = std::fs::read_to_string(&out).unwrap_or_default().trim().to_string();
+    println!("  the test really runs as: {who}");
+    for what in ["check", "watch --seconds 5", "record --seconds 2 --out C:\\r\\x.etl"] {
+        let start = Instant::now();
+        let got = run_limited(&format!("\"{}\" {what}", s.lagcam), &out, 20_000);
+        let said = std::fs::read_to_string(&out).unwrap_or_default().replace(['\r', '\n'], " ");
+        let code = got.clone().ok().flatten().unwrap_or(0xFFFF);
+        // codes from 0xC0000000 on are crashes
+        let good = who == "ordinary user" && code != 0 && code < 0xC000_0000 && code != 0xFFFF && said.to_lowercase().contains("administrator") && s.left().is_empty();
+        r.check(&format!("no-rights-{}", what.split(' ').next().unwrap()), good, format!("result={got:?} seconds={:.1} left=[{}] said: {}", start.elapsed().as_secs_f64(), s.left(), said.chars().take(220).collect::<String>()));
+    }
+    let (code, said) = run(&s.lagcam, &["check"]);
+    r.check("rights-check-works", code == 0, format!("exit={code} {said}"));
+}
+
+/// Kills the program at a moment chosen by `when`, starts it again and looks what is left.
+fn killed(s: &mut Stage, r: &mut Report) {
+    let mut v = s.victim("victim.exe");
+    v.grow_up();
+    v.front();
+
+    r.step("killed while recording");
+    let Some(w) = go(s, r, "killed-while-recording", &[]) else { return };
+    kill(w.p.pid);
+    let after_kill = s.left();
+    let Some(w) = go(s, r, "killed-while-recording", &[]) else { return };
+    let sum = rounds(s, &w, &mut v, &["sleep", "held"], 1, 700, "after a kill");
+    r.check("killed-while-recording", after_kill.contains("recording") && sum.wrong == 0 && sum.answered() == 2, format!("left_by_kill=[{after_kill}] then {}", sum.text()));
+    clean_end(s, r, "killed-while-recording-clean-end", w);
+
+    for moment in ["saving", "explaining"] {
+        r.step(&format!("killed while {moment}"));
+        let (mut hits, mut started, mut files, mut stayed) = (0, 0, 0, 0);
+        let tries = 8;
+        let mut left = String::new();
+        for i in 0..tries {
+            let Some(w) = go(s, r, &format!("killed-while-{moment}"), &[]) else { return };
+            started += 1;
+            if i > 0 && leftovers().iter().any(|f| f.0.ends_with(".etl")) {
+                stayed += 1;
+            }
+            sleep(1500);
+            v.p.tell("sleep 500");
+            let end = Instant::now() + Duration::from_secs(8);
+            while Instant::now() < end {
+                let now = match moment {
+                    "saving" => leftovers().iter().any(|f| f.0.ends_with(".etl")),
+                    _ => !w.helpers().is_empty(),
+                };
+                if now {
+                    if moment == "explaining" {
+                        sleep(i as u64 * 40);
+                    }
+                    let helped = !w.helpers().is_empty();
+                    kill(w.p.pid);
+                    hits += (moment == "explaining" || !helped) as u32;
+                    break;
+                }
+            }
+            v.truth(3000);
+            files += leftovers().iter().any(|f| f.0.ends_with(".etl")) as u32;
+            sleep(300);
+        }
+        // a helper whose program is gone has to end by itself
+        let end = Instant::now() + Duration::from_secs(10);
+        while processes().iter().any(|p| p.name.eq_ignore_ascii_case("lagcam.exe")) && Instant::now() < end {
+            sleep(100);
+        }
+        let orphans = processes().iter().filter(|p| p.name.eq_ignore_ascii_case("lagcam.exe")).count();
+        let Some(w) = go(s, r, &format!("killed-while-{moment}"), &[]) else { return };
+        let sum = rounds(s, &w, &mut v, &["sleep", "held"], 1, 700, "after a kill");
+        r.check(&format!("killed-while-{moment}"), hits >= 4 && orphans == 0 && sum.wrong == 0 && sum.answered() == 2, format!("kills={started} at_the_right_moment={hits} files_left_by_kill={files} orphans={orphans} then {}", sum.text()));
+        r.check(&format!("killed-while-{moment}-old-file-goes-at-start"), files > 0 && stayed == 0, format!("files_left_by_kill={files} still_there_after_next_start={stayed}"));
+        left += &s.left();
+        println!("  before the clean end: {left}");
+        clean_end(s, r, &format!("killed-while-{moment}-clean-end"), w);
+    }
+
+    r.step("only the helper is killed");
+    let Some(mut w) = go(s, r, "helper-killed", &[]) else { return };
+    sleep(1500);
+    v.p.tell("sleep 500");
+    let end = Instant::now() + Duration::from_secs(8);
+    let mut hit = 0;
+    while hit == 0 && Instant::now() < end {
+        for h in w.helpers() {
+            hit += kill(h) as u32;
+        }
+    }
+    v.truth(3000);
+    sleep(1500);
+    let told = w.lines().iter().filter(|l| l.contains("\"t\":\"error\"")).count();
+    let sum = rounds(s, &w, &mut v, &["held"], 1, 700, "after the helper died");
+    r.check("helper-killed", hit == 1 && told >= 1 && w.alive() && sum.wrong == 0 && sum.answered() == 1, format!("killed={hit} errors_in_log={told} then {}", sum.text()));
+    clean_end(s, r, "helper-killed-clean-end", w);
+}
+
+fn twins(s: &mut Stage, r: &mut Report) {
+    let mut v = s.victim("victim.exe");
+    r.step("a second one beside the first");
+    let Some(mut w) = go(s, r, "second-copy", &[]) else { return };
+    let start = Instant::now();
+    let second = s.watch(&[]);
+    let refused = second.is_err();
+    let said = second.err().unwrap_or("it started".into());
+    let mut others = String::new();
+    for c in [vec!["check"], vec!["record", "--seconds", "1", "--out", "C:\\r\\y.etl"]] {
+        let (code, t) = run(&s.lagcam, &c);
+        others += &format!("{}: exit={code} {t}; ", c[0]);
+    }
+    v.grow_up();
+    v.front();
+    let sum = rounds(s, &w, &mut v, &["sleep", "held"], 1, 700, "beside a second copy");
+    r.check("second-copy", refused && said.contains("still running") && w.alive() && sum.wrong == 0 && sum.answered() == 2, format!("seconds={:.1} said: {said} | {others} | first: {}", start.elapsed().as_secs_f64(), sum.text()));
+    clean_end(s, r, "second-copy-clean-end", w);
+
+    r.step("two started at the same moment, ten times");
+    let (mut one, mut none, mut both) = (0, 0, 0);
+    for _ in 0..10 {
+        let mut a: Vec<_> = (0..2).filter_map(|_| Player::start(&s.lagcam, &["watch", "--always"]).ok()).collect();
+        let ready = a.iter().filter(|p| p.line("ready", 6000).is_some()).count();
+        match ready {
+            0 => none += 1,
+            1 => one += 1,
+            _ => both += 1,
+        }
+        a.iter_mut().for_each(|p| p.kill());
+    }
+    r.check("two-at-once", one == 10, format!("exactly_one={one} none={none} both={both}"));
+    s.sweep();
+
+    r.step("the installed program and a test command together");
+    match s.program("tray", &[]) {
+        Err(e) => r.check("tray-and-watch", false, format!("the tray program did not start: {e}")),
+        Ok(mut t) => {
+            let again = Player::start(&s.lagcam, &["tray"]).ok().and_then(|mut p| p.ended(8000));
+            r.check("second-tray", again == Some(0) && t.alive(), format!("second_exit={again:?} first_alive={}", t.alive()));
+            if let Some(w) = go(s, r, "tray-and-watch", &[]) {
+                v.front();
+                let mut a = Sum::default();
+                let mut b = Sum::default();
+                for c in ["sleep", "held", "sleep", "held"] {
+                    let truth = s.freeze(&mut v, c, 700, "keeper.exe", 3000);
+                    w.said(&truth, 8000, &mut a, c);
+                    t.said(&truth, 3000, &mut b, c);
+                    sleep(500);
+                }
+                r.check("tray-and-watch", a.wrong + b.wrong == 0 && a.answered() >= 3 && b.answered() >= 3, format!("watch: {} | tray: {}", a.text(), b.text()));
+                let code = w.quit();
+                r.check("watch-ends-tray-stays", code == Some(0) && t.alive() && sessions().iter().filter(|s| ours(&s.name)).count() == 2, format!("exit={code:?} recordings={}", s.left()));
+            }
+            clean_end(s, r, "tray-clean-end", t);
+        }
+    }
+
+    r.step("somebody logs off");
+    match s.program("tray", &[]) {
+        Err(e) => r.check("log-off", false, e),
+        Ok(t) => {
+            let before = sessions().iter().filter(|s| ours(&s.name)).count();
+            let h = hub_window(t.p.pid);
+            let asked = send(h, WM_QUERYENDSESSION, 0, 0x8000_0000u32 as i32 as isize, 5000);
+            let told = send(h, WM_ENDSESSION, 1, 0x8000_0000u32 as i32 as isize, 5000);
+            kill(t.p.pid); // Windows does not wait longer either
+            let left = s.left();
+            r.check("log-off", before == 2 && asked && told && left.is_empty(), format!("recordings_before={before} answered={asked},{told} left=[{left}]"));
+        }
+    }
+    s.sweep();
+
+    r.step("a copy in another log-on session takes the recording over in the middle of a freeze");
+    let log = "C:\\r\\system.jsonl";
+    let made = run("schtasks", &["/create", "/f", "/ru", "SYSTEM", "/sc", "once", "/st", "00:00", "/tn", "rough-other", "/tr", &format!("{} watch --always --seconds 6 --log {log}", s.lagcam)]);
+    if let Some(mut w) = go(s, r, "other-session", &[]) {
+        v.front();
+        let mut sum = Sum::default();
+        let mut runs = 0;
+        for i in 0..3 {
+            let _ = std::fs::remove_file(log);
+            v.front();
+            sleep(500);
+            let m = format!("takeover{i}");
+            let k = Player::start(&s.actor("keeper.exe"), &["act", "holder", &m, "3500", "sleep", "3000"]).unwrap();
+            k.line("held", 5000);
+            v.p.tell(&format!("lock {m}"));
+            sleep(1000);
+            run("schtasks", &["/run", "/tn", "rough-other"]);
+            let mut t = v.truth(15_000);
+            t.who = "keeper.exe".into();
+            w.said(&t, 8000, &mut sum, "taken over");
+            runs += std::fs::read_to_string(log).is_ok_and(|t| t.contains("state")) as u32;
+            sleep(6000);
+        }
+        let after = rounds(s, &w, &mut v, &["held", "held"], 1, 700, "after the take-over");
+        r.check("other-session-never-wrong", runs >= 2 && sum.wrong + after.wrong == 0 && w.alive(), format!("other_copy_ran={runs} setup={made:?} during: {} | after: {}", sum.text(), after.text()));
+        r.check("other-session-recovers", after.answered() >= 1, after.text());
+        w.p.kill();
+    }
+    run("schtasks", &["/delete", "/f", "/tn", "rough-other"]);
+}
+
+fn places(s: &mut Stage, r: &mut Report) {
+    r.step("no free place for another recording of the system");
+    let names: Vec<String> = (0..12).map(|i| format!("rough kernel {i}")).collect();
+    let mut rc = 0;
+    let mut n = 0;
+    for x in &names {
+        rc = start_session(x, true);
+        if rc != 0 {
+            break;
+        }
+        n += 1;
+    }
+    for c in [vec!["check"], vec!["watch", "--seconds", "3"]] {
+        let start = Instant::now();
+        let (code, said) = run(&s.lagcam, &c);
+        r.check(&format!("no-free-recording-{}", c[0]), n > 0 && rc == 1450 && code != 0 && code > 0 && said.contains("already recording") && s.left().is_empty(), format!("taken_by_us={n} then_code={rc} exit={code} seconds={:.1} left=[{}] said: {said}", start.elapsed().as_secs_f64(), s.left()));
+    }
+    names.iter().for_each(|n| drop(stop_session(n)));
+    let (code, said) = run(&s.lagcam, &["check"]);
+    r.check("free-recording-again", code == 0, format!("exit={code} {said}"));
+
+    r.step("no free place at all");
+    let names: Vec<String> = (0..80).map(|i| format!("rough plain {i}")).collect();
+    let n = names.iter().take_while(|x| start_session(x, false) == 0).count();
+    let (code, said) = run(&s.lagcam, &["watch", "--always", "--seconds", "3"]);
+    let left = s.left();
+    names.iter().for_each(|n| drop(stop_session(n)));
+    r.check("no-free-session", n < 80 && code > 0 && left.is_empty(), format!("taken_by_us={n} exit={code} left=[{left}] said: {said}"));
+
+    r.step("another tool stops our recordings");
+    let mut v = s.victim("victim.exe");
+    let Some(mut w) = go(s, r, "recorder-stopped", &[]) else { return };
+    v.grow_up();
+    v.front();
+    let find = |what: &str| sessions().into_iter().find(|x| ours(&x.name) && x.name.to_lowercase().ends_with(what)).map(|x| x.name);
+    for what in ["recorder", "delays"] {
+        let before = rounds(s, &w, &mut v, &["held"], 1, 700, "before");
+        let rc = find(what).map(|n| stop_session(&n));
+        let first = rounds(s, &w, &mut v, &["held"], 1, 700, "first after");
+        let next = rounds(s, &w, &mut v, &["held", "sleep", "held"], 1, 700, "later");
+        let good = before.answered() == 1 && rc == Some(0) && first.wrong + next.wrong == 0 && next.answered() == 3 && w.alive();
+        r.check(&format!("{what}-stopped-by-others"), good, format!("stopped={rc:?} before: {} | first after: {} | later: {} | running again: {:?}", before.text(), first.text(), next.text(), find(what)));
+    }
+    clean_end(s, r, "stopped-by-others-clean-end", w);
+}
+
+fn beside(s: &mut Stage, r: &mut Report) {
+    let mut v = s.victim("victim.exe");
+    let mut test = |s: &mut Stage, r: &mut Report, name: &str, start: &[&str], stop: &[&str], theirs: &str| {
+        r.step(&format!("beside {name}"));
+        let has = || sessions().iter().any(|x| x.name.to_lowercase().contains(&theirs.to_lowercase()));
+        // it first, then we; then we first and it later
+        let (c1, t1) = run(start[0], &start[1..]);
+        let there = has();
+        let Some(w) = go(s, r, name, &[]) else {
+            run(stop[0], &stop[1..]);
+            return;
+        };
+        v.grow_up();
+        v.front();
+        let mut a = rounds(s, &w, &mut v, &CAUSES, 1, 700, "theirs first");
+        run(stop[0], &stop[1..]);
+        let gone = !has();
+        let b = rounds(s, &w, &mut v, &["held"], 1, 700, "theirs stopped");
+        run(start[0], &start[1..]);
+        let c = rounds(s, &w, &mut v, &["held", "sleep"], 1, 700, "ours first");
+        let code = w.quit();
+        let survives = has();
+        run(stop[0], &stop[1..]);
+        for x in [b, c] {
+            a.right += x.right;
+            a.unsure += x.unsure;
+            a.wrong += x.wrong;
+            a.silent += x.silent;
+            a.slowest = a.slowest.max(x.slowest);
+            a.notes.extend(x.notes);
+        }
+        let good = there && gone && survives && code == Some(0) && a.wrong == 0 && a.answered() == 7 && s.left().is_empty();
+        r.check(&format!("beside-{name}"), good, format!("theirs_started={c1} running={there} stopped={gone} still_running_after_our_end={survives} left=[{}] {} {}", s.left(), a.text(), if c1 == 0 { String::new() } else { t1 }));
+    };
+    test(s, r, "wpr", &["wpr", "-start", "CPU"], &["wpr", "-cancel"], "WPR_initiated");
+    test(s, r, "kernel-logger", &["logman", "start", "NT Kernel Logger", "-p", "Windows Kernel Trace", "(process,thread,cswitch,disk)", "-o", "C:\\r\\nt.etl", "-ets"], &["logman", "stop", "NT Kernel Logger", "-ets"], "NT Kernel Logger");
+    test(s, r, "logman", &["logman", "start", "rough other", "-p", "Microsoft-Windows-Win32k", "-o", "C:\\r\\other.etl", "-ets"], &["logman", "stop", "rough other", "-ets"], "rough other");
+}
+
+fn disk(s: &mut Stage, r: &mut Report) {
+    let mut v = s.victim("victim.exe");
+    v.grow_up();
+    v.front();
+    let temp = temp_folder();
+    let two = ["sleep", "held"];
+
+    r.step("the temporary folder cannot be written at the first look");
+    if let Some(mut w) = go(s, r, "no-writing", &[]) {
+        let (c, t) = run("icacls", &[&temp, "/deny", "*S-1-1-0:(AD,WD)"]);
+        let blocked = std::fs::create_dir(format!("{temp}\\rough-try")).is_err();
+        let a = rounds(s, &w, &mut v, &two, 1, 700, "no right to write");
+        run("icacls", &[&temp, "/remove:d", "*S-1-1-0"]);
+        let open = std::fs::create_dir(format!("{temp}\\rough-try")).is_ok();
+        let _ = std::fs::remove_dir(format!("{temp}\\rough-try"));
+        let b = rounds(s, &w, &mut v, &two, 1, 700, "allowed again");
+        r.check("no-writing-survives", blocked && a.answered() == 0 && w.alive(), format!("icacls={c} blocked={blocked} {} {}", a.text(), if c == 0 { String::new() } else { t }));
+        r.check("no-writing-recovers", open && b.wrong == 0 && b.answered() == 2, format!("open_again={open} {}", b.text()));
+        clean_end(s, r, "no-writing-clean-end", w);
+    }
+    s.sweep();
+
+    r.step("a cleaning tool deletes our folder while we run");
+    if let Some(w) = go(s, r, "folder-deleted", &[]) {
+        let a = rounds(s, &w, &mut v, &["sleep"], 1, 700, "before");
+        let folder = leftovers().into_iter().find(|f| !f.0.contains('\\'));
+        let gone = folder.as_ref().is_some_and(|f| std::fs::remove_dir_all(format!("{temp}\\{}", f.0)).is_ok());
+        let b = rounds(s, &w, &mut v, &two, 1, 700, "folder gone");
+        r.check("folder-deleted", a.answered() == 1 && gone && b.wrong == 0 && b.answered() == 2, format!("folder={folder:?} deleted={gone} then {}", b.text()));
+        clean_end(s, r, "folder-deleted-clean-end", w);
+    }
+    s.sweep();
+
+    r.step("another program holds every new file open");
+    if let Some(w) = go(s, r, "file-held", &[]) {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let see = stop.clone();
+        let t = std::thread::spawn(move || {
+            let mut held: Vec<(String, Handle, Instant)> = vec![];
+            let mut n = 0;
+            while see.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+                for (f, size) in leftovers() {
+                    if f.ends_with(".etl") && size > 0 && !held.iter().any(|h| h.0 == f) {
+                        // like a virus scanner that forgot to allow deleting
+                        let h = unsafe { CreateFileW(wide(&format!("{}\\{f}", temp_folder())).as_ptr(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut()) };
+                        if h != INVALID_HANDLE_VALUE {
+                            n += 1;
+                            held.push((f, Handle(h), Instant::now()));
+                        }
+                    }
+                }
+                held.retain(|h| h.2.elapsed() < Duration::from_secs(4));
+                sleep(1);
+            }
+            n
+        });
+        let a = rounds(s, &w, &mut v, &two, 2, 700, "file held open");
+        sleep(4500);
+        stop.store(1, std::sync::atomic::Ordering::Relaxed);
+        let n = t.join().unwrap_or(0);
+        r.check("file-held-by-others", n >= 3 && a.wrong == 0 && a.answered() == 4, format!("files_held={n} {}", a.text()));
+        clean_end(s, r, "file-held-clean-end", w);
+    }
+    s.sweep();
+
+    r.step("the disk is full");
+    let ballast_file = "C:\\r\\ballast.bin";
+    if let Some(mut w) = go(s, r, "disk-full", &[]) {
+        for keep_mb in [0u64, 1, 6, 20] {
+            let want = free("C:\\").saturating_sub(keep_mb << 20);
+            let made = ballast(ballast_file, want);
+            let left = free("C:\\") >> 20;
+            let a = rounds(s, &w, &mut v, &two, 2, 700, &format!("{left} MB free"));
+            let _ = std::fs::remove_file(ballast_file);
+            let b = rounds(s, &w, &mut v, &["held"], 1, 700, "space again");
+            let files: Vec<_> = leftovers().into_iter().filter(|f| f.0.contains('\\')).collect();
+            r.check(&format!("disk-full-{keep_mb}-mb"), made.is_ok() && left <= keep_mb + 30 && a.wrong + b.wrong == 0 && b.answered() == 1 && w.alive(), format!("made={made:?} free_mb={left} full: {} | space again: {} | files={files:?}", a.text(), b.text()));
+        }
+        clean_end(s, r, "disk-full-clean-end", w);
+    }
+    s.sweep();
+
+    r.step("the disk fills up in the middle of saving");
+    if let Some(mut w) = go(s, r, "disk-fills-up", &[]) {
+        // the program wants its ring and 64 MB free before it looks; leave a little more, then take it away
+        let _ = ballast(ballast_file, free("C:\\").saturating_sub(110 << 20));
+        let (mut sum, mut hits, mut torn) = (Sum::default(), 0, vec![]);
+        for i in 0..8 {
+            let t = std::thread::spawn(move || {
+                let end = Instant::now() + Duration::from_secs(9);
+                while Instant::now() < end {
+                    if leftovers().iter().any(|f| f.0.ends_with(".etl")) {
+                        let more = format!("C:\\r\\more{i}.bin");
+                        let took = ballast(&more, free("C:\\")).is_ok();
+                        let free_kb = free("C:\\") >> 10;
+                        let size = leftovers().iter().map(|f| f.1 >> 10).max().unwrap_or(0);
+                        sleep(60);
+                        let _ = std::fs::remove_file(more);
+                        return took.then_some((free_kb, size));
+                    }
+                }
+                None
+            });
+            let x = rounds(s, &w, &mut v, &[two[i % 2]], 1, 700, "filled while saving");
+            sum.right += x.right;
+            sum.unsure += x.unsure;
+            sum.wrong += x.wrong;
+            sum.silent += x.silent;
+            sum.notes.extend(x.notes);
+            if let Ok(Some(y)) = t.join() {
+                hits += 1;
+                torn.push(y);
+            }
+        }
+        let _ = std::fs::remove_file(ballast_file);
+        let b = rounds(s, &w, &mut v, &["held"], 1, 700, "space again");
+        r.check("disk-fills-up", hits >= 4 && sum.wrong + b.wrong == 0 && b.answered() == 1 && w.alive(), format!("hits={hits} free_and_file_kb={torn:?} {} | space again: {}", sum.text(), b.text()));
+        clean_end(s, r, "disk-fills-up-clean-end", w);
+    }
+}
+
+/// Runs a player in the background while `f` works.
+fn during<T>(s: &Stage, name: &str, args: &[&str], f: impl FnOnce(&Stage) -> T) -> T {
+    let p = Player::start(&s.actor(name), args);
+    let r = f(s);
+    drop(p);
+    r
+}
+
+fn loss(s: &mut Stage, r: &mut Report) {
+    let mut v = s.victim("victim.exe");
+    v.grow_up();
+    v.front();
+    for c in CAUSES {
+        r.step(&format!("holes cut into a real recording: {c}"));
+        let file = format!("{}\\real-{c}.etl", s.dir);
+        let Ok(mut p) = Player::start(&s.lagcam, &["record", "--seconds", "5", "--out", &file]) else { continue };
+        p.line("ready", 10_000);
+        let t = s.freeze(&mut v, c, 700, "guilty.exe", 8000);
+        p.ended(20_000);
+        match crate::real::holes(&file, t.tid, t.from, t.to, &t.who, 1300) {
+            Ok((text, x)) => r.check(&format!("holes-in-a-real-recording-{c}"), x.wrong + x.wrong_before == 0 && x.right > 0, text),
+            Err(e) => r.check(&format!("holes-in-a-real-recording-{c}"), false, format!("{e}; the recorder said: {}", p.rest())),
+        }
+    }
+    r.step("the same recordings, damaged");
+    let good = crate::fuzz::run(60, 1, 3, &s.dir);
+    r.check("real-recordings-damaged", good, String::new());
+    for (kb, buffer) in [("64", "4"), ("512", "16"), ("4096", "64")] {
+        r.step(&format!("a ring of {kb} KB in pieces of {buffer} KB, at extreme load"));
+        let Some(w) = go(s, r, "events-lost", &["--ring-kb", kb, "--buffer-kb", buffer]) else { return };
+        let ring = sessions().into_iter().find(|x| ours(&x.name) && x.name.to_lowercase().ends_with("recorder")).map_or(0, |x| x.kb);
+        v.grow_up();
+        v.front();
+        let storm = Player::start(&s.actor("storm.exe"), &["act", "storm", "90000"]).unwrap();
+        sleep(500);
+        let sum = rounds(s, &w, &mut v, &CAUSES, 4, 700, "events lost");
+        let lost = sessions().into_iter().find(|x| ours(&x.name) && x.name.to_lowercase().ends_with("recorder")).map_or(0, |x| x.lost);
+        drop(storm);
+        r.check(&format!("events-lost-{kb}-kb"), sum.wrong == 0 && sum.answered() >= 12 && (ring as u64) < 32 * 1024 / 2, format!("ring_kb={ring} lost_events={lost} {}", sum.text()));
+        clean_end(s, r, &format!("events-lost-{kb}-kb-clean-end"), w);
+    }
+}
+
+fn long(s: &mut Stage, r: &mut Report) {
+    let mut v = s.victim("victim.exe");
+    let Some(mut w) = go(s, r, "long", &[]) else { return };
+    v.grow_up();
+    v.front();
+
+    r.step("freezes longer than the recording reaches back");
+    let storm = Player::start(&s.actor("storm.exe"), &["act", "storm", "100000"]).unwrap();
+    sleep(500);
+    let mut sum = Sum::default();
+    for (c, ms) in [("sleep", 3000), ("held", 3000), ("held-spin", 3000), ("sleep", 14_000), ("held", 14_000)] {
+        let t = s.freeze(&mut v, c, ms, "keeper.exe", 3000);
+        w.said(&t, 9000, &mut sum, &format!("{c} {ms} ms"));
+        sleep(1500);
+    }
+    drop(storm);
+    let reach = w.lines().iter().filter(|l| l.contains("\"t\":\"stall\"")).map(|l| number(l, "\"recording\":", "seconds")).min();
+    let incomplete = w.lines().iter().filter(|l| l.contains("\"complete\":false")).count();
+    r.check("longer-than-the-recording", sum.wrong == 0 && sum.answered() >= 4 && incomplete > 0, format!("shortest_recording_s={reach:?} incomplete={incomplete} {}", sum.text()));
+
+    r.step("forty freezes in a row");
+    let before = usage(w.p.pid).unwrap_or_default();
+    let mut sum = Sum::default();
+    let mut all = vec![];
+    for i in 0..40 {
+        all.push((s.freeze(&mut v, if i % 2 == 0 { "sleep" } else { "held" }, 400, "keeper.exe", 500), i % 2));
+        sleep(250);
+    }
+    sleep(4000);
+    for (t, k) in &all {
+        w.said(t, 0, &mut sum, if *k == 0 { "row sleep" } else { "row held" });
+    }
+    let after = usage(w.p.pid).unwrap_or_default();
+    // it looks at one at a time and may leave some out, but not most
+    r.check("many-in-a-row", sum.wrong == 0 && sum.answered() >= 13 && w.alive() && after.handles <= before.handles + 10, format!("{} handles {} -> {} private_kb {} -> {}", sum.text(), before.handles, after.handles, before.private_kb, after.private_kb));
+
+    r.step("two windows frozen at the same time, for different reasons");
+    let mut v2 = s.victim("second.exe");
+    v2.grow_up();
+    let mut sum = Sum::default();
+    for i in 0..4 {
+        v.front();
+        sleep(400);
+        v.p.tell("sleep 2500");
+        sleep(150);
+        v2.front();
+        let t2 = s.freeze(&mut v2, "held", 1500, "keeper.exe", 3000);
+        let t1 = v.truth(8000);
+        w.said(&t1, 8000, &mut sum, &format!("first window {i}"));
+        w.said(&t2, 3000, &mut sum, &format!("second window {i}"));
+        sleep(500);
+    }
+    r.check("two-at-the-same-time", sum.wrong == 0 && sum.answered() >= 5, sum.text());
+    drop(v2);
+
+    r.step("the frozen program is killed while it is frozen");
+    let mut sum = Sum::default();
+    let mut seen = 0;
+    for ms in [600u64, 3000, 5600, 6500, 7200] {
+        let mut x = s.victim("dying.exe");
+        x.grow_up();
+        x.front();
+        let from = qpc();
+        x.p.tell("sleep 30000");
+        sleep(ms);
+        let pid = x.p.pid;
+        drop(x); // killed
+        let to = qpc();
+        sleep(3000);
+        for l in w.lines().iter().filter(|l| l.contains("\"t\":\"stall\"") && number(l, "", "from_qpc") < to && number(l, "", "to_qpc") > from && number(l, "\"victim\":", "pid") as u32 == pid) {
+            seen += 1;
+            sum.add(&judge(l, "itself"), &format!("killed after {ms} ms"));
+        }
+    }
+    v.front();
+    let after = rounds(s, &w, &mut v, &["held"], 1, 700, "afterwards");
+    r.check("victim-ends-while-frozen", sum.wrong + after.wrong == 0 && after.answered() == 1 && seen > 0 && w.alive(), format!("verdicts_about_the_dead={seen} {} | afterwards: {}", sum.text(), after.text()));
+    clean_end(s, r, "long-clean-end", w);
+}
+
+/// The culprit ends and its numbers are given to somebody else before we ask who is who.
+fn reuse(s: &mut Stage, r: &mut Report) {
+    let mut v = s.victim("victim.exe");
+    let Some(w) = go(s, r, "numbers-reused", &[]) else { return };
+    v.grow_up();
+    v.front();
+    s.actor("innocent.exe");
+    let (mut sum, mut reused) = (Sum::default(), 0);
+    for i in 0..14 {
+        r.step(&format!("round {i}"));
+        s.count += 1;
+        let m = format!("reuse{i}");
+        let hog = i % 2 == 0;
+        let args: Vec<&str> = if hog { vec!["act", "hog", "700", "0"] } else { vec!["act", "holder", &m, "700", "spin", "0"] };
+        let mut p = Player::start(&s.actor("guilty.exe"), &args).unwrap();
+        p.line("held", 8000);
+        let mine: Vec<u32> = threads().iter().filter(|t| t.1 == p.pid).map(|t| t.0).collect();
+        v.p.tell(&if hog { "work 40".to_string() } else { format!("lock {m}") });
+        p.ended(8000);
+        let guilty = p.pid;
+        drop(p); // the last handle: only now the numbers are free
+        let mut crowd = vec![];
+        let mut hit = false;
+        let end = Instant::now() + Duration::from_millis(900);
+        while !hit && Instant::now() < end && crowd.len() < 60 {
+            if let Ok(x) = Player::start(&s.actor("innocent.exe"), &["act", "sit", "30", "6000"]) {
+                crowd.push(x);
+            }
+            let ours: Vec<u32> = crowd.iter().map(|x| x.pid).collect();
+            hit = ours.contains(&guilty) || threads().iter().any(|t| mine.contains(&t.0) && ours.contains(&t.1));
+        }
+        reused += hit as u32;
+        let mut t = v.truth(5000);
+        t.who = "guilty.exe".into();
+        w.said(&t, 8000, &mut sum, if hog { "hog gone" } else { "holder gone" });
+        drop(crowd);
+        sleep(500);
+    }
+    r.check("numbers-reused", sum.wrong == 0 && reused >= 3 && sum.answered() >= 10, format!("rounds_with_a_reused_number={reused} {}", sum.text()));
+    clean_end(s, r, "numbers-reused-clean-end", w);
+}
+
+fn names(s: &mut Stage, r: &mut Report) {
+    let long: String = "很长的名字abcdefghij".chars().cycle().take(196).collect::<String>() + ".exe";
+    let list = [
+        "微信 输入法.exe".to_string(),
+        "游戏😀🎮.exe".into(),
+        "two  spaces and.dots.exe".into(),
+        "it's &lt;b&gt; & %PATH% `x` $(y).exe".into(),
+        "“quoted” ünï-ö.exe".into(),
+        "a;b,c=d+[e]{f}#g.exe".into(),
+        "-dash.exe".into(),
+        "\u{202e}exe.txt.exe".into(),
+        "fifteen-letters-and-more.exe".into(),
+        long,
+    ];
+    let mut v = s.victim("victim.exe");
+    let Some(w) = go(s, r, "names", &[]) else { return };
+    v.grow_up();
+    v.front();
+    r.step("strange names, living and already gone");
+    for (living, name) in [(true, "names-living"), (false, "names-gone")] {
+        let mut sum = Sum::default();
+        for n in &list {
+            for cause in ["held", "hog"] {
+                let t = s.freeze(&mut v, cause, 600, n, if living { 5000 } else { 0 });
+                w.said(&t, 8000, &mut sum, &format!("{cause} by {}", n.chars().take(30).collect::<String>()));
+                sleep(400);
+            }
+        }
+        r.check(name, sum.wrong == 0 && sum.answered() >= 18 && (!living || sum.right >= 10), sum.text());
+    }
+    r.step("strange names of the frozen program");
+    let mut sum = Sum::default();
+    let mut named = 0;
+    for n in list.iter().step_by(2).chain(list.last()) {
+        let mut x = s.victim(n);
+        x.grow_up();
+        x.front();
+        let t = s.freeze(&mut x, "sleep", 700, "", 0);
+        w.said(&t, 8000, &mut sum, n);
+        named += w.answer(&t, 0).is_some_and(|l| value(&l, "\"victim\":", "name").as_deref() == Some(n)) as u32;
+    }
+    r.check("names-of-victims", sum.wrong == 0 && sum.answered() >= 5 && named >= 5, format!("exact_names={named} {}", sum.text()));
+    clean_end(s, r, "names-clean-end", w);
+}
+
+fn set_clock(by_hours: i64) -> bool {
+    unsafe {
+        let mut f = std::mem::zeroed();
+        GetSystemTimeAsFileTime(&mut f);
+        let t = ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64).wrapping_add_signed(by_hours * 36_000_000_000);
+        let f = FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
+        let mut st = std::mem::zeroed();
+        windows_sys::Win32::System::Time::FileTimeToSystemTime(&f, &mut st);
+        privilege("SeSystemtimePrivilege");
+        SetSystemTime(&st) != 0
+    }
+}
+
+fn misc(s: &mut Stage, r: &mut Report) {
+    let mut v = s.victim("victim.exe");
+    let Some(mut w) = go(s, r, "many-threads", &[]) else { return };
+    v.grow_up();
+    v.front();
+
+    r.step("5,000 threads");
+    let n = threads().len();
+    let sum = during(s, "crowd.exe", &["act", "crowd", "5000", "90000"], |s| {
+        sleep(6000);
+        let more = threads().len() - n;
+        println!("  {more} threads more than before");
+        let mut s2 = Stage::borrow(s);
+        let sum = rounds(&mut s2, &w, &mut v, &CAUSES, 2, 700, "crowd");
+        (sum, more)
+    });
+    let (sum, more) = sum;
+    r.check("many-threads", more >= 4900 && sum.wrong == 0 && sum.answered() == 8 && sum.slowest <= 2000, format!("threads_added={more} {} (A5: 2000 ms)", sum.text()));
+
+    r.step("300 more programs");
+    let crowd: Vec<_> = (0..300).filter_map(|_| Player::start(&s.actor("many.exe"), &["act", "sit", "2", "120000"]).ok()).collect();
+    let sum = rounds(s, &w, &mut v, &CAUSES, 1, 700, "300 programs");
+    r.check("many-programs", crowd.len() == 300 && sum.wrong == 0 && sum.answered() == 4 && sum.slowest <= 2000, format!("programs={} {}", crowd.len(), sum.text()));
+    drop(crowd);
+
+    r.step("the clock jumps");
+    let mut sum = Sum::default();
+    let mut moved = 0;
+    for hours in [1i64, -1, -1, 1] {
+        let before = std::time::SystemTime::now();
+        moved += set_clock(hours) as u32;
+        let real = match std::time::SystemTime::now().duration_since(before) {
+            Ok(d) => d.as_secs() as i64,
+            Err(e) => -(e.duration().as_secs() as i64),
+        };
+        println!("  the clock moved by {real} s");
+        let x = rounds(s, &w, &mut v, &["sleep", "held"], 1, 700, "clock moved");
+        sum.right += x.right;
+        sum.unsure += x.unsure;
+        sum.wrong += x.wrong;
+        sum.silent += x.silent;
+        sum.slowest = sum.slowest.max(x.slowest);
+        sum.notes.extend(x.notes);
+        // and in the middle of a freeze
+        v.p.tell("sleep 900");
+        sleep(400);
+        moved += set_clock(-hours) as u32;
+        let t = v.truth(5000);
+        w.said(&t, 8000, &mut sum, "clock moved during a freeze");
+    }
+    r.check("clock-changed", moved == 8 && sum.wrong == 0 && sum.answered() == 12 && sum.slowest <= 2000 && w.alive(), format!("jumps={moved} {}", sum.text()));
+
+    r.step("the screen is locked");
+    let ok = unsafe { windows_sys::Win32::System::Shutdown::LockWorkStation() } != 0;
+    sleep(3000);
+    let front = unsafe { GetForegroundWindow() };
+    let mut sum = Sum::default();
+    for _ in 0..2 {
+        let t = s.freeze(&mut v, "held", 700, "keeper.exe", 1000);
+        w.said(&t, 3000, &mut sum, "locked");
+        sleep(500);
+    }
+    r.check("screen-locked", ok && sum.wrong == 0 && w.alive(), format!("locked={ok} a_window_in_front={} {}", !front.is_null(), sum.text()));
+    clean_end(s, r, "misc-clean-end", w);
+}

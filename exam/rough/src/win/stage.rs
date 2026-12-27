@@ -1,0 +1,404 @@
+//! The program under test, the cast, and how an answer is judged.
+use super::os::*;
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader, Write};
+use std::os::windows::process::CommandExt;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver};
+use std::time::{Duration, Instant};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+const NO_WINDOW: u32 = 0x0800_0000;
+
+/// Prints one line per check. A check that could not be made is a failure of its own kind.
+pub struct Report {
+    pub passed: u32,
+    pub failed: u32,
+    pub started: Instant,
+}
+
+impl Report {
+    pub fn step(&self, what: &str) {
+        println!("[{:4} s] {what}", self.started.elapsed().as_secs());
+        let _ = std::io::stdout().flush();
+    }
+    pub fn check(&mut self, name: &str, good: bool, numbers: String) {
+        if good { self.passed += 1 } else { self.failed += 1 }
+        println!("CHECK {name} {} {numbers}", if good { "PASS" } else { "FAIL" });
+        let _ = std::io::stdout().flush();
+    }
+}
+
+/// A process of ours whose lines we read. Ends with us.
+pub struct Player {
+    pub child: Child,
+    pub pid: u32,
+    lines: Receiver<String>,
+    input: Option<ChildStdin>,
+}
+
+impl Player {
+    pub fn start(path: &str, args: &[&str]) -> Result<Player, String> {
+        let mut c = Command::new(path);
+        c.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(NO_WINDOW);
+        let mut child = c.spawn().map_err(|e| format!("cannot start {path}: {e}"))?;
+        let (to, lines) = channel();
+        let other = to.clone();
+        let (out, err) = (child.stdout.take(), child.stderr.take());
+        std::thread::spawn(move || {
+            for l in out.into_iter().flat_map(|o| BufReader::new(o).split(b'\n').map_while(Result::ok)) {
+                let _ = to.send(String::from_utf8_lossy(&l).trim_end().to_string());
+            }
+        });
+        std::thread::spawn(move || {
+            for l in err.into_iter().flat_map(|o| BufReader::new(o).split(b'\n').map_while(Result::ok)) {
+                let _ = other.send(String::from_utf8_lossy(&l).trim_end().to_string());
+            }
+        });
+        Ok(Player { pid: child.id(), input: child.stdin.take(), child, lines })
+    }
+    pub fn line(&self, start: &str, limit: u64) -> Option<String> {
+        let end = Instant::now() + Duration::from_millis(limit);
+        while let Ok(l) = self.lines.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            if l.starts_with(start) {
+                return Some(l);
+            }
+        }
+        None
+    }
+    pub fn rest(&self) -> String {
+        std::iter::from_fn(|| self.lines.recv_timeout(Duration::from_millis(300)).ok()).collect::<Vec<_>>().join(" | ")
+    }
+    pub fn tell(&mut self, l: &str) {
+        if let Some(i) = &mut self.input {
+            let _ = i.write_all(format!("{l}\n").as_bytes()).and_then(|_| i.flush());
+        }
+    }
+    /// The exit code, if it ends within `limit` ms.
+    pub fn ended(&mut self, limit: u64) -> Option<i32> {
+        let end = Instant::now() + Duration::from_millis(limit);
+        loop {
+            if let Ok(Some(s)) = self.child.try_wait() {
+                return Some(s.code().unwrap_or(-1));
+            }
+            if Instant::now() >= end {
+                return None;
+            }
+            sleep(10);
+        }
+    }
+    pub fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// The value behind `"key":` in one of the program's own lines, searched after `from`.
+pub fn value(line: &str, from: &str, key: &str) -> Option<String> {
+    let rest = &line[line.find(from)? + if from.is_empty() { 0 } else { from.len() }..];
+    let key = format!("\"{key}\":");
+    let rest = &rest[rest.find(&key)? + key.len()..];
+    if let Some(s) = rest.strip_prefix('"') {
+        let (mut out, mut esc) = (String::new(), false);
+        for c in s.chars() {
+            match (esc, c) {
+                (false, '\\') => esc = true,
+                (false, '"') => return Some(out),
+                _ => {
+                    esc = false;
+                    out.push(c);
+                }
+            }
+        }
+        return None;
+    }
+    Some(rest.split([',', '}']).next()?.trim().to_string())
+}
+pub fn number(line: &str, from: &str, key: &str) -> u64 {
+    value(line, from, key).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) as u64
+}
+
+/// A freeze we made: who, when, and whose fault it was ("itself" or a file name).
+#[derive(Clone, Debug, Default)]
+pub struct Truth {
+    pub pid: u32,
+    pub tid: u32,
+    pub from: u64,
+    pub to: u64,
+    pub who: String,
+    pub front: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Said {
+    Right,
+    Unsure,
+    Wrong(String),
+    /// Nothing within the time limit, or a reason why it kept quiet.
+    Silent(String),
+}
+
+pub fn judge(line: &str, who: &str) -> Said {
+    let kind = value(line, "", "culprit").unwrap_or_default();
+    let name = value(line, "\"culprit\":", "name").unwrap_or_default();
+    let said = if kind == "program" { name.clone() } else { kind.clone() };
+    match value(line, "", "sure").as_deref() {
+        Some("Likely" | "Certain") if said.to_lowercase() == who.to_lowercase() => Said::Right,
+        Some("Likely" | "Certain") => Said::Wrong(format!("{kind} {name} {} {}, truth {who}", value(line, "\"culprit\":", "how").unwrap_or_default(), value(line, "", "sure").unwrap_or_default())),
+        Some(_) => Said::Unsure,
+        None => Said::Silent("no certainty in the line".into()),
+    }
+}
+
+/// Counts of answers.
+#[derive(Default, Clone, Debug)]
+pub struct Sum {
+    pub right: u32,
+    pub unsure: u32,
+    pub wrong: u32,
+    pub silent: u32,
+    pub slowest: u64,
+    pub notes: Vec<String>,
+}
+
+impl Sum {
+    pub fn add(&mut self, s: &Said, what: &str) {
+        match s {
+            Said::Right => self.right += 1,
+            Said::Unsure => self.unsure += 1,
+            Said::Wrong(w) => {
+                self.wrong += 1;
+                self.notes.push(format!("{what}: {w}"));
+            }
+            Said::Silent(w) => {
+                self.silent += 1;
+                self.notes.push(format!("{what}: silent, {w}"));
+            }
+        }
+    }
+    pub fn answered(&self) -> u32 {
+        self.right + self.unsure + self.wrong
+    }
+    pub fn text(&self) -> String {
+        let notes = self.notes.iter().take(6).cloned().collect::<Vec<_>>().join("; ");
+        format!("right={} unsure={} WRONG={} silent={} slowest_ms={} {notes}", self.right, self.unsure, self.wrong, self.silent, self.slowest)
+    }
+}
+
+pub struct Stage {
+    pub dir: String,
+    pub lagcam: String,
+    me: String,
+    pub count: u32,
+}
+
+impl Stage {
+    pub fn new(lagcam: &str) -> Stage {
+        // short, because names of 200 characters have to fit behind it
+        let dir = format!("{}\\r", std::env::var("SystemDrive").unwrap_or("C:".into()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let to = format!("{dir}\\lagcam.exe");
+        std::fs::copy(lagcam, &to).unwrap_or_else(|e| panic!("{lagcam}: {e}"));
+        Stage { dir, lagcam: to, me: std::env::current_exe().unwrap().to_string_lossy().into_owned(), count: 0 }
+    }
+    /// The same stage once more, for a helper that needs one of its own.
+    pub fn borrow(s: &Stage) -> Stage {
+        Stage { dir: s.dir.clone(), lagcam: s.lagcam.clone(), me: s.me.clone(), count: s.count + 1000 }
+    }
+    /// Ourselves under another file name.
+    pub fn actor(&self, name: &str) -> String {
+        let to = format!("{}\\{name}", self.dir);
+        if !std::path::Path::new(&to).exists() {
+            if let Err(e) = std::fs::copy(&self.me, &to) {
+                println!("  cannot make {to}: {e}");
+            }
+        }
+        to
+    }
+    pub fn victim(&self, name: &str) -> Victim {
+        let p = Player::start(&self.actor(name), &["act", "victim"]).unwrap();
+        let hello = p.line("window", 15_000);
+        println!("  {name}: {}", hello.as_deref().unwrap_or("NO WINDOW"));
+        Victim { p, born: Instant::now() }
+    }
+    pub fn watch(&mut self, more: &[&str]) -> Result<Watch, String> {
+        self.program("watch", more)
+    }
+    pub fn program(&mut self, how: &str, more: &[&str]) -> Result<Watch, String> {
+        self.count += 1;
+        let log = format!("{}\\log{}.jsonl", self.dir, self.count);
+        let mut args = vec![how, "--log", &log, "--always", "--no-limit"];
+        args.extend(more);
+        let mut p = Player::start(&self.lagcam, &args)?;
+        // the installed program says nothing; its log starts when it is ready
+        let ready = if how == "watch" { p.line("ready", 20_000).is_some() } else { (0..200).any(|_| std::fs::read_to_string(&log).is_ok_and(|t| t.contains("\"state\"")) || { sleep(100); false }) };
+        if ready {
+            return Ok(Watch { p, log });
+        }
+        let code = p.ended(100);
+        Err(format!("not ready, exit code {code:?}, said: {}", p.rest()))
+    }
+    /// Is anything of the program still there? Empty = clean.
+    pub fn left(&self) -> String {
+        let mut out = vec![];
+        for s in sessions().into_iter().filter(|s| ours(&s.name)) {
+            out.push(format!("recording \"{}\"", s.name));
+        }
+        for (f, n) in leftovers() {
+            out.push(format!("file {f} ({} KB)", n / 1024));
+        }
+        for p in processes().into_iter().filter(|p| p.name.eq_ignore_ascii_case("lagcam.exe")) {
+            out.push(format!("process {}", p.pid));
+        }
+        out.join(", ")
+    }
+    /// Between two checks, so that one failure does not cause the next.
+    pub fn sweep(&self) {
+        for p in processes().into_iter().filter(|p| p.name.eq_ignore_ascii_case("lagcam.exe")) {
+            kill(p.pid);
+        }
+        for s in sessions().into_iter().filter(|s| ours(&s.name) || s.name.starts_with("rough ")) {
+            stop_session(&s.name);
+        }
+        for (f, _) in leftovers() {
+            let p = format!("{}\\{f}", temp_folder());
+            let _ = if f.contains('\\') { std::fs::remove_file(&p) } else { std::fs::remove_dir_all(&p) };
+        }
+    }
+
+    /// One freeze with a known cause; gives the truth. `after` = how long the culprit lives on.
+    pub fn freeze(&mut self, v: &mut Victim, cause: &str, ms: u64, culprit: &str, after: u64) -> Truth {
+        self.count += 1;
+        let life = after.to_string();
+        let (mut other, job) = match cause {
+            "held" | "held-spin" => {
+                let m = format!("rough{}", self.count);
+                let how = if cause == "held" { "sleep" } else { "spin" };
+                let p = Player::start(&self.actor(culprit), &["act", "holder", &m, &ms.to_string(), how, &life]);
+                (p.ok(), format!("lock {m}"))
+            }
+            "hog" => (Player::start(&self.actor(culprit), &["act", "hog", &ms.to_string(), &life]).ok(), "work 40".to_string()),
+            c => (None, format!("{c} {ms}")),
+        };
+        if let Some(o) = &other {
+            if o.line("held", 15_000).is_none() {
+                println!("  {culprit} did not get to play");
+            }
+        }
+        v.p.tell(&job);
+        let mut t = v.truth(ms + 20_000);
+        t.who = if other.is_some() { culprit.into() } else { "itself".into() };
+        if let Some(mut o) = other.take() {
+            let from = o.line("free", 20_000);
+            if from.is_none() {
+                println!("  {culprit} never let go");
+            }
+            // it leaves by itself, at its own time
+            std::thread::spawn(move || drop(o.ended(60_000)));
+        }
+        t
+    }
+}
+
+pub fn ours(session: &str) -> bool {
+    let s = session.to_lowercase();
+    (s.starts_with("lagcam") || s.starts_with("hitchhound")) && (s.ends_with("recorder") || s.ends_with("delays"))
+}
+
+pub struct Victim {
+    pub p: Player,
+    pub born: Instant,
+}
+
+impl Victim {
+    /// Programs younger than 10 s are left alone by design.
+    pub fn grow_up(&self) {
+        sleep(11_000u64.saturating_sub(self.born.elapsed().as_millis() as u64));
+    }
+    pub fn truth(&self, limit: u64) -> Truth {
+        let Some(l) = self.p.line("{", limit) else { return Truth::default() };
+        Truth {
+            pid: number(&l, "", "pid") as u32,
+            tid: number(&l, "", "tid") as u32,
+            from: number(&l, "", "from_qpc"),
+            to: number(&l, "", "to_qpc"),
+            who: "itself".into(),
+            front: value(&l, "", "front").as_deref() == Some("true"),
+        }
+    }
+    pub fn front(&mut self) -> bool {
+        self.p.tell("front");
+        self.truth(5000).front
+    }
+}
+
+pub struct Watch {
+    pub p: Player,
+    pub log: String,
+}
+
+impl Watch {
+    pub fn lines(&self) -> Vec<String> {
+        String::from_utf8_lossy(&std::fs::read(&self.log).unwrap_or_default()).lines().map(String::from).collect()
+    }
+    /// Its line about this freeze: a verdict, a skip or an error after it.
+    pub fn answer(&self, t: &Truth, limit: u64) -> Option<String> {
+        let end = Instant::now() + Duration::from_millis(limit);
+        let mut second = None;
+        loop {
+            for l in self.lines() {
+                let (from, to) = (number(&l, "", "from_qpc"), number(&l, "", "to_qpc"));
+                let desktop = value(&l, "", "desktop").as_deref() == Some("true") && t.who != "itself";
+                let about = from < t.to && to > t.from && (number(&l, "\"victim\":", "tid") as u32 == t.tid || desktop);
+                if l.contains("\"t\":\"stall\"") && about {
+                    return Some(l);
+                }
+                if l.contains("\"t\":\"skip\"") && about {
+                    second = Some(l);
+                }
+            }
+            if Instant::now() >= end {
+                return second;
+            }
+            sleep(50);
+        }
+    }
+    pub fn said(&self, t: &Truth, limit: u64, sum: &mut Sum, what: &str) -> Said {
+        let s = match self.answer(t, limit) {
+            Some(l) if l.contains("\"t\":\"skip\"") => Said::Silent(value(&l, "", "why").unwrap_or_default()),
+            Some(l) => {
+                sum.slowest = sum.slowest.max(number(&l, "", "verdict_after_ms"));
+                judge(&l, &t.who)
+            }
+            None => Said::Silent(self.lines().iter().rev().find(|l| l.contains("\"t\":\"error\"")).cloned().unwrap_or("no line at all".into())),
+        };
+        if matches!(s, Said::Wrong(_)) {
+            println!("  WRONG {what}: {}", self.answer(t, 0).unwrap_or_default().chars().take(1500).collect::<String>());
+        }
+        sum.add(&s, what);
+        s
+    }
+    pub fn alive(&mut self) -> bool {
+        matches!(self.p.child.try_wait(), Ok(None))
+    }
+    /// The polite way out: what Windows sends when somebody closes a program.
+    pub fn quit(mut self) -> Option<i32> {
+        let w = hub_window(self.p.pid);
+        if w.is_null() {
+            println!("  no hidden window found");
+        }
+        unsafe { PostMessageW(w, WM_CLOSE, 0, 0) };
+        self.p.ended(15_000)
+    }
+    /// Our helper processes that are running now.
+    pub fn helpers(&self) -> HashSet<u32> {
+        processes().into_iter().filter(|p| p.parent == self.p.pid && p.name.eq_ignore_ascii_case("lagcam.exe")).map(|p| p.pid).collect()
+    }
+}

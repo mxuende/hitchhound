@@ -1,0 +1,44 @@
+# A separate little workspace: rough treatment is not part of the product. What it checks: docs/ROUGH.md
+[workspace]
+
+[package]
+name = "rough"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+lagcam-core = { path = "../../crates/core" }
+lagcam-etl = { path = "../../crates/etl" }
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.61"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_Etw",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Performance",
+    "Win32_System_ProcessStatus",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Shutdown",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+# Calculation errors that a finished program would swallow silently must be seen here.
+[profile.release]
+opt-level = 2
+overflow-checks = true
+debug-assertions = true
+debug = "line-tables-only"
