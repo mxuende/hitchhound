@@ -101,6 +101,7 @@ mod windows {
         fn PostMessageW(h: isize, msg: u32, w: usize, l: isize) -> i32;
         fn SendInput(n: u32, what: *const Mouse, size: i32) -> u32;
         fn SetCursorPos(x: i32, y: i32) -> i32;
+        fn SetWindowPos(h: isize, after: isize, x: i32, y: i32, w: i32, height: i32, flags: u32) -> i32;
         fn SetForegroundWindow(h: isize) -> i32;
         fn keybd_event(key: u8, scan: u8, flags: u32, extra: usize);
         fn GetForegroundWindow() -> isize;
@@ -140,10 +141,20 @@ mod windows {
     }
 
     /// Windows lets only the one that made the last input change the window in front; Alt helps where that is not enough.
+    /// Windows 11 sometimes shows a window of its own ("Microsoft account") that keeps the front until somebody clicks elsewhere.
     fn to_front(h: isize) {
         unsafe {
             nudge(0);
             SetForegroundWindow(h);
+            if GetForegroundWindow() != h {
+                // above all others, without moving it (1 | 2) but shown (0x40); then a click on it
+                SetWindowPos(h, -1, 0, 0, 0, 0, 0x43);
+                SetCursorPos(360, 260);
+                for flags in [2, 4] {
+                    SendInput(1, &Mouse { kind: 0, x: 0, y: 0, data: 0, flags, time: 0, extra: 0 }, size_of::<Mouse>() as i32);
+                }
+                Sleep(100);
+            }
             if GetForegroundWindow() != h {
                 keybd_event(0x12, 0, 0, 0);
                 keybd_event(0x12, 0, 2, 0);
