@@ -2,6 +2,7 @@
 //! etlinfo <file.etl> --check     is it consistent? Ends with 3 if not. Prints no names of
 //!                                programs or files, only of drivers.
 //! etlinfo <file.etl> --waits=12,34   how the waits of these threads began and ended
+//! etlinfo <file.etl> --rounds=list.txt  the same for the known waits of `examples/waits.rs`
 //! Names that `lagcam record` saved as <file.etl>.names are used if they are there.
 #[path = "../tests/sanity/mod.rs"]
 mod sanity;
@@ -16,16 +17,18 @@ fn main() {
     let (options, paths): (Vec<_>, Vec<_>) = args.iter().partition(|a| a.starts_with("--"));
     let has = |o: &str| options.iter().any(|a| *a == o);
     let tids = options.iter().find_map(|a| a.strip_prefix("--waits=")).map(|l| l.split(',').filter_map(|t| t.parse().ok()).collect::<Vec<Tid>>());
-    if paths.is_empty() || options.iter().any(|a| !["--all", "--check"].contains(&a.as_str()) && !a.starts_with("--waits=")) {
-        eprintln!("etlinfo <file.etl> [--all | --check | --waits=<thread>,<thread>...]");
+    let list = options.iter().find_map(|a| a.strip_prefix("--rounds="));
+    if paths.is_empty() || options.iter().any(|a| !["--all", "--check"].contains(&a.as_str()) && !a.starts_with("--waits=") && !a.starts_with("--rounds=")) {
+        eprintln!("etlinfo <file.etl> [--all | --check | --waits=<thread>,<thread>... | --rounds=<list>]");
         std::process::exit(2);
     }
     let mut end = 0;
     for p in paths {
-        let result = match &tids {
-            Some(t) => waits(p, t).map(|_| true),
-            None if has("--check") => check(p),
-            None => show(p, has("--all")).map(|_| true),
+        let result = match (&tids, list) {
+            (Some(t), _) => waits(p, t).map(|_| true),
+            (_, Some(l)) => rounds(p, l).map(|_| true),
+            _ if has("--check") => check(p),
+            _ => show(p, has("--all")).map(|_| true),
         };
         match result {
             Ok(true) => {}
@@ -65,23 +68,28 @@ fn who(t: &Trace, by: Waker) -> String {
             let program = t.threads.get(&w).and_then(|th| t.processes.get(&th.pid));
             format!("thread of {}", program.map_or("?", |p| &p.name))
         }
-        Waker::Driver(m) => format!("driver {}", t.strings[m as usize]),
+        Waker::Driver(m) => format!("Driver {}", t.strings[m as usize]),
         by => format!("{by:?}"),
     }
 }
 
-/// One line for each combination of thread, reason, who ended the wait, and which driver
-/// routines were running on any processor at that moment.
-fn waits(path: &str, tids: &[Tid]) -> Result<(), Box<dyn std::error::Error>> {
-    let r = open(path, &std::fs::read(path)?)?;
-    let t = &r.trace;
-    let mut off: BTreeMap<Tid, (Ns, Off)> = BTreeMap::new();
-    let mut seen: BTreeMap<(Tid, String, String, String), Vec<Ns>> = BTreeMap::new();
+/// A finished wait: when, and in words what the reader says about it.
+struct Wait {
+    tid: Tid,
+    from: Ns,
+    to: Ns,
+    what: String,
+}
+
+fn waits_of(t: &Trace, tids: &[Tid]) -> Vec<Wait> {
+    let mut off: BTreeMap<Tid, (Ns, Why)> = BTreeMap::new();
+    let mut out = vec![];
     for (i, e) in t.events.iter().enumerate() {
         match e.kind {
-            Kind::Switch { prev, off: o @ Off::Wait(_), .. } if tids.contains(&prev) => drop(off.insert(prev, (e.t, o))),
+            Kind::Switch { prev, off: Off::Wait(w), .. } if tids.contains(&prev) => drop(off.insert(prev, (e.t, w))),
             Kind::Wake { target, by } => {
-                let Some((from, o)) = off.remove(&target) else { continue };
+                let Some((from, why)) = off.remove(&target) else { continue };
+                // Routines on any processor at that moment: a hint when the verdict looks odd.
                 let mut routines: Vec<&str> = t.events[i..]
                     .iter()
                     .take_while(|l| l.t < e.t + 5_000_000)
@@ -92,15 +100,66 @@ fn waits(path: &str, tids: &[Tid]) -> Result<(), Box<dyn std::error::Error>> {
                     .collect();
                 routines.sort_unstable();
                 routines.dedup();
-                seen.entry((target, format!("{o:?}"), who(t, by), format!("{routines:?}"))).or_default().push(e.t - from);
+                let own = match by {
+                    Waker::Thread(w) if t.threads.get(&w).map(|x| x.pid) == t.threads.get(&target).map(|x| x.pid) => " (same process)",
+                    Waker::Thread(_) => " (another process)",
+                    _ => "",
+                };
+                out.push(Wait { tid: target, from, to: e.t, what: format!("{why:?} ended by {}{own}, during {routines:?}", who(t, by)) });
             }
             _ => {}
         }
     }
-    println!("waits in {path}, lost {}:", t.lost);
-    for ((tid, off, by, routines), mut took) in seen {
-        took.sort_unstable();
-        println!("thread {tid}: {:>5} x {off}, ended by {by}, routines at that moment {routines}, took {:.3} ms (median)", took.len(), took[took.len() / 2] as f64 / 1e6);
+    out
+}
+
+fn count(waits: impl Iterator<Item = String>) -> Vec<(usize, String)> {
+    let mut n: BTreeMap<String, usize> = BTreeMap::new();
+    waits.for_each(|w| *n.entry(w).or_default() += 1);
+    let mut v: Vec<_> = n.into_iter().map(|(w, n)| (n, w)).collect();
+    v.sort_by(|a, b| b.cmp(a));
+    v
+}
+
+fn waits(path: &str, tids: &[Tid]) -> Result<(), Box<dyn std::error::Error>> {
+    let r = open(path, &std::fs::read(path)?)?;
+    let all = waits_of(&r.trace, tids);
+    println!("waits in {path}, lost {}", r.trace.lost);
+    for tid in tids {
+        for (n, what) in count(all.iter().filter(|w| w.tid == *tid).map(|w| w.what.clone())) {
+            println!("thread {tid}: {n} x {what}");
+        }
+    }
+    Ok(())
+}
+
+/// The list has lines of "from to thread kind", times as clock values. What counts in a round
+/// is its longest wait.
+fn rounds(path: &str, list: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let r = open(path, &std::fs::read(path)?)?;
+    let list = std::fs::read_to_string(list)?;
+    let mut planted: Vec<(Ns, Ns, Tid, &str)> = vec![];
+    for l in list.lines() {
+        let mut f = l.splitn(4, ' ');
+        let (Some(a), Some(b), Some(tid), Some(kind)) = (f.next(), f.next(), f.next(), f.next()) else { continue };
+        planted.push((r.ns(a.parse()?), r.ns(b.parse()?), tid.parse()?, kind));
+    }
+    let mut tids: Vec<Tid> = planted.iter().map(|p| p.2).collect();
+    tids.dedup();
+    let all = waits_of(&r.trace, &tids);
+    let mut kinds: Vec<&str> = planted.iter().map(|p| p.3).collect();
+    kinds.dedup();
+    println!("planted waits in {path}, lost {}", r.trace.lost);
+    for kind in kinds {
+        let of: Vec<_> = planted.iter().filter(|p| p.3 == kind).collect();
+        println!("{kind}: {} rounds", of.len());
+        let what = of.iter().map(|p| {
+            let inside = all.iter().filter(|w| w.tid == p.2 && w.from >= p.0 && w.to <= p.1);
+            inside.max_by_key(|w| w.to - w.from).map_or_else(|| if p.0 == 0 { "before the recording".into() } else { "did not wait".to_string() }, |w| w.what.clone())
+        });
+        for (n, w) in count(what) {
+            println!("  {n:>3} x {w}");
+        }
     }
     Ok(())
 }

@@ -151,6 +151,21 @@ jobs:
           kill $load
           grep -c Finished load.txt || echo "::warning::the compiler never finished; see load.txt in the artifact"
 
+      - name: Known waits, and what the reader says ended them
+        if: always()
+        working-directory: probe
+        run: |
+          cargo build --release --locked --manifest-path ../crates/etl/Cargo.toml --example waits --example etlinfo
+          cp ../target/release/examples/waits.exe ../target/release/examples/etlinfo.exe .
+          ./lagcam.exe record --seconds 15 --out waits.etl > waits-record.txt 2>&1 &
+          recording=$!
+          sleep 2
+          ./waits.exe waits-list.txt 20 || echo "::error::waits.exe failed"
+          wait $recording || { cat waits-record.txt; echo "::error::no recording"; exit 1; }
+          ./etlinfo.exe waits.etl --rounds=waits-list.txt | tr -d '\r' | tee waits-result.txt
+          { echo "**Known waits**"; echo '```'; cat waits-result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          ./etlinfo.exe waits.etl --check | tr -d '\r' | tee waits-check.txt || echo "::error::the recording breaks a rule"
+
       - name: Keep the short snapshot
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
