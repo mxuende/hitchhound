@@ -31,7 +31,13 @@ const WM_ARM: u32 = WM_APP + 1;
 /// A verdict is ready (tray only); the hiccups are in `FRESH`.
 pub const WM_FRESH: u32 = WM_APP + 2;
 pub const WM_TRAY: u32 = WM_APP + 3;
-pub static FRESH: Mutex<Vec<Hiccup>> = Mutex::new(Vec::new());
+pub static FRESH: Mutex<Vec<Fresh>> = Mutex::new(Vec::new());
+/// An answer, and how to tell it: see `Found`.
+pub struct Fresh {
+    pub hiccup: Hiccup,
+    pub starting: bool,
+    pub again: bool,
+}
 /// Programs that came back after we had looked at them while they hung: name and whole length in ms.
 pub static GREW: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
 
@@ -420,6 +426,8 @@ impl Watch {
                 front: true,
                 name: String::new(),
                 raw: String::new(),
+                starting: false,
+                again: false,
             });
         }
         self.beats += 1;
@@ -478,7 +486,7 @@ impl Watch {
             let from = self.hung.filter(|h| h.0 == tid).map_or(to.saturating_sub(ms_qpc(5_000, freq())), |h| h.1);
             self.hung = Some((tid, from));
             if qpc_ms(to - from, freq()) >= HUNG_MS && !self.done.iter().any(|(t, end, _)| *t == tid && *end >= from) {
-                self.hub.push(Found { pid, tid, from, to, by: By::Hung, front: true, name: String::new(), raw: String::new() });
+                self.hub.push(Found { pid, tid, from, to, by: By::Hung, front: true, name: String::new(), raw: String::new(), starting: false, again: false });
             }
             true
         }
@@ -503,7 +511,10 @@ impl Watch {
         let mut keep = Vec::new();
         for mut f in merge(all) {
             let what = seen(&mut self.done, &f, freq());
-            let verdict = if what == Seen::Known { Err("already reported") } else { felt(&f, &self.facts(&f), freq()) };
+            let facts = self.facts(&f);
+            let verdict = if what == Seen::Known { Err("already reported") } else { felt(&f, &facts, freq()) };
+            f.starting = !f.desktop() && facts.age_ms.is_some_and(|a| a < STARTING_MS);
+            f.again = what == Seen::CameBack;
             if f.name.is_empty() && !f.desktop() {
                 f.name = open_process(f.pid, PROCESS_QUERY_LIMITED_INFORMATION).and_then(|h| process_path(&h)).map(|p| file_name(&p).to_string()).unwrap_or_default();
             }
@@ -521,7 +532,9 @@ impl Watch {
         self.done.extend(keep.iter().map(|f| (f.tid, f.to, f.by == By::Hung)));
         let n = self.done.len();
         self.done.drain(..n.saturating_sub(16));
-        queue(&mut self.waiting, keep);
+        for f in queue(&mut self.waiting, keep) {
+            self.skip(&f, "too many at once, longer ones come first");
+        }
         let Some(longest) = self.waiting.iter().map(|f| f.ms(freq())).max() else { return };
         let no = if self.hub.s.busy.load(Relaxed) { Err(No::Later) } else { self.limits.allow(awake_clock_ms(), longest) };
         match no {
@@ -590,7 +603,10 @@ impl Watch {
 }
 
 fn found_json(f: &Found) -> String {
-    let raw = if f.raw.is_empty() { String::new() } else { format!(",\"event\":{{{}}}", f.raw) };
+    let mut raw = if f.raw.is_empty() { String::new() } else { format!(",\"event\":{{{}}}", f.raw) };
+    if f.starting {
+        raw += ",\"starting\":true";
+    }
     format!(
         "\"victim\":{{\"name\":{},\"pid\":{},\"tid\":{}}},\"desktop\":{},\"from_qpc\":{},\"to_qpc\":{},\"by\":\"{}\"{raw}",
         quote(&f.name),
@@ -648,7 +664,12 @@ fn helper(hub: &Hub, hwnd: isize, file: &str, lost: [u64; 2], until: u64, saved_
                     hub.cfg.log(&format!("{{\"t\":\"skip\",\"why\":{},{}}}", quote(why), found_json(f)));
                 }
             }
-            Some(("H", rest)) => fresh.extend(Hiccup::from_line(rest)),
+            Some(("H", rest)) => {
+                let Some((n, line)) = rest.split_once('\t') else { continue };
+                if let (Some(f), Some(hiccup)) = (n.parse::<usize>().ok().and_then(|n| found.get(n)), Hiccup::from_line(line)) {
+                    fresh.push(Fresh { hiccup, starting: f.starting, again: f.again });
+                }
+            }
             _ => {}
         }
     }
@@ -669,12 +690,13 @@ fn unexplained(hub: &Hub, hwnd: isize, found: &[Found], why: &str) {
         let after = qpc_ms(qpc().saturating_sub(f.to), freq());
         hub.cfg.log(&format!("{{\"t\":\"stall\",\"stall\":0,{},{},\"complete\":false,\"why\":{},\"verdict_after_ms\":{after}}}", found_json(f), verdict_json(&verdict), quote(why)));
         let victim = if f.name.is_empty() { "?".into() } else { f.name.clone() }; // empty would mean the whole computer
-        fresh.push(Hiccup { at: local_now() - (after / 1000) as i64, victim, verdict, complete: false });
+        let hiccup = Hiccup { at: local_now() - (after / 1000) as i64, victim, verdict, complete: false };
+        fresh.push(Fresh { hiccup, starting: f.starting, again: f.again });
     }
     tell(hwnd, fresh);
 }
 
-fn tell(hwnd: isize, fresh: Vec<Hiccup>) {
+fn tell(hwnd: isize, fresh: Vec<Fresh>) {
     if !fresh.is_empty() {
         FRESH.lock().unwrap_or_else(|e| e.into_inner()).extend(fresh);
         unsafe { PostMessageW(hwnd as HWND, WM_FRESH, 0, 0) };
@@ -700,7 +722,7 @@ fn ask(hub: Hub) {
             SendMessageTimeoutW(w, WM_NULL, 0, 0, SMTO_NORMAL, 10_000, &mut answer);
             let to = qpc();
             if qpc_ms(to - from, freq()) >= MIN_MS {
-                hub.push(Found { pid, tid, from, to, by: By::Ask, front: true, name: String::new(), raw: String::new() });
+                hub.push(Found { pid, tid, from, to, by: By::Ask, front: true, name: String::new(), raw: String::new(), starting: false, again: false });
             }
         }
     }

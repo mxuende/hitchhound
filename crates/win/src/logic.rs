@@ -8,6 +8,8 @@ use std::fmt::Write;
 
 /// The shortest freeze we care about. Windows' own delay events start at about the same length.
 pub const MIN_MS: u64 = 200;
+/// A program this young is still starting. People wait for that more than for anything else.
+pub const STARTING_MS: u64 = 10_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum By {
@@ -46,6 +48,10 @@ pub struct Found {
     pub name: String,
     /// The untouched numbers of the Windows event, for the log.
     pub raw: String,
+    /// The program was younger than `STARTING_MS`: judged like the others, but no note for it.
+    pub starting: bool,
+    /// It hung, we answered early, and now it is back: this answer takes the place of the first one.
+    pub again: bool,
 }
 
 impl Found {
@@ -116,6 +122,8 @@ pub fn delay_event(id: u16, d: &[u8], qpc: u64, freq: u64, pid: u32, tid: u32) -
         front: flags & 0xC00 != 0, // 0x400 has window focus, 0x800 is foreground
         name,
         raw: format!("\"id\":{id},\"flags\":{flags},\"ms\":{ms},\"since_remove_ms\":{removed},\"oldest_input_ms\":{oldest}"),
+        starting: false,
+        again: false,
     })
 }
 
@@ -154,9 +162,6 @@ pub fn felt(f: &Found, facts: &Facts, freq: u64) -> Result<(), &'static str> {
     if !f.front && !facts.was_front {
         return Err("not the window in front");
     }
-    if facts.age_ms.is_some_and(|a| a < 10_000) {
-        return Err("the program was still starting");
-    }
     if facts.debugged {
         return Err("a debugger holds the program");
     }
@@ -178,8 +183,6 @@ pub fn merge(mut all: Vec<Found>) -> Vec<Found> {
             _ => out.push(f),
         }
     }
-    out.sort_by_key(|f| std::cmp::Reverse(f.to - f.from));
-    out.truncate(4);
     out
 }
 
@@ -242,11 +245,11 @@ pub enum No {
     Never(&'static str),
 }
 
-/// Freezes that wait for a look, the longest eight. One look explains all of them.
-pub fn queue(waiting: &mut Vec<Found>, new: Vec<Found>) {
+/// Freezes that wait for a look, the longest sixteen. One look explains all of them. Returns those there is no room for.
+pub fn queue(waiting: &mut Vec<Found>, new: Vec<Found>) -> Vec<Found> {
     waiting.extend(new);
     waiting.sort_by_key(|f| std::cmp::Reverse(f.to - f.from));
-    waiting.truncate(8);
+    waiting.split_off(waiting.len().min(16))
 }
 
 /// Age from Windows' file times. Born in the future means that somebody set the clock back: unknown.
@@ -559,7 +562,7 @@ mod tests {
         s.encode_utf16().chain([0]).flat_map(|u| u.to_le_bytes()).collect()
     }
     fn found(tid: u32, from_ms: u64, to_ms: u64) -> Found {
-        Found { pid: 1, tid, from: ms_qpc(from_ms, F), to: ms_qpc(to_ms, F), by: By::Win32k, front: true, name: String::new(), raw: String::new() }
+        Found { pid: 1, tid, from: ms_qpc(from_ms, F), to: ms_qpc(to_ms, F), by: By::Win32k, front: true, name: String::new(), raw: String::new(), starting: false, again: false }
     }
     fn verdict(ms: u64, sure: Sure) -> Verdict {
         Verdict { culprit: Culprit::Program { name: "A \"b\".exe".into(), pid: 7 }, how: How::HeldLock, sure, chain: vec![], shares: vec![], took: ms * 1_000_000 }
@@ -602,7 +605,6 @@ mod tests {
         back.front = false;
         assert!(felt(&back, &Facts::default(), F).is_err());
         assert!(felt(&back, &front, F).is_ok());
-        assert!(felt(&found(1, 0, 300), &Facts { age_ms: Some(4000), ..front }, F).is_err());
         assert!(felt(&found(1, 0, 300), &Facts { debugged: true, ..front }, F).is_err());
         assert!(felt(&found(1, 0, 300), &Facts { input_ago_ms: AWAY_MS + 301, ..front }, F).is_err());
         assert!(felt(&found(1, 0, 300), &Facts { awake_ms: Some(2000), ..front }, F).is_err());
@@ -668,10 +670,11 @@ mod tests {
     #[test]
     fn freezes_wait_for_the_next_look() {
         let mut waiting = Vec::new();
-        queue(&mut waiting, (1..=6).map(|n| found(n, 0, 300 * n as u64)).collect());
-        queue(&mut waiting, (7..=12).map(|n| found(n, 0, 250)).collect());
+        assert!(queue(&mut waiting, (1..=6).map(|n| found(n, 0, 300 * n as u64)).collect()).is_empty());
+        let left = queue(&mut waiting, (7..=20).map(|n| found(n, 0, 250)).collect());
+        assert!(left.len() == 4 && left.iter().all(|f| f.tid > 6), "never dropped without a word");
         assert_eq!(waiting.iter().map(|f| f.tid).take(6).collect::<Vec<_>>(), [6, 5, 4, 3, 2, 1]);
-        assert_eq!(waiting.len(), 8);
+        assert_eq!(waiting.len(), 16);
         let mut l = Limits::default();
         assert_eq!(l.allow(0, 300), Ok(()));
         assert_eq!(l.allow(9_999, 36_000), Err(No::Later));

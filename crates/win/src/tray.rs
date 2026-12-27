@@ -1,6 +1,6 @@
 //! The part a person sees: icon, menu, note, history. Everything here sleeps until Windows sends a message.
 use crate::etw::names;
-use crate::hub::{self, Cfg, Hub, FRESH, GREW, WM_FRESH, WM_TRAY};
+use crate::hub::{self, Cfg, Fresh, Hub, FRESH, GREW, WM_FRESH, WM_TRAY};
 use crate::logic::{grow, replace, Notes};
 use crate::setup;
 use crate::sys::*;
@@ -85,16 +85,19 @@ fn rewrite(all: &[Hiccup]) {
     let _ = std::fs::write(data_folder().join("history.txt"), text);
 }
 
-fn remember(h: &Hiccup) {
+fn remember(new: &Fresh) {
+    let h = &new.hiccup;
     let file = data_folder().join("history.txt");
     let _ = std::fs::create_dir_all(data_folder());
     if std::fs::metadata(&file).is_ok_and(|m| m.len() > 512 * 1024) {
         let all = history();
         rewrite(&all[all.len() / 2..]);
     }
-    let mut all = history();
-    if replace(&mut all, h) {
-        return rewrite(&all);
+    if new.again {
+        let mut all = history();
+        if replace(&mut all, h) {
+            return rewrite(&all);
+        }
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&file) {
         let _ = f.write_all(format!("{}\n", h.to_line()).as_bytes());
@@ -243,7 +246,7 @@ fn fresh(hwnd: HWND) {
     all.iter().for_each(remember);
     grown();
     // One look can explain several freezes at the same moment; the longest one is the one that was felt.
-    let Some(h) = all.into_iter().max_by_key(|h| h.verdict.took) else { return };
+    let Some(h) = all.into_iter().filter(|f| !f.starting).map(|f| f.hiccup).max_by_key(|h| h.verdict.took) else { return };
     let key = words::mute_key(&h);
     let note = with(|a| {
         a.last = Some(h.clone());

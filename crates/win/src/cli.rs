@@ -113,7 +113,7 @@ fn analyze(args: &[String]) -> Result<Vec<String>, String> {
         let victim = if desktop { String::new() } else { f.get(5).filter(|n| !n.is_empty()).map_or_else(named, |n| n.to_string()) };
         let ago = qpc().saturating_sub(a.to) / freq();
         let h = Hiccup { at: local_now() - ago as i64, victim, verdict: x.verdict, complete: x.complete };
-        out.push(format!("H\t{}", h.to_line()));
+        out.push(format!("H\t{n}\t{}", h.to_line()));
     }
     Ok(out)
 }
