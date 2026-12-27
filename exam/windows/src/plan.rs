@@ -86,7 +86,7 @@ impl Cause {
             Cause::HungWindow => "the victim sends a message to another program's window, which does not answer",
             Cause::Chain2 => "the victim waits for a program that waits for the culprit",
             Cause::Chain3 => "the victim waits for a program that waits for a program that waits for the culprit",
-            Cause::Memory => "another program takes more memory than there is; the victim's own memory went to disk",
+            Cause::Memory => "another program takes more memory than there is; what the victim had in memory has to come from the disk again",
             Cause::OwnWork => "the victim itself calculates for too long",
             Cause::OwnWait => "the victim waits for its own second thread",
             Cause::OwnTimer => "the victim waits for its own second thread, which sleeps on a timer object",

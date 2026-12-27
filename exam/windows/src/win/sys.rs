@@ -191,6 +191,26 @@ impl Drop for Block {
     }
 }
 
+/// A file seen as memory, as Windows shows every program's own code to it. Windows takes such
+/// pages away first when memory is short, because it can read them again.
+pub struct Mapped {
+    ptr: *const u8,
+    len: usize,
+}
+unsafe impl Send for Mapped {}
+impl Mapped {
+    pub fn new(f: &Handle, len: usize) -> Result<Mapped, String> {
+        use windows_sys::Win32::System::Memory::*;
+        let m = Handle::new(unsafe { CreateFileMappingW(f.0, null(), PAGE_READONLY, 0, 0, null()) }, "CreateFileMapping")?;
+        let ptr = unsafe { MapViewOfFile(m.0, FILE_MAP_READ, 0, 0, len) }.Value as *const u8;
+        // The view stays until the program ends.
+        (!ptr.is_null()).then_some(Mapped { ptr, len }).ok_or_else(|| last_error("MapViewOfFile"))
+    }
+    pub fn bytes(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+}
+
 fn at(offset: u64) -> OVERLAPPED {
     let mut o: OVERLAPPED = unsafe { std::mem::zeroed() };
     o.Anonymous.Anonymous.Offset = offset as u32;

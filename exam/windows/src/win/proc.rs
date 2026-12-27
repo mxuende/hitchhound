@@ -205,7 +205,9 @@ pub fn like_at_home() -> Result<String, String> {
         SetProcessInformation(me, ProcessMemoryPriority, (&raw const memory).cast(), 4);
         let after = now();
         let text = format!("processor {:#x}, disk {}, memory {}; now {:#x}, {}, {}", before.0, before.1, before.2, after.0, after.1, after.2);
-        if (after.0, after.1, after.2) == (NORMAL_PRIORITY_CLASS, 2, 5) {
+        // Wine does not know the last two.
+        let unknown = after.1 == u32::MAX && after.2 == u32::MAX;
+        if after.0 == NORMAL_PRIORITY_CLASS && (unknown || (after.1, after.2) == (2, 5)) {
             Ok(text)
         } else {
             Err(format!("the usual priorities could not be set: {text}"))

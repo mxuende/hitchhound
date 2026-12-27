@@ -209,7 +209,7 @@ fn culprit(o: Orders) -> Result<Play, String> {
                             let mut pids = Vec::new();
                             while qpc() < end {
                                 let child = std::process::Command::new(&exe)
-                                    .arg("60")
+                                    .arg("150")
                                     .stdin(std::process::Stdio::null())
                                     .creation_flags(ABOVE_NORMAL_PRIORITY_CLASS)
                                     .spawn();
@@ -402,11 +402,15 @@ fn eat_memory(cap_mb: u64, bursts: Vec<(i64, i64)>) {
 }
 
 pub fn make_big_file(path: &str) -> Result<(), String> {
+    make_file(path, BIG_FILE >> 20)
+}
+
+pub fn make_file(path: &str, size_mb: u64) -> Result<(), String> {
     let f = open(path, Open::Direct)?;
     let mut b = Block::new(1 << 20).ok_or("no memory")?;
     let mut r = Rng::new(3);
     b.bytes().chunks_mut(8).for_each(|c| c.copy_from_slice(&r.next().to_le_bytes()));
-    for mb in 0..BIG_FILE >> 20 {
+    for mb in 0..size_mb {
         if !write_at(&f, mb << 20, b.bytes()) {
             return Err(last_error("the test file could not be written"));
         }

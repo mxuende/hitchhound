@@ -97,3 +97,6 @@ Same noise, no planted freeze, the mouse is moved. A fixed job runs (calculation
   * child-swarm (76 to 123 ms) and memory (2 real freezes in 10) were too weak: 16 children of 60 ms at a time instead of 12 of 25 ms, 3 GB of extra memory instead of 1.5 GB.
   * Every round goes on for 15 s after the last freeze instead of 5 s, because LagCam looks at most once in ten seconds and answers later for a freeze in between.
 * 2026-12-27: own-timer added. LagCam now says "not sure" there on purpose, because a vain wait for a dead server looks the same in the recording. It is reported on its own and counts for the line "own fault", but not for the comparison with the rivals, whose causes were fixed before the first result.
+* 2026-12-27, after the fourth run (same four causes, seeds 5000 to 5004): hog and high-burst now give 10 usable freezes in 10. Still too weak and changed again:
+  * child-swarm (5 of 10 under 100 ms): the children now work for 150 ms instead of 60 ms.
+  * memory (6 of 10 under 200 ms: Windows had taken the pages away but not yet used them for anything else): what the victim looks through is now a file it sees as memory, as it does with every program's own code, and no longer private memory.

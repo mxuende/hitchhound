@@ -1,7 +1,7 @@
 //! The program that freezes: a real window whose one thread answers messages and shows a new
 //! picture about sixty times a second. It writes down every silence of its own, to the tick.
 
-use super::cast::{make_big_file, Orders, Play, BIG_FILE};
+use super::cast::{make_big_file, make_file, Orders, Play, BIG_FILE};
 use super::sys::*;
 use crate::json::Json;
 use crate::plan::*;
@@ -25,7 +25,7 @@ const ASK: u32 = WM_APP + 1;
 const CLICK_MS: f64 = 60.0;
 /// The victim gives up on slow reads after this long, so that no stall reaches two seconds.
 const PATIENCE_MS: f64 = 1_400.0;
-/// Memory the victim looks through in the memory round.
+/// What the victim looks through in the memory round: a file it sees as memory, like its own code.
 const BOOK_MB: usize = 400;
 
 unsafe extern "system" fn procedure(w: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LRESULT {
@@ -278,20 +278,24 @@ fn action(o: &Orders) -> Result<Action, String> {
             })
         }
         Cause::Memory => {
-            let mut b = Block::new(BOOK_MB << 20).ok_or("no memory")?;
-            let mut r = Rng::new(p.seed ^ 6);
-            b.bytes().chunks_mut(8).for_each(|c| c.copy_from_slice(&r.next().to_le_bytes()));
-            Box::new(move |_, _| {
+            let path = o.file(p.object(8));
+            make_file(&path, BOOK_MB as u64)?;
+            let b = Mapped::new(&open(&path, Open::Shared)?, BOOK_MB << 20)?;
+            let look = move |patience: f64| {
                 let t = qpc();
                 let mut sum = 0u8;
-                for page in b.bytes().chunks(4096) {
-                    sum = sum.wrapping_add(page[0]);
-                    if ms(qpc() - t) > PATIENCE_MS {
+                let pages = b.bytes().len() / 4096;
+                // Here and there, as programs do, and not in a row. 7919 is prime.
+                for n in 0..pages {
+                    sum = sum.wrapping_add(b.bytes()[n * 7919 % pages * 4096]);
+                    if n % 64 == 0 && ms(qpc() - t) > patience {
                         break;
                     }
                 }
                 std::hint::black_box(sum);
-            })
+            };
+            look(50_000.0);
+            Box::new(move |_, _| look(PATIENCE_MS))
         }
         Cause::OwnWork => {
             let silent = o.silent;
