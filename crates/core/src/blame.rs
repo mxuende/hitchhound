@@ -64,6 +64,8 @@ struct Client {
     most: f64,
     /// More than one of its threads got answers.
     several: bool,
+    /// Answers it got while the asker waited for a single one.
+    inside: usize,
 }
 
 /// How fast a disk answers when nothing is wrong.
@@ -105,7 +107,7 @@ pub struct Blame<'a> {
     pokers: Map<(Th, Prog), bool>,
     /// The time in question was slept, not worked.
     asleep: bool,
-    last_clients: Option<(Th, Ns, Ns, bool, Vec<(Th, f64)>, f64)>,
+    last_clients: Option<(Th, Ns, Ns, bool, Vec<(Th, f64, f64)>, f64)>,
     bosses: Map<(Th, u32), (Actor, Th, bool)>,
     /// Per program: how new its processor use is, 0.3 (as always) to 1 (only now).
     fresh: Map<Prog, f64>,
@@ -285,6 +287,10 @@ impl<'a> Blame<'a> {
         let tw = wake.map_or(g1, |w| w.t.max(g0));
         if a < tw.min(b) {
             let by = wake.map_or(INTERRUPT, |w| w.by);
+            // Woken only to go: somebody ended the program. That ends every wait and says nothing about its reason.
+            if wake.is_some_and(|w| w.by < SPECIAL) && self.only_exits(th, k) {
+                return if why == Why::Sleep { self.sleep(th, g0, tw, a, b.min(tw), at, q) } else { self.lost_track(at, len(a, b)) };
+            }
             let was = self.guessing;
             self.guessing |= wake.is_none() || wake.is_some_and(|w| w.odd);
             if known {
@@ -385,12 +391,9 @@ impl<'a> Blame<'a> {
         let was = self.guessing;
         if why == Why::Sleep {
             // only the clock ends a sleep; anything else belongs to a later wait that we did not see begin
-            self.guessing |= self.again_and_again(th, g0, tw) 
-                || (SPECIAL..TIMER).contains(&by) && !matches!(kind_of(ix.text(by - SPECIAL)), Module::Clock)
+            self.guessing |= (SPECIAL..TIMER).contains(&by) && !matches!(kind_of(ix.text(by - SPECIAL)), Module::Clock)
                 || by == INTERRUPT && matches!(self.outside(by, tw), (Outside::Net, true));
-            self.asleep = true;
-            self.own(th, a, b, len(a, b), How::OwnWait, at, q);
-            self.asleep = false;
+            self.sleep(th, g0, tw, a, b, at, q);
             self.guessing = was;
             return;
         }
@@ -428,6 +431,30 @@ impl<'a> Blame<'a> {
             Outside::Unclear => self.lost_track(at, len(a, b)),
         }
         self.guessing = was;
+    }
+
+    /// `th` slept from `g0` to `tw`; we look at `a..b` of it.
+    #[allow(clippy::too_many_arguments)]
+    fn sleep(&mut self, th: Th, g0: Ns, tw: Ns, a: Ns, b: Ns, at: usize, q: Quest) {
+        let was = self.guessing;
+        self.guessing |= self.again_and_again(th, g0, tw);
+        self.asleep = true;
+        self.own(th, a, b, len(a, b), How::OwnWait, at, q);
+        self.asleep = false;
+        self.guessing = was;
+    }
+
+    /// Does `th` do nothing more from its run `k` on but end?
+    fn only_exits(&self, th: Th, k: usize) -> bool {
+        let ix = self.ix;
+        let mut worked = 0;
+        for r in ix.threads[th as usize].runs[k.min(ix.threads[th as usize].runs.len())..].iter().take(50).map(|r| ix.runs[*r as usize]) {
+            worked += r.b.saturating_sub(r.a);
+            if r.end == End::Wait(Why::Exited) {
+                return worked < 20 * MS;
+            }
+        }
+        false
     }
 
     /// Many short sleeps in a row: it looks again and again for something that leaves no trace in the recording.
@@ -715,14 +742,9 @@ impl<'a> Blame<'a> {
         }
         let mut left = 1.0;
         let (clients, open) = self.clients(th, q);
-        for (client, part) in clients {
-            left -= part;
-            if ix.prog(client) == self.me {
-                self.charge_me(at, how, ns * part);
-            } else {
-                let n = self.step(at, self.actor(client), How::KeptHelperBusy);
-                self.charge(n, client, ns * part);
-            }
+        for (client, part, guess) in clients {
+            left -= part + guess;
+            self.charge_client(at, client, how, ns * part, ns * guess);
         }
         // it slept between two pokes; our wait was for something else
         if self.asleep && q.asker < SPECIAL && self.only_pokes(q.asker, th) {
@@ -773,6 +795,20 @@ impl<'a> Blame<'a> {
         (n >= 5).then_some(n >= 20 && each < 3e6 || usual.is_some_and(|u| each < 3.0 * u))
     }
 
+    fn charge_client(&mut self, at: usize, client: Th, how: How, ns: f64, guess: f64) {
+        for (ns, unproven) in [(ns, false), (guess, true)] {
+            let was = self.guessing;
+            self.guessing |= unproven;
+            if self.ix.prog(client) == self.me {
+                self.charge_me(at, how, ns);
+            } else if ns > 0.0 {
+                let n = self.step(at, self.actor(client), How::KeptHelperBusy);
+                self.charge(n, client, ns);
+            }
+            self.guessing = was;
+        }
+    }
+
     /// What is left for the helper itself; the open part of it only as a guess.
     fn charge_rest(&mut self, at: usize, th: Th, ns: f64, left: f64, open: f64) {
         let open = open.min(left).max(0.0);
@@ -789,14 +825,9 @@ impl<'a> Blame<'a> {
             let q = Quest { asker: NOBODY, since: a.min(b.saturating_sub(300 * MS)).max(self.ix.start), until: b, depth: 1, strict: true, owner: NOBODY, owner_depth: 0 };
             let (clients, o) = self.clients(th, q);
             open = o;
-            for (client, part) in clients {
-                left -= part;
-                if self.ix.prog(client) == self.me {
-                    self.charge_me(at, How::OwnWork, ns * part);
-                } else {
-                    let n = self.step(at, self.actor(client), How::KeptHelperBusy);
-                    self.charge(n, client, ns * part);
-                }
+            for (client, part, guess) in clients {
+                left -= part + guess;
+                self.charge_client(at, client, How::OwnWork, ns * part, ns * guess);
             }
         }
         self.charge_rest(at, th, ns, left, open);
@@ -805,7 +836,7 @@ impl<'a> Blame<'a> {
     /// For whom was the helper `th` working while the asker waited? Parts of its time per client; the rest is its own.
     /// We look at its whole busy stretch, because a queue may have filled up before the asker came.
     /// The last number is the part that may have been for others or not: nothing in the recording decides it.
-    fn clients(&mut self, th: Th, q: Quest) -> (Vec<(Th, f64)>, f64) {
+    fn clients(&mut self, th: Th, q: Quest) -> (Vec<(Th, f64, f64)>, f64) {
         if let Some((t, a, b, strict, m, open)) = &self.last_clients {
             if (*t, *a, *b, *strict) == (th, q.since, q.until, q.strict) {
                 return (m.clone(), *open);
@@ -835,25 +866,31 @@ impl<'a> Blame<'a> {
             }
             let ns = len(t, x.t);
             t = x.t;
+            let inside = usize::from(x.t > q.since);
             match found.iter_mut().find(|f| f.prog == c) {
                 Some(f) => {
                     f.ns += ns;
                     f.answers += 1;
                     f.several |= f.th != x.target;
+                    f.inside += usize::from(x.t > q.since);
                 }
-                None => found.push(Client { prog: c, th: x.target, ns, answers: 1, trust: 0.0, weight: 0.0, most: f64::INFINITY, several: false }),
+                None => found.push(Client { prog: c, th: x.target, ns, answers: 1, trust: 0.0, weight: 0.0, most: f64::INFINITY, several: false, inside }),
             }
         }
         let span = len(began, q.until).max(1.0);
         let tail = len(t, q.until);
-        let mut out: Vec<(Th, f64)> = vec![];
+        let mut out: Vec<(Th, f64, f64)> = vec![];
         // Somebody set it to work before the asker came and was never answered: a pile of orders, or one it is stuck with?
         if found.is_empty() {
             if let Some(x) = starter.filter(|x| queued && ix.prog(*x) != p && ix.prog(*x) != ix.prog(q.asker) && ix.sort(*x) == Sort::User) {
-                found.push(Client { prog: ix.prog(x), th: x, ns: 0.0, answers: 0, trust: 0.0, weight: 0.0, most: f64::INFINITY, several: false });
+                found.push(Client { prog: ix.prog(x), th: x, ns: 0.0, answers: 0, trust: 0.0, weight: 0.0, most: f64::INFINITY, several: false, inside: 0 });
             }
         }
-        for f in &mut found {
+        // Whoever has one question at a time gets one answer per round of the queue, like everybody else. Many more
+        // than all others mean that it had a pile of orders in the queue all the time.
+        let answers: Vec<usize> = found.iter().map(|f| f.answers).collect();
+        let times_more = |i: usize, k: usize| answers.len() > 1 && answers.iter().enumerate().all(|(j, n)| j == i || k * n <= answers[i]);
+        for (i, f) in found.iter_mut().enumerate() {
             f.trust = self.serves(p, f.prog);
             let met = self.relations.get(&p).and_then(|r| r.with.get(&f.prog)).copied().unwrap_or_default();
             if f.answers >= 3 && met.went == 0.0 && met.came >= 1.0 {
@@ -872,7 +909,9 @@ impl<'a> Blame<'a> {
             // One answer proves no flood: the helper may simply have been slow with it. All the more
             // if the client is a regular whose earlier questions did no harm.
             let regular = self.relations.get(&p).and_then(|r| r.with.get(&f.prog)).is_some_and(|x| x.came >= 3.0);
-            f.weight = if regular { [0.2, 0.2, 0.4, 1.0] } else { [0.4, 0.5, 0.8, 1.0] }[f.answers.min(3)];
+            // With nobody to compare it with, only the answers count that it got while the asker waited for a single one.
+            let n = if q.strict || f.answers >= 4 && times_more(i, 3) { f.answers } else { f.inside };
+            f.weight = if regular { [0.2, 0.2, 0.4, 1.0] } else { [0.4, 0.5, 0.8, 1.0] }[n.min(3)];
             if f.answers == 0 && self.ran(f.th, began, q.until) > 0.1 * span {
                 f.weight = 0.85;
             }
@@ -898,18 +937,27 @@ impl<'a> Blame<'a> {
             }
             found[l].ns += more;
         }
-        // An old customer whose question usually takes a moment did not suddenly cause all this work:
-        // somebody we do not see did.
-        for f in &mut found {
-            nobodys += (f.ns - f.most).max(0.0);
-            f.ns = f.ns.min(f.most);
+        // An old customer whose question usually takes a moment did not suddenly cause all this work: somebody we
+        // do not see did. Unless one had by far the largest pile of orders, then it was probably that one.
+        let piles = lead.filter(|l| found[*l].answers >= 4 && times_more(*l, 3));
+        let clear = piles.filter(|l| found[*l].answers >= 5 && times_more(*l, 5));
+        let mut excess = 0.0;
+        for (i, f) in found.iter_mut().enumerate() {
+            if Some(i) != clear {
+                excess += (f.ns - f.most).max(0.0);
+                f.ns = f.ns.min(f.most);
+            }
+        }
+        if piles.is_none() {
+            nobodys += excess;
         }
         // signs of other customers, but too few to be sure; and what was waiting in the queue could be anybody's
         let theirs: f64 = found.iter().map(|f| if f.trust > 0.3 { f.ns } else { f.ns * f.trust }).sum();
         let queue = if lead.is_some() && queued { (span - nobodys - found.iter().map(|f| f.ns).sum::<f64>()).clamp(0.0, tail) } else { 0.0 };
-        out.extend(found.iter().map(|f| (f.th, f.ns * f.trust * f.weight / span)));
+        out.extend(found.iter().enumerate().map(|(i, f)| (f.th, f.ns * f.trust * f.weight / span, if Some(i) == piles { excess / span } else { 0.0 })));
         out.retain(|o| o.1 > 0.0);
         let open = ((theirs + queue + nobodys).min(span) / span - out.iter().map(|o| o.1).sum::<f64>()).max(0.0);
+        let open = open.min(1.0 - out.iter().map(|o| o.1 + o.2).sum::<f64>()).max(0.0);
         self.last_clients = Some((th, q.since, q.until, q.strict, out.clone(), open));
         (out, open)
     }

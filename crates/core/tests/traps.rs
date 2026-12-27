@@ -528,3 +528,21 @@ fn nobody_runs_in_two_places_at_once() {
     let v = d.ask(app, 50.0, 350.0);
     assert_eq!(v.sure, Unsure, "{v:#?}");
 }
+
+#[test]
+fn whoever_ends_a_hanging_program_is_not_the_reason_that_it_hung() {
+    // the app hangs, somebody ends it: the wait is over, but only so that the thread can go
+    for (off, itself) in [(SLEEP, true), (WAIT, false)] {
+        let mut d = Draw::new(2);
+        let (app, killer) = (d.program("app.exe"), d.program("taskmgr.exe"));
+        d.run(0, app, 0.0, 1.0, off).run(1, killer, 599.0, 601.0, WAIT).wake(600.0, app, killer);
+        d.run(0, app, 600.1, 600.3, READY).run(0, app, 600.4, 600.6, Off::Wait(Why::Exited));
+        let v = d.ask(app, 1.0, 600.0);
+        if itself {
+            expect(&v, "itself", How::OwnWait, Likely);
+        } else {
+            assert_eq!(v.sure, Unsure, "{v:#?}");
+        }
+        expect_not(&v, "taskmgr.exe");
+    }
+}
