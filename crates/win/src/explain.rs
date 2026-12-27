@@ -8,6 +8,8 @@ pub struct Answer {
     pub verdict: Verdict,
     /// The recording covers the whole freeze and nothing was lost.
     pub complete: bool,
+    /// The engine's reasons in one line, for the log only.
+    pub notes: String,
 }
 
 pub struct Look {
@@ -178,12 +180,12 @@ pub fn answer(l: &Look, a: &Asked, us: Pid) -> Answer {
     let victim = l.r.thread_at(a.tid, to);
     let stall = Stall { victim, from: since(l, victim, l.r.ns(a.from)), to };
     let covered = a.from >= l.r.qpc_zero && stall.from >= l.whole && l.r.trace.events.last().is_some_and(|e| e.t >= stall.to);
-    let mut verdict = lagcam_core::explain_for(&l.r.trace, &stall, us);
+    let (mut verdict, notes) = lagcam_core::explain_with_notes(&l.r.trace, &stall, us);
     if !covered {
         verdict.sure = Sure::Unsure; // the cause may lie in the part we do not have
         verdict.took = (a.to.saturating_sub(a.from) as u128 * 1_000_000_000 / l.r.qpc_freq.max(1) as u128) as Ns; // but we know how long it was
     }
-    Answer { verdict, complete: covered && l.r.trace.lost == 0 }
+    Answer { verdict, complete: covered && l.r.trace.lost == 0, notes }
 }
 
 /// One freeze and what we say about it.
@@ -483,7 +485,7 @@ mod tests {
             desktop,
             name: String::new(),
             a: Asked { pid: 1, tid: n as u32, from, to },
-            x: Answer { verdict: Verdict { culprit: Culprit::Unknown, how: How::Unknown, sure, chain: vec![], shares: vec![], took: 0 }, complete: true },
+            x: Answer { verdict: Verdict { culprit: Culprit::Unknown, how: How::Unknown, sure, chain: vec![], shares: vec![], took: 0 }, complete: true, notes: String::new() },
             free: String::new(), ms: 0,
         };
         let left = |all: &[Told]| all.iter().filter(|t| twice(t, all).is_none()).map(|t| t.n).collect::<Vec<_>>();
