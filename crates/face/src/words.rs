@@ -308,8 +308,8 @@ pub fn explain(h: &Hiccup, lang: Lang) -> String {
     if let Culprit::Memory { biggest: Some(b) } = &v.culprit {
         let b = names::program(b, lang);
         out += &match zh {
-            true => format!("占得最多的是{b}。"),
-            false => format!(" {} used the most.", starting(&b)),
+            true => format!("在那之前，占用涨得最多的是{b}。"),
+            false => format!(" {} had grown the most by then.", starting(&b)),
         };
     }
     if zh {
