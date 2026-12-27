@@ -48,6 +48,8 @@ pub struct Found {
     pub name: String,
     /// The untouched numbers of the Windows event, for the log.
     pub raw: String,
+    /// Our thread that asked the window (`By::Ask`), else 0. The recording shows when the answer came.
+    pub asker: u32,
     /// The program was younger than `STARTING_MS`: judged like the others, but no note for it.
     pub starting: bool,
     /// It hung, we answered early, and now it is back: this answer takes the place of the first one.
@@ -122,6 +124,7 @@ pub fn delay_event(id: u16, d: &[u8], qpc: u64, freq: u64, pid: u32, tid: u32) -
         front: flags & 0xC00 != 0, // 0x400 has window focus, 0x800 is foreground
         name,
         raw: format!("\"id\":{id},\"flags\":{flags},\"ms\":{ms},\"since_remove_ms\":{removed},\"oldest_input_ms\":{oldest}"),
+        asker: 0,
         starting: false,
         again: false,
     })
@@ -168,7 +171,7 @@ pub fn felt(f: &Found, facts: &Facts, freq: u64) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Same thread, overlapping times: one freeze. Longest first, at most four.
+/// Same thread, overlapping times: one freeze. What Windows says needs no further proof.
 pub fn merge(mut all: Vec<Found>) -> Vec<Found> {
     all.sort_by_key(|f| (f.tid, f.from));
     let mut out: Vec<Found> = Vec::new();
@@ -178,6 +181,9 @@ pub fn merge(mut all: Vec<Found>) -> Vec<Found> {
                 l.to = l.to.max(f.to);
                 if l.raw.is_empty() {
                     l.raw = f.raw;
+                }
+                if f.by == By::Win32k {
+                    (l.by, l.asker) = (f.by, 0);
                 }
             }
             _ => out.push(f),
@@ -226,14 +232,26 @@ pub enum Seen {
 
 /// Windows counts in ticks of 16 ms, so a freeze that follows directly on another can seem to begin before the end of
 /// that one. It is the same freeze only if it also ends there.
+/// A late heartbeat is no news either if the window in front was dealt with for the same time.
 pub fn seen(done: &mut [Done], f: &Found, freq: u64) -> Seen {
-    match done.iter_mut().rev().find(|d| d.0 == f.tid && f.from <= d.1) {
-        Some(d) if d.2 && f.by == By::Win32k => {
+    match done.iter_mut().rev().find(|d| (d.0 == f.tid || f.desktop()) && f.from <= d.1) {
+        Some(d) if d.2 && !matches!(f.by, By::Hung | By::Heartbeat) => {
             d.2 = false;
             Seen::CameBack
         }
         Some(d) if f.to <= d.1 + ms_qpc(MIN_MS, freq) => Seen::Known,
         _ => Seen::New,
+    }
+}
+
+/// How many heartbeats to wait before deciding, so that all reports about one freeze are there. When everything stood
+/// still the window in front has a side of its own, which comes a little later.
+pub fn patience(found: &[Found]) -> u32 {
+    let alone = |f: &Found| f.desktop() && !found.iter().any(|g| !g.desktop() && g.from < f.to && f.from < g.to);
+    if found.iter().any(alone) {
+        4
+    } else {
+        1
     }
 }
 
@@ -562,7 +580,7 @@ mod tests {
         s.encode_utf16().chain([0]).flat_map(|u| u.to_le_bytes()).collect()
     }
     fn found(tid: u32, from_ms: u64, to_ms: u64) -> Found {
-        Found { pid: 1, tid, from: ms_qpc(from_ms, F), to: ms_qpc(to_ms, F), by: By::Win32k, front: true, name: String::new(), raw: String::new(), starting: false, again: false }
+        Found { pid: 1, tid, from: ms_qpc(from_ms, F), to: ms_qpc(to_ms, F), by: By::Win32k, front: true, name: String::new(), raw: String::new(), asker: 0, starting: false, again: false }
     }
     fn verdict(ms: u64, sure: Sure) -> Verdict {
         Verdict { culprit: Culprit::Program { name: "A \"b\".exe".into(), pid: 7 }, how: How::HeldLock, sure, chain: vec![], shares: vec![], took: ms * 1_000_000 }
@@ -665,6 +683,26 @@ mod tests {
         assert_eq!(seen(&mut done, &Found { by: By::Hung, ..back.clone() }, F), Seen::New);
         assert_eq!(seen(&mut done, &back, F), Seen::CameBack);
         assert_ne!(seen(&mut done, &back, F), Seen::CameBack, "only once");
+    }
+
+    #[test]
+    fn all_reports_about_one_freeze_come_together() {
+        let heart = |from, to| Found { by: By::Heartbeat, name: String::new(), ..found(99, from, to) };
+        assert!(heart(0, 500).desktop() && !found(1, 0, 500).desktop());
+        assert_eq!(patience(&[found(1, 0, 500)]), 1);
+        assert_eq!(patience(&[heart(0, 500)]), 4, "the window in front will have a side of its own");
+        assert_eq!(patience(&[heart(0, 500), found(1, 100, 600)]), 1);
+        assert_eq!(patience(&[heart(0, 500), found(1, 600, 900)]), 4, "that is another freeze");
+        let mut done = vec![(5, ms_qpc(1_000, F), false)];
+        assert_eq!(seen(&mut done, &heart(500, 1_050), F), Seen::Known, "the window was dealt with");
+        assert_eq!(seen(&mut done, &heart(500, 1_900), F), Seen::New);
+        // Asked and reported: what Windows says needs no proof from the recording.
+        let asked = Found { by: By::Ask, asker: 42, ..found(5, 0, 700) };
+        let m = merge(vec![found(5, 100, 690), asked.clone()]);
+        assert_eq!((m.len(), m[0].asker, m[0].by == By::Win32k, m[0].ms(F)), (1, 0, true, 700));
+        assert_eq!(merge(vec![asked])[0].asker, 42);
+        // Hung for long, answered early, and now it answers us again.
+        assert_eq!(seen(&mut [(5, ms_qpc(300, F), true)], &m[0], F), Seen::CameBack);
     }
 
     #[test]

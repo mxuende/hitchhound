@@ -351,7 +351,7 @@ pub fn run(cfg: Cfg) -> Result<(), String> {
     pump();
     note::close();
     drop(running);
-    setup::sweep();
+    setup::farewell();
     Ok(())
 }
 

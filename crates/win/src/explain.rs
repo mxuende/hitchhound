@@ -1,6 +1,6 @@
 //! From a saved recording to verdicts. Needs no Windows, so a recording from any machine can be examined anywhere.
-use crate::logic::{known_read, option, read_stalls, ring_kb, verdict_json, Asked, MIN_MS};
-use lagcam_core::model::{Kind, Ns, Off, Stall, Sure, Trace, Verdict, Waker, Why};
+use crate::logic::{known_read, option, qpc_ms, read_stalls, ring_kb, verdict_json, Asked, MIN_MS};
+use lagcam_core::model::{Kind, Ns, Off, Stall, Sure, Tid, Trace, Verdict, Waker, Why};
 use lagcam_etl::{read_with, Known, Recording};
 use std::collections::HashSet;
 
@@ -23,7 +23,7 @@ pub fn open(file: &[u8], known: &Known, lost: [u64; 2], ring: Option<u32>) -> Re
     let mut r = read_with(file, known).map_err(|e| e.to_string())?;
     r.trace.lost = recent(r.trace.lost, r.info.events_lost as u64 + r.info.buffers_lost as u64, lost);
     let ring = ring.unwrap_or(ring_kb(r.trace.cpus as u32)) as usize * 1024;
-    let whole = whole_from(&r.trace, file.len() >= ring / 10 * 9);
+    let whole = whole_from(&r.trace, file.len() >= ring / 10 * 9).max(r.whole_from); // two proofs, the later one counts
     Ok(Look { r, whole })
 }
 
@@ -51,9 +51,35 @@ fn whole_from(t: &Trace, full: bool) -> Ns {
     last
 }
 
+/// We asked the window and it was silent. When did it really answer? The one who answers wakes the one who asked, and the
+/// recording shows that. `None`: it answered in time, only we got the answer late.
+pub fn answered(l: &Look, a: &Asked, asker: u32) -> Option<u64> {
+    let (from, to) = (l.r.ns(a.from), l.r.ns(a.to));
+    let (victim, me) = (l.r.thread_at(a.tid, to), l.r.thread_at(asker, to));
+    let events = l.r.trace.events.iter().rev().skip_while(|e| e.t > to).take_while(|e| e.t >= from);
+    let end = events.filter(|e| e.kind == Kind::Wake { target: me, by: Waker::Thread(victim) }).map(|e| e.t).next();
+    let end = end.map_or(a.to, |t| a.from + ((t - from) as u128 * l.r.qpc_freq as u128 / 1_000_000_000) as u64);
+    (qpc_ms(end - a.from, l.r.qpc_freq) >= MIN_MS).then_some(end)
+}
+
+/// Whoever wants to run at the beginning of a freeze has wanted it since a little earlier: since then it stands still.
+fn since(l: &Look, victim: Tid, from: Ns) -> Ns {
+    let mut ready = None;
+    for e in l.r.trace.events.iter().take_while(|e| e.t <= from) {
+        match e.kind {
+            Kind::Switch { prev, off, .. } if prev == victim => ready = (off == Off::Runnable).then_some(e.t),
+            Kind::Switch { next, .. } if next == victim => ready = None,
+            Kind::Wake { target, .. } if target == victim => ready = ready.or(Some(e.t)),
+            _ => {}
+        }
+    }
+    ready.filter(|t| *t >= l.whole).unwrap_or(from)
+}
+
 pub fn answer(l: &Look, a: &Asked) -> Answer {
     let to = l.r.ns(a.to);
-    let stall = Stall { victim: l.r.thread_at(a.tid, to), from: l.r.ns(a.from), to };
+    let victim = l.r.thread_at(a.tid, to);
+    let stall = Stall { victim, from: since(l, victim, l.r.ns(a.from)), to };
     let covered = a.from >= l.r.qpc_zero && stall.from >= l.whole && l.r.trace.events.last().is_some_and(|e| e.t >= stall.to);
     let mut verdict = lagcam_core::explain(&l.r.trace, &stall);
     if !covered {
@@ -61,6 +87,29 @@ pub fn answer(l: &Look, a: &Asked) -> Answer {
         verdict.took = (a.to.saturating_sub(a.from) as u128 * 1_000_000_000 / l.r.qpc_freq.max(1) as u128) as Ns; // but we know how long it was
     }
     Answer { verdict, complete: covered && l.r.trace.lost == 0 }
+}
+
+/// One freeze and what we say about it.
+pub struct Told {
+    pub n: usize,
+    pub desktop: bool,
+    pub name: String,
+    pub a: Asked,
+    pub x: Answer,
+    pub ms: u128,
+}
+
+/// When everything stood still, both our heartbeat and the window in front tell of it. That is one freeze and gets one
+/// answer: the one about the window, unless only the other one knows the cause.
+pub fn twice(t: &Told, all: &[Told]) -> Option<&'static str> {
+    let same = |o: &&Told| o.desktop != t.desktop && o.a.to.min(t.a.to).saturating_sub(o.a.from.max(t.a.from)) >= (t.a.to - t.a.from) / 2;
+    let sure = |x: &Told| x.x.verdict.sure > Sure::Unsure;
+    let other = all.iter().filter(same).max_by_key(|o| o.x.verdict.sure)?;
+    match t.desktop {
+        true if sure(other) || !sure(t) => Some("the same freeze as the one of the window in front"),
+        false if sure(other) && !sure(t) => Some("the whole computer stood still, see there"),
+        _ => None,
+    }
 }
 
 /// Our own thread woke up late. Does that mean that everybody was stopped? Only if it wanted to run and did not get a
@@ -190,6 +239,50 @@ mod tests {
         assert!(!world(wait, Some((980, Waker::Thread(9)))), "waited for another thread");
         assert!(!world(wait, None), "no idea");
         assert!(world(Off::Wait(Why::PageIn), Some((300, Waker::Interrupt))), "a short read, then nobody let it run");
+    }
+
+    #[test]
+    fn a_silent_window_must_be_late_itself() {
+        const MS: u64 = 1_000_000;
+        // Thread 5 owns the window: it waits, is woken at 100 ms and gets no processor until `runs`. Thread 7 asked at 200 ms.
+        let world = |runs: u64, answers: Option<u64>, to: u64| {
+            let mut e = vec![at(0, 0), Event { t: 50 * MS, kind: Kind::Switch { cpu: 0, prev: 5, next: 2, off: Off::Wait(Why::Object), next_prio: 8 } }];
+            e.push(Event { t: 100 * MS, kind: Kind::Wake { target: 5, by: Waker::Timer } });
+            e.push(Event { t: runs * MS, kind: Kind::Switch { cpu: 0, prev: 2, next: 5, off: Off::Runnable, next_prio: 8 } });
+            e.extend(answers.map(|ms| Event { t: ms * MS, kind: Kind::Wake { target: 7, by: Waker::Thread(5) } }));
+            e.push(at(2_000, 0));
+            let mut r = Recording::default();
+            (r.trace, r.qpc_freq, r.qpc_zero) = (trace(e), 1_000_000_000, 0);
+            let l = Look { r, whole: 0 };
+            let a = Asked { pid: 1, tid: 5, from: 200 * MS, to: to * MS };
+            (answered(&l, &a, 7).map(|t| t / MS), since(&l, 5, 200 * MS) / MS)
+        };
+        assert_eq!(world(900, Some(901), 902), (Some(901), 100), "stood still since it wanted to run");
+        assert_eq!(world(900, Some(901), 1_700), (Some(901), 100), "we came later still: that does not count");
+        assert_eq!(world(210, Some(211), 1_700), (None, 100), "answered at once, only we were held up");
+        assert_eq!(world(150, Some(211), 1_700), (None, 200), "it was at work when we asked");
+        assert_eq!(world(900, None, 1_000), (Some(1_000), 100), "nothing to be seen: believe the clock");
+    }
+
+    #[test]
+    fn one_freeze_gets_one_answer() {
+        use lagcam_core::model::{Culprit, How};
+        let told = |n: usize, desktop: bool, from: u64, to: u64, sure: Sure| Told {
+            n,
+            desktop,
+            name: String::new(),
+            a: Asked { pid: 1, tid: n as u32, from, to },
+            x: Answer { verdict: Verdict { culprit: Culprit::Unknown, how: How::Unknown, sure, chain: vec![], shares: vec![], took: 0 }, complete: true },
+            ms: 0,
+        };
+        let left = |all: &[Told]| all.iter().filter(|t| twice(t, all).is_none()).map(|t| t.n).collect::<Vec<_>>();
+        let (whole, front) = (|s| told(0, true, 100, 560, s), |s| told(1, false, 0, 550, s));
+        assert_eq!(left(&[whole(Sure::Certain), front(Sure::Unsure)]), [0]);
+        assert_eq!(left(&[whole(Sure::Certain), front(Sure::Likely)]), [1]);
+        assert_eq!(left(&[whole(Sure::Unsure), front(Sure::Unsure)]), [1]);
+        assert_eq!(left(&[whole(Sure::Unsure), told(1, false, 540, 900, Sure::Certain)]), [0, 1], "two freezes");
+        assert_eq!(left(&[front(Sure::Unsure), told(2, false, 0, 550, Sure::Certain)]), [1, 2], "two windows");
+        assert_eq!(left(&[whole(Sure::Unsure)]), [0]);
     }
 
     #[test]

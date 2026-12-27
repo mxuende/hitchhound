@@ -37,6 +37,23 @@ pub struct Folder(PathBuf);
 /// Could not be deleted yet, perhaps a virus scanner was reading. Tried again by `sweep`.
 static LEFT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
+/// Those in use right now.
+static OPEN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// At the end of the program: an analysis may still be going on, or Windows may still hold a file. Two seconds, then the
+/// next start has to do it.
+pub fn farewell() {
+    let mut left = LEFT.lock().unwrap_or_else(|e| e.into_inner());
+    left.append(&mut OPEN.lock().unwrap_or_else(|e| e.into_inner()));
+    for _ in 0..20 {
+        left.retain(|p| !remove_folder(p));
+        if left.is_empty() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 impl Folder {
     pub fn new() -> Result<Folder, String> {
         let folder = format!("{}\\Temp\\{PRODUCT}-{}-{}", windows(), std::process::id(), qpc());
@@ -54,6 +71,7 @@ impl Folder {
                 return Err(format!("{folder}: {}", why(e)));
             }
         }
+        OPEN.lock().unwrap_or_else(|e| e.into_inner()).push(folder.clone().into());
         Ok(Folder(folder.into()))
     }
     pub fn file(&self, name: &str) -> String {
@@ -63,6 +81,7 @@ impl Folder {
 
 impl Drop for Folder {
     fn drop(&mut self) {
+        OPEN.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| *p != self.0);
         if !remove_folder(&self.0) {
             LEFT.lock().unwrap_or_else(|e| e.into_inner()).push(self.0.clone());
         }

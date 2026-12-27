@@ -88,11 +88,12 @@ struct Shared {
     quit: Handle,
     wake: Handle,
     bell: Handle,
+    /// Time to ask the window in front.
+    ask: Handle,
     paused: AtomicBool,
     busy: AtomicBool,
     /// awake_clock_ms at the last resume from sleep, 0 = never.
     resumed: AtomicU64,
-    active: AtomicBool,
     /// The last trouble we told.
     trouble: Mutex<String>,
 }
@@ -171,13 +172,13 @@ impl Drop for Sessions {
 impl Hub {
     pub fn new(cfg: Cfg) -> Hub {
         let s = Shared {
-            quit: new_event(),
+            quit: new_signal(), // two threads wait for it
             wake: new_event(),
             bell: new_event(),
+            ask: new_event(),
             paused: AtomicBool::new(false),
             busy: AtomicBool::new(false),
             resumed: AtomicU64::new(0),
-            active: AtomicBool::new(false),
             trouble: Mutex::new(String::new()),
         };
         BELL.store(s.bell.0, Relaxed);
@@ -290,8 +291,8 @@ struct Watch {
     beats: u64,
     /// The last few owners of the front window, newest at the end.
     fronts: Vec<Front>,
-    /// Something was found without Windows' own report; it was asked for and gets one beat to arrive.
-    asked: bool,
+    /// Something was found; for so many beats we have waited for the other reports about it.
+    asked: u32,
     /// Freezes already dealt with: thread, end, and whether it was still going on.
     done: Vec<Done>,
     /// Found, but we may not look yet.
@@ -309,7 +310,7 @@ impl Watch {
     fn new(hub: Hub, hwnd: isize, sessions: Option<Sessions>) -> Watch {
         let mut limits = Limits::default();
         limits.off = hub.cfg.no_limit;
-        Watch { hub, hwnd, sessions, state: State::Away, last: 0, beats: 0, fronts: vec![], asked: false, done: vec![], waiting: vec![], limits, hung: None, lost: 0, checked: None }
+        Watch { hub, hwnd, sessions, state: State::Away, last: 0, beats: 0, fronts: vec![], asked: 0, done: vec![], waiting: vec![], limits, hung: None, lost: 0, checked: None }
     }
 
     fn run(mut self) {
@@ -328,7 +329,11 @@ impl Watch {
                 }
                 2 => {
                     self.check();
-                    self.consider();
+                    if self.state == State::Busy {
+                        self.proceed(); // new reports are decided at the next heartbeats, all together
+                    } else {
+                        self.consider();
+                    }
                 }
                 3 if self.state == State::Busy => self.beat(),
                 3 => self.state = State::Away,
@@ -361,7 +366,6 @@ impl Watch {
                 flush(etw::AWAY_FLUSH_S);
             }
         }
-        self.hub.s.active.store(self.state == State::Busy, Relaxed);
         self.hub.cfg.log(&format!("{{\"t\":\"state\",\"state\":\"{:?}\",\"qpc\":{}}}", self.state, qpc()));
         self.last = awake_clock_ms();
     }
@@ -407,12 +411,15 @@ impl Watch {
         self.last = now;
         self.look_at_front();
         // Windows' report has the true beginning, and the front window has a side of its own when everything stood
-        // still. So ask for the reports first and decide one beat later.
-        let waiting = !QUEUE.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
-        if waiting && self.asked {
+        // still. So ask for the reports first and decide a little later.
+        let patience = {
+            let q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+            (!q.is_empty()).then(|| patience(&q))
+        };
+        if patience.is_some_and(|p| self.asked >= p) {
             self.consider();
-        } else if waiting {
-            self.asked = true;
+        } else if patience.is_some() {
+            self.asked += 1;
             self.flush();
         }
         if late >= MIN_MS && self.hub.cfg.heartbeat {
@@ -426,6 +433,7 @@ impl Watch {
                 front: true,
                 name: String::new(),
                 raw: String::new(),
+                asker: 0,
                 starting: false,
                 again: false,
             });
@@ -433,14 +441,13 @@ impl Watch {
         self.beats += 1;
         if self.beats % 3 == 0 {
             self.flush(); // Windows itself would hand over its reports only once a second
+            unsafe { SetEvent(self.hub.s.ask.0) };
         }
         if self.beats % 10 != 0 {
             return;
         }
         self.check();
-        if !self.waiting.is_empty() {
-            self.consider();
-        }
+        self.proceed();
         let hung = self.look_for_hung();
         if !hung && self.waiting.is_empty() && !self.hub.cfg.always && input_ago_ms() > QUIET_MS {
             self.state = State::Quiet;
@@ -486,7 +493,7 @@ impl Watch {
             let from = self.hung.filter(|h| h.0 == tid).map_or(to.saturating_sub(ms_qpc(5_000, freq())), |h| h.1);
             self.hung = Some((tid, from));
             if qpc_ms(to - from, freq()) >= HUNG_MS && !self.done.iter().any(|(t, end, _)| *t == tid && *end >= from) {
-                self.hub.push(Found { pid, tid, from, to, by: By::Hung, front: true, name: String::new(), raw: String::new(), starting: false, again: false });
+                self.hub.push(Found { pid, tid, from, to, by: By::Hung, front: true, name: String::new(), raw: String::new(), asker: 0, starting: false, again: false });
             }
             true
         }
@@ -506,7 +513,7 @@ impl Watch {
     }
 
     fn consider(&mut self) {
-        self.asked = false;
+        self.asked = 0;
         let all = std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|e| e.into_inner()));
         let mut keep = Vec::new();
         for mut f in merge(all) {
@@ -535,6 +542,11 @@ impl Watch {
         for f in queue(&mut self.waiting, keep) {
             self.skip(&f, "too many at once, longer ones come first");
         }
+        self.proceed();
+    }
+
+    /// Looks at what waits, if we may by now.
+    fn proceed(&mut self) {
         let Some(longest) = self.waiting.iter().map(|f| f.ms(freq())).max() else { return };
         let no = if self.hub.s.busy.load(Relaxed) { Err(No::Later) } else { self.limits.allow(awake_clock_ms(), longest) };
         match no {
@@ -625,7 +637,7 @@ fn helper(hub: &Hub, hwnd: isize, file: &str, lost: [u64; 2], until: u64, saved_
     let run = || -> Result<String, String> {
         let mut c = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
         c.arg("analyze").arg(file).args(lost.map(|n| n.to_string())).arg(hub.cfg.ring.kb.to_string()).arg(until.to_string());
-        c.args(found.iter().map(|f| format!("{}:{}:{}:{}:{}:{}", f.pid, f.tid, f.from, f.to, f.desktop() as u8, f.name)));
+        c.args(found.iter().map(|f| format!("{}:{}:{}:{}:{}:{}:{}", f.pid, f.tid, f.from, f.to, f.desktop() as u8, f.asker, f.name)));
         c.stdin(std::process::Stdio::null()).creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
         c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
         let child = c.spawn().map_err(|e| e.to_string())?;
@@ -703,27 +715,35 @@ fn tell(hwnd: isize, fresh: Vec<Fresh>) {
     }
 }
 
-/// The other way to notice a frozen window, for comparison only: send it an empty question four times a second.
+/// Windows reports a thread that did not come back for its messages in time. It does not report one that waits for
+/// messages, is woken and gets no processor (measured: a window was silent for 0.7 s, and no report), unless input was
+/// waiting for it. So we ask as well: an empty message to the window in front, three times a second while somebody is
+/// there. Without a timer of its own: the heartbeat says when.
 fn ask(hub: Hub) {
-    loop {
-        std::thread::sleep(std::time::Duration::from_millis(250));
-        if !hub.s.active.load(Relaxed) {
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+    let me = unsafe { GetCurrentThreadId() };
+    let handles = [hub.s.quit.0, hub.s.ask.0];
+    while unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) } == 1 {
+        let mut pid = 0;
+        let w = unsafe { GetForegroundWindow() };
+        let tid = unsafe { GetWindowThreadProcessId(w, &mut pid) };
+        if tid == 0 {
             continue;
         }
-        unsafe {
-            let w = GetForegroundWindow();
-            let mut pid = 0;
-            let tid = GetWindowThreadProcessId(w, &mut pid);
-            if tid == 0 {
-                continue;
-            }
-            let from = qpc();
+        let from = qpc();
+        let answered = loop {
             let mut answer = 0;
-            SendMessageTimeoutW(w, WM_NULL, 0, 0, SMTO_NORMAL, 10_000, &mut answer);
-            let to = qpc();
-            if qpc_ms(to - from, freq()) >= MIN_MS {
-                hub.push(Found { pid, tid, from, to, by: By::Ask, front: true, name: String::new(), raw: String::new(), starting: false, again: false });
+            if unsafe { SendMessageTimeoutW(w, WM_NULL, 0, 0, SMTO_NORMAL, 5_000, &mut answer) } != 0 {
+                break true;
             }
+            // Out of time: it still hangs. Anything else: the window is gone, or does not listen to us.
+            if last_error() != ERROR_TIMEOUT || unsafe { WaitForSingleObject(hub.s.quit.0, 0) } == WAIT_OBJECT_0 {
+                break false;
+            }
+        };
+        let to = qpc();
+        if answered && qpc_ms(to - from, freq()) >= MIN_MS {
+            hub.push(Found { pid, tid, from, to, by: By::Ask, front: true, name: String::new(), raw: String::new(), asker: me, starting: false, again: false });
         }
     }
 }

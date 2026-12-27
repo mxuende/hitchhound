@@ -86,7 +86,8 @@ fn alone() -> Result<Handle, String> {
     Ok(m)
 }
 
-/// Runs in the helper process started by `hub`: file, lost events, then `pid:tid:from:to:name` per freeze.
+/// Runs in the helper process started by `hub`: file, lost events, size of the ring, time, then one word per freeze,
+/// `pid:tid:from:to:desktop:asker:name`.
 /// J lines go to the log, H lines to the history.
 fn analyze(args: &[String]) -> Result<Vec<String>, String> {
     let until = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(u64::MAX);
@@ -99,22 +100,43 @@ fn analyze(args: &[String]) -> Result<Vec<String>, String> {
     let r = explain::open(&bytes, &known, lost, args.get(3).and_then(|s| s.parse().ok()))?;
     drop(bytes);
     let mut out = Vec::new();
+    let mut all = Vec::new();
     for (n, spec) in args.iter().skip(5).enumerate() {
-        let f: Vec<&str> = spec.splitn(6, ':').collect();
+        let f: Vec<&str> = spec.splitn(7, ':').collect();
         let num = |i: usize| f.get(i).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-        let a = Asked { pid: num(0) as u32, tid: num(1) as u32, from: num(2), to: num(3) };
-        let desktop = f.get(4) == Some(&"1");
+        let mut a = Asked { pid: num(0) as u32, tid: num(1) as u32, from: num(2), to: num(3) };
+        let desktop = num(4) == 1;
         if desktop && !explain::everybody_stopped(&r, &a) {
             out.push(format!("S\t{n}\tonly our own thread was held up"));
             continue;
         }
+        if num(5) != 0 {
+            let Some(to) = explain::answered(&r, &a, num(5) as u32) else {
+                out.push(format!("S\t{n}\tthe window answered in time, only we were held up"));
+                continue;
+            };
+            a.to = to;
+        }
         let x = explain::answer(&r, &a);
-        out.push(format!("J\t{n}\t{},\"complete\":{},\"file_bytes\":{size},\"helper_peak_mb\":{:.0},\"helper_ms\":{},\"recording\":{{{}}}", verdict_json(&x.verdict), x.complete, peak_mb(), began.elapsed().as_millis(), explain::summary(&r)));
+        let ms = began.elapsed().as_millis();
+        all.push(explain::Told { n, desktop, name: f.get(6).unwrap_or(&"").to_string(), a, x, ms });
+    }
+    for t in &all {
+        if let Some(why) = explain::twice(t, &all) {
+            out.push(format!("S\t{}\t{why}", t.n));
+            continue;
+        }
+        let (n, a, x) = (t.n, &t.a, &t.x);
+        out.push(format!("J\t{n}\t{},\"complete\":{},\"file_bytes\":{size},\"helper_peak_mb\":{:.0},\"helper_ms\":{},\"recording\":{{{}}}", verdict_json(&x.verdict), x.complete, peak_mb(), t.ms, explain::summary(&r)));
         // An empty name means the whole computer. A program that has ended is still in the recording.
         let named = || r.r.trace.processes.get(&a.pid).map_or("?".to_string(), |p| p.name.clone());
-        let victim = if desktop { String::new() } else { f.get(5).filter(|n| !n.is_empty()).map_or_else(named, |n| n.to_string()) };
+        let victim = match (t.desktop, t.name.as_str()) {
+            (true, _) => String::new(),
+            (_, "") => named(),
+            (_, name) => name.into(),
+        };
         let ago = qpc().saturating_sub(a.to) / freq();
-        let h = Hiccup { at: local_now() - ago as i64, victim, verdict: x.verdict, complete: x.complete };
+        let h = Hiccup { at: local_now() - ago as i64, victim, verdict: x.verdict.clone(), complete: x.complete };
         out.push(format!("H\t{n}\t{}", h.to_line()));
     }
     Ok(out)
@@ -238,7 +260,7 @@ unsafe extern "system" fn on_ctrl(kind: u32) -> BOOL {
 /// The switches of `watch`. The installed program understands them too, for tests.
 fn settings(args: &[String], real: bool) -> Result<Cfg, String> {
     let has = |n: &str| args.iter().any(|a| a == n);
-    let which = option(args, "--detector").unwrap_or("both");
+    let which = option(args, "--detector").unwrap_or("all");
     if !["win32k", "heartbeat", "ask", "both", "all"].contains(&which) {
         return Err("--detector is one of win32k, heartbeat, ask, both (win32k + heartbeat), all".into());
     }
@@ -273,6 +295,6 @@ fn watch(args: &[String]) -> Result<Vec<String>, String> {
     ready();
     tray::pump();
     drop(running);
-    setup::sweep();
+    setup::farewell();
     Ok(vec![])
 }

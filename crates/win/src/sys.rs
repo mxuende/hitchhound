@@ -78,6 +78,10 @@ impl Drop for Handle {
     }
 }
 
+/// Stays set for everybody who waits or will wait.
+pub fn new_signal() -> Handle {
+    Handle(unsafe { CreateEventW(null(), 1, 0, null()) })
+}
 pub fn new_event() -> Handle {
     Handle(unsafe { CreateEventW(null(), 0, 0, null()) })
 }
