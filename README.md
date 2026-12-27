@@ -59,8 +59,14 @@ The second command needs Windows. The packages still carry the project's first n
 
 ## Translations
 
-English is the main language. The program itself speaks English and Simplified Chinese and follows the language of your Windows.
-More languages come once the texts have settled. Corrections to the existing ones are welcome.
+English is the main language. The program follows the language of your Windows; you can choose another one in its menu.
+
+- English and Simplified Chinese are the originals.
+- Traditional Chinese, Japanese, Korean, Spanish, German, French, Brazilian Portuguese and Russian are **machine translated and
+  not yet checked by a native speaker**. Expect odd sentences.
+
+Every language is one text file. Correcting a sentence or adding a language needs no programming:
+[how to translate](docs/TRANSLATING.md).
 
 ## License
 
