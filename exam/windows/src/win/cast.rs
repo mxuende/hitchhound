@@ -341,7 +341,7 @@ fn culprit(o: Orders) -> Result<Play, String> {
                 eat_memory(o.memory_cap_mb, o.plan.stalls.iter().map(greedy).collect());
             }
         }),
-        Cause::OwnWork | Cause::OwnWait => return Err("the victim has nobody else to blame here".into()),
+        Cause::OwnWork | Cause::OwnWait | Cause::OwnTimer => return Err("the victim has nobody else to blame here".into()),
     })
 }
 

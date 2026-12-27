@@ -31,6 +31,7 @@ All of them get their orders once at the start. Nobody is prompted during a free
 | slow-net | a server on this computer answers late | the server's name, or "network" |
 | own-work | the victim calculates | the victim itself |
 | own-wait | the victim waits for its own second thread | the victim itself |
+| own-timer | the same, but the second thread sleeps on a timer object (Rust's `thread::sleep`) instead of `Sleep` | the victim itself |
 
 **Proof that the culprit is the cause.** Every seed and cause is also played with a culprit that does nothing. If the victim still freezes for 100 ms or more, that round is void for everybody. A planted freeze that stays under 100 ms in some contestant's run is void for that contestant. Both numbers are printed. If a planted freeze comes in pieces, the longest piece while the culprit was at work is the one that is asked about.
 
@@ -95,3 +96,4 @@ Same noise, no planted freeze, the mouse is moved. A fixed job runs (calculation
   * The mouse was moved wherever it happened to be, often over another window. It is now moved over the victim's window, where somebody working with it would have it.
   * child-swarm (76 to 123 ms) and memory (2 real freezes in 10) were too weak: 16 children of 60 ms at a time instead of 12 of 25 ms, 3 GB of extra memory instead of 1.5 GB.
   * Every round goes on for 15 s after the last freeze instead of 5 s, because LagCam looks at most once in ten seconds and answers later for a freeze in between.
+* 2026-12-27: own-timer added. LagCam now says "not sure" there on purpose, because a vain wait for a dead server looks the same in the recording. It is reported on its own and counts for the line "own fault", but not for the comparison with the rivals, whose causes were fixed before the first result.

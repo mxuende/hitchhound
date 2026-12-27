@@ -27,11 +27,13 @@ pub enum Cause {
     Memory,
     OwnWork,
     OwnWait,
+    /// The same, but the second thread sleeps on a timer object, as Rust's `thread::sleep` does.
+    OwnTimer,
     SlowNet,
 }
 
 impl Cause {
-    pub const ALL: [Cause; 15] = [
+    pub const ALL: [Cause; 16] = [
         Cause::Hog,
         Cause::HighBurst,
         Cause::ChildSwarm,
@@ -46,6 +48,7 @@ impl Cause {
         Cause::Memory,
         Cause::OwnWork,
         Cause::OwnWait,
+        Cause::OwnTimer,
         Cause::SlowNet,
     ];
 
@@ -65,6 +68,7 @@ impl Cause {
             Cause::Memory => "memory",
             Cause::OwnWork => "own-work",
             Cause::OwnWait => "own-wait",
+            Cause::OwnTimer => "own-timer",
             Cause::SlowNet => "slow-net",
         }
     }
@@ -85,6 +89,7 @@ impl Cause {
             Cause::Memory => "another program takes more memory than there is; the victim's own memory went to disk",
             Cause::OwnWork => "the victim itself calculates for too long",
             Cause::OwnWait => "the victim waits for its own second thread",
+            Cause::OwnTimer => "the victim waits for its own second thread, which sleeps on a timer object",
             Cause::SlowNet => "the victim waits for a slow network answer from another program on this computer",
         }
     }
@@ -94,7 +99,7 @@ impl Cause {
     }
 
     pub fn own_fault(self) -> bool {
-        matches!(self, Cause::OwnWork | Cause::OwnWait)
+        matches!(self, Cause::OwnWork | Cause::OwnWait | Cause::OwnTimer)
     }
 }
 
@@ -226,7 +231,7 @@ impl Plan {
             Decoy::Sleeper => v.extend([Role::Decoy, Role::DecoyFriend]),
         }
         match self.cause {
-            Cause::OwnWork | Cause::OwnWait => {}
+            Cause::OwnWork | Cause::OwnWait | Cause::OwnTimer => {}
             // Servers before those who call them.
             Cause::HelperFlood => v.extend([Role::MidA, Role::Culprit]),
             Cause::Chain2 => v.extend([Role::Culprit, Role::MidA]),

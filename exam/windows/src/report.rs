@@ -13,9 +13,10 @@ use std::fmt::Write;
 const SHARED: [Cause; 5] = [Cause::Hog, Cause::HighBurst, Cause::ChildSwarm, Cause::DiskFlood, Cause::Memory];
 
 /// Share of `good` rows among the valid ones, every cause with the same weight. None without data.
+/// Own-timer was added after the first results; so that it moves no comparison, it has no part here.
 fn share(rows: &[&Row], good: impl Fn(&Row) -> bool) -> Option<f64> {
     let mut causes: BTreeMap<Cause, (f64, f64)> = BTreeMap::new();
-    for r in rows.iter().filter(|r| r.top.is_some()) {
+    for r in rows.iter().filter(|r| r.top.is_some() && r.cause != Cause::OwnTimer) {
         let c = causes.entry(r.cause).or_default();
         c.0 += f64::from(u8::from(good(r)));
         c.1 += 1.0;
@@ -111,16 +112,20 @@ fn lines_of_design(rows: &[&Row], out: &mut String) {
         let _ = writeln!(out, "| A5 verdict at most 2 s after the freeze | middle {middle:.0} ms, longest {last:.0} ms | {} |", says(*last <= 2_000.0));
     }
     let _ = writeln!(out, "| cases per cause: at least 10 | {fewest} for the rarest | {} |\n", says(fewest >= 10));
-    let _ = writeln!(out, "| cause | right | kind only | not sure | not noticed | WRONG | void |\n|---|---:|---:|---:|---:|---:|---:|");
+    let _ = writeln!(out, "| cause | right | kind only | not sure | not noticed | WRONG | of these innocent | void | verdict after, middle and longest ms |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|");
     for c in Cause::ALL {
         let mine: Vec<&&Row> = rows.iter().filter(|r| r.cause == c).collect();
         if mine.is_empty() {
             continue;
         }
         let _ = write!(out, "| {} |", c.key());
-        for word in ["right", "kind only", "not sure", "not noticed", "WRONG", "void"] {
-            let _ = write!(out, " {} |", mine.iter().filter(|r| r.result() == word).count());
+        let mut after: Vec<f64> = mine.iter().filter(|r| r.top.is_some()).filter_map(|r| r.after_ms).collect();
+        after.sort_by(f64::total_cmp);
+        for word in ["right", "kind only", "not sure", "not noticed", "WRONG", "innocent", "void"] {
+            let is = |r: &&&&Row| r.result() == word || word == "innocent" && r.top == Some(Outcome::Innocent);
+            let _ = write!(out, " {} |", mine.iter().filter(is).count());
         }
+        let _ = write!(out, " {:.0}, {:.0} |", after.get(after.len() / 2).unwrap_or(&0.0), after.last().unwrap_or(&0.0));
         out.push('\n');
     }
     out.push('\n');

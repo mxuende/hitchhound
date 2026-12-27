@@ -301,7 +301,8 @@ fn action(o: &Orders) -> Result<Action, String> {
                 }
             })
         }
-        Cause::OwnWait => {
+        Cause::OwnWait | Cause::OwnTimer => {
+            let timer = p.cause == Cause::OwnTimer;
             let silent = o.silent;
             let (ask, asked) = channel::<i64>();
             let (tell, told) = channel::<()>();
@@ -309,7 +310,10 @@ fn action(o: &Orders) -> Result<Action, String> {
             std::thread::spawn(move || {
                 for end in asked {
                     if !silent {
-                        if busy {
+                        if timer {
+                            let left = ms(end - qpc()).max(0.0) / 1000.0;
+                            std::thread::sleep(std::time::Duration::from_secs_f64(left));
+                        } else if busy {
                             spin_until(end)
                         } else {
                             sleep_until(end)
