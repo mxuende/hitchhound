@@ -416,10 +416,16 @@ impl Day {
         step("the computer", 240);
         new_again();
         // Every person is a new user with a day of his own.
-        let settings = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join(PRODUCT);
-        let _ = std::fs::remove_dir_all(&settings);
-        if life.word("ours") == "in Chinese" {
-            let _ = std::fs::create_dir_all(&settings).and_then(|()| std::fs::write(settings.join("settings.txt"), "lang=zh\n"));
+        // The place of its settings: until 2026-12-27 with the user, since then beside the program, one folder per user.
+        let sid = ps("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value");
+        let of = |v: &str| PathBuf::from(std::env::var(v).unwrap_or_default()).join(PRODUCT);
+        for settings in [of("LOCALAPPDATA"), of("ProgramFiles").join("data").join(sid.trim())] {
+            let _ = std::fs::remove_dir_all(&settings);
+            if life.word("ours") == "in Chinese" {
+                if let Err(e) = std::fs::create_dir_all(&settings).and_then(|()| std::fs::write(settings.join("settings.txt"), "lang=zh\n")) {
+                    say(&format!("settings: {}: {e}", settings.display()));
+                }
+            }
         }
         notes_allowed();
         let mut tested = Tested::new(&self.program, &dir);
