@@ -10,6 +10,9 @@ on:
       rounds:
         description: Rounds of each kind
         default: "20"
+      job:
+        description: waits (who ended a wait) or stacks (which DLL inside a program holds it up)
+        default: waits
 
 permissions:
   contents: read
@@ -25,6 +28,7 @@ env:
 
 jobs:
   waits:
+    if: inputs.job == 'waits'
     strategy:
       fail-fast: false
       matrix:
@@ -81,3 +85,44 @@ jobs:
           cp ../target/release/lagcam.exe .
           timeout 60 ./lagcam.exe record --seconds 15 --load --out ring.etl | cut -c1-400
           ./etlinfo.exe ring.etl --check
+
+  # DLLs are planted in a program that freezes. Which way of looking names the right one?
+  stacks:
+    if: inputs.job == 'stacks'
+    strategy:
+      fail-fast: false
+      matrix:
+        windows: ${{ fromJSON(inputs.windows) }}
+    runs-on: ${{ matrix.windows }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        timeout-minutes: 5
+        working-directory: .
+        run: |
+          cargo build --release --locked --manifest-path crates/etl/Cargo.toml --example stacks
+          mkdir -p waits/planted
+          cp target/release/examples/stacks.exe waits/
+          for d in sleeper cruncher asker through innocent hook; do
+            rustc --edition 2021 -O --crate-type cdylib --crate-name $d -o waits/planted/$d.dll crates/etl/examples/planted/planted.rs
+          done
+          cp waits/planted/sleeper.dll waits/own.dll
+          cp waits/planted/sleeper.dll /c/Windows/System32/hhplant.ime
+
+      - name: Quiet computer
+        timeout-minutes: 7
+        run: ./stacks.exe planted $ROUNDS 2>&1 | cut -c1-420
+
+      - name: Busy computer
+        if: always()
+        timeout-minutes: 9
+        run: ./stacks.exe planted $ROUNDS --load 2>&1 | cut -c1-420
+
+      - name: What it costs while it is on
+        if: always()
+        timeout-minutes: 3
+        run: ./stacks.exe --cost

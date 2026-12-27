@@ -783,8 +783,12 @@ impl<'a> Builder<'a> {
         let mut path = None;
         for end in ends.filter(|_| version >= 2) {
             let command = wide_text(text.get(end + 1..).unwrap_or(&[]));
-            let fits = |c: &str| same_program(base_name(c), &name);
-            let found = command_paths(&command).find_map(|c| if fits(c) { Some(c.to_string()) } else { Some(format!("{c}.exe")).filter(|c| fits(c)) });
+            // An ending must be there or be added: a short name may stop before it, so it proves nothing about it.
+            let whole = |c: &str| {
+                let ending = c.rsplit_once('.').map_or("", |e| e.1).to_lowercase();
+                if ["exe", "com", "scr", "pif", "bat", "cmd"].contains(&ending.as_str()) { c.to_string() } else { format!("{c}.exe") }
+            };
+            let found = command_paths(&command).map(whole).find(|c| same_program(base_name(c), &name));
             if let Some(c) = found {
                 name = better(name, base_name(&c).to_string());
                 path = Some(c).filter(|c| c.contains('\\'));
