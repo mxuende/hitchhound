@@ -127,3 +127,17 @@ Run: https://github.com/mxuende/hitchhound/actions/runs/52065748664, version 2e5
 * Failed: one answer took 3.4 s while the clock was being changed (A5 allows 2 s).
 * Silent 8 times: 4 behind a locked screen, 2 freezes of 0.25 and 0.3 s on Server 2022, and twice the first freeze of 3 s in the check "longer than the recording". The last one is still to be explained.
 * In this version both our program (it asks more often) and the test (it waits longer on ARM) were changed, so we do not know which of the two made ARM pass.
+
+## 2026-12-27: real Windows, 9 causes again: nobody named wrongly, but half of the answers are "not sure"
+Run: https://github.com/mxuende/hitchhound/actions/runs/52093141060, version 5b14163, 5 machines, new seeds. 110 planted freezes, 8 too short to count, 102 remain.
+
+| Pass line | Result | |
+| --- | --- | --- |
+| A1 a named cause is right, at least 99% | 45 of 45 (too few to prove 99%) | open |
+| A2 innocent programs named, 0 | 0 | passed in this run |
+| A3 "not sure" or silent, at most 20% | 52 "not sure" (51%), 5 not noticed | **failed** |
+
+* Our own program is no longer named. But in 4 of 10 cases with a hung window part of the time is still booked on it, and therefore there is no answer.
+* The right program is found but not said for certain whenever it computes while others wait for its answer (22 of 22). When it only waits, the answer is certain (18 of 18).
+* A hung window with the mouse moving: every message wakes the waiting window for a moment, and we take that for the end of the wait.
+* The 5 not noticed happened when nobody had touched mouse or keyboard for over 14 seconds. We go quiet then on purpose. From now on such freezes are counted in a column of their own, and a new case checks that a freeze is noticed when somebody comes back in the middle of it.
