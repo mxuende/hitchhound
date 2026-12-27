@@ -91,7 +91,7 @@ impl Drop for Folder {
 /// True when it is gone. Only what we put there is deleted.
 fn remove_folder(p: &Path) -> bool {
     for f in std::fs::read_dir(p).into_iter().flatten().flatten() {
-        if f.path().extension().is_some_and(|e| e == "etl" || e == "xml") {
+        if f.path().extension().is_some_and(|e| e == "etl" || e == "xml" || e == "txt") {
             let _ = std::fs::remove_file(f.path());
         }
     }

@@ -5,7 +5,7 @@ use crate::hub::{self, Cfg, Hub};
 use crate::logic::{file_name, known_text, option, quote, recording_of, ring, verdict_json, Asked, Ring};
 use crate::setup::Folder;
 use crate::sys::*;
-use crate::{cost, setup, tables, tray};
+use crate::{cost, logic, setup, tables, tray};
 use lagcam_core::model::Kind;
 use lagcam_face::{Hiccup, PRODUCT};
 use std::io::Write;
@@ -103,6 +103,9 @@ fn analyze(args: &[String]) -> Result<Vec<String>, String> {
     step();
     let mut r = explain::open(&bytes, &known, lost, args.get(3).and_then(|s| s.parse().ok()))?;
     drop(bytes);
+    let memory = std::path::Path::new(file).with_file_name("memory.txt");
+    let (all, memory) = logic::memory_read(&std::fs::read_to_string(memory).unwrap_or_default());
+    r.r.trace.memory = all;
     step();
     let mut out = Vec::new();
     let mut asked = Vec::new();
@@ -140,7 +143,7 @@ fn analyze(args: &[String]) -> Result<Vec<String>, String> {
             continue;
         }
         let (n, a, x) = (t.n, &t.a, &t.x);
-        out.push(format!("J\t{n}\t{},\"complete\":{},\"file_bytes\":{size},\"helper_peak_mb\":{:.0},\"helper_ms\":{},\"steps_ms\":{steps:?},\"helper_cpu_ms\":{},\"threads_handles_kb\":{:?},\"questions_removed\":{},\"questions_kept\":{:?},\"recording\":{{{}}}", verdict_json(&x.verdict), x.complete, peak_mb(), t.ms, my_cpu_ms(), parent, q.removed, [q.shared, q.busy, q.long], explain::summary(&r)));
+        out.push(format!("J\t{n}\t{},\"complete\":{},\"file_bytes\":{size},\"helper_peak_mb\":{:.0},\"helper_ms\":{},\"steps_ms\":{steps:?},\"helper_cpu_ms\":{},\"threads_handles_kb\":{:?},\"questions_removed\":{},\"questions_kept\":{:?},\"memory\":{{{memory}}},\"recording\":{{{}}}", verdict_json(&x.verdict), x.complete, peak_mb(), t.ms, my_cpu_ms(), parent, q.removed, [q.shared, q.busy, q.long], explain::summary(&r)));
         // An empty name means the whole computer. A program that has ended is still in the recording.
         let named = || r.r.trace.processes.get(&a.pid).map_or("?".to_string(), |p| p.name.clone());
         let victim = match (t.desktop, t.name.as_str()) {

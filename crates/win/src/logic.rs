@@ -1,9 +1,9 @@
 //! Every decision that needs no Windows: which freezes count, how often we may look, when a note may appear,
 //! and the text formats of the command line. Tested on any system.
-use lagcam_core::model::{Culprit, How, Process, Sure, Verdict};
+use lagcam_core::model::{Culprit, How, MemoryUse, Process, Sure, Verdict};
 use lagcam_etl::{Driver, Known};
 use lagcam_face::Hiccup;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt::Write;
 
 /// The shortest freeze we care about. Windows' own delay events start at about the same length.
@@ -537,6 +537,86 @@ pub fn alive(b: &[u8], base: u64, until: u64, now: u64) -> Alive {
     a
 }
 
+/// What one program had to itself: process id, when it was born, private bytes.
+pub type Held = (u32, u64, u64);
+
+/// The memory of all programs at one moment. Taken once a minute while somebody is there.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Note {
+    pub qpc: u64,
+    /// Memory promised to everybody, programs and Windows itself, in bytes.
+    pub used: u64,
+    pub list: Vec<Held>,
+}
+
+/// From the answer of SystemProcessInformation, see `alive`.
+pub fn held(b: &[u8]) -> Vec<Held> {
+    let u8_ = |i| u64::from_le_bytes(part(b, i));
+    let (mut all, mut i) = (Vec::new(), 0);
+    while i + 256 <= b.len() {
+        all.push((u8_(i + 80) as u32, u8_(i + 32), u8_(i + 200)));
+        match u32::from_le_bytes(part(b, i)) as usize {
+            0 => break,
+            n => i += n,
+        }
+    }
+    all
+}
+
+/// The note to compare with: the newest that is 20 s older than the freeze, because whoever eats memory needs a while.
+/// If there is none, the newest from before the freeze. Older than 150 s is not "a moment ago" any more.
+pub fn note_before(notes: &[Note], from: u64, freq: u64) -> Option<&Note> {
+    let age = |n: &Note| from.checked_sub(n.qpc).map(|d| qpc_ms(d, freq)).filter(|ms| *ms <= 150_000);
+    let best = |least: u64| notes.iter().filter(|n| age(n).is_some_and(|ms| ms >= least)).max_by_key(|n| n.qpc);
+    best(20_000).or_else(|| best(0))
+}
+
+/// For the helper: one line about all, then `pid now before name` for each program. `-` = it was not there before.
+pub fn memory_text(now: &Note, names: &[(u32, String)], before: Option<&Note>, freq: u64) -> String {
+    let old: HashMap<(u32, u64), u64> = before.iter().flat_map(|n| &n.list).map(|(pid, born, bytes)| ((*pid, *born), *bytes)).collect();
+    let sum = |n: &Note| n.list.iter().map(|h| h.2).sum::<u64>();
+    let mut s = format!("{} {}", now.used, sum(now));
+    if let Some(b) = before {
+        s += &format!(" {} {} {}", b.used, sum(b), qpc_ms(now.qpc.saturating_sub(b.qpc), freq));
+    }
+    s += "\n";
+    for (pid, born, bytes) in &now.list {
+        let name = names.iter().find(|n| n.0 == *pid).map_or("", |n| &n.1);
+        let before = old.get(&(*pid, *born)).map_or("-".into(), u64::to_string);
+        s += &format!("{pid} {bytes} {before} {}\n", name.replace(['\r', '\n'], " "));
+    }
+    s
+}
+
+/// The way back, and a few words for the log. If the memory in use grew by much more than all programs together, it went
+/// somewhere we cannot see (Windows, a driver, shared memory). Then the list would point at the wrong one: no list.
+pub fn memory_read(text: &str) -> (Vec<MemoryUse>, String) {
+    const MB: u64 = 1 << 20;
+    let mut lines = text.lines();
+    let head: Vec<u64> = lines.next().unwrap_or("").split(' ').filter_map(|n| n.parse().ok()).collect();
+    let mut all: Vec<MemoryUse> = lines
+        .filter_map(|l| {
+            let mut f = l.splitn(4, ' ');
+            let (pid, now, before, name) = (f.next()?.parse().ok()?, f.next()?.parse().ok()?, f.next()?, f.next()?);
+            Some(MemoryUse { pid, name: name.into(), now, before: before.parse().ok() })
+        })
+        .filter(|m| m.pid != 0)
+        .collect();
+    let [used, sum, used_before, sum_before, age_ms] = head[..] else {
+        return (all, "\"note\":false".into());
+    };
+    let grew = used.saturating_sub(used_before);
+    let unseen = grew.saturating_sub(sum.saturating_sub(sum_before));
+    let elsewhere = unseen > (512 * MB).max(grew / 2);
+    let growth = |m: &MemoryUse| m.now.saturating_sub(m.before.unwrap_or(0));
+    let top = all.iter().max_by_key(|m| growth(m)).map_or(String::new(), |m| format!(",\"most\":{},\"most_mb\":{}", quote(&m.name), growth(m) / MB));
+    let words = format!("\"note\":true,\"age_ms\":{age_ms},\"grew_mb\":{},\"unseen_mb\":{},\"elsewhere\":{elsewhere}{top}", grew / MB, unseen / MB);
+    if elsewhere {
+        all.clear();
+    }
+    (all, words)
+}
+
 /// Size of the ring and of one buffer in KB.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ring {
@@ -711,6 +791,34 @@ mod tests {
         assert_eq!(merge(vec![asked])[0].asker, 42);
         // Hung for long, answered early, and now it answers us again.
         assert_eq!(seen(&mut [(5, ms_qpc(300, F), true)], &m[0], F), Seen::CameBack);
+    }
+
+    #[test]
+    fn who_grew_is_seen_only_if_it_can_be() {
+        const GB: u64 = 1 << 30;
+        let note = |s: u64, used: u64, list: &[Held]| Note { qpc: s * F, used, list: list.to_vec() };
+        let notes = [note(100, 0, &[]), note(160, 0, &[])];
+        let at = |s: u64| note_before(&notes, s * F, F).map(|n| n.qpc / F);
+        assert_eq!([at(200), at(170), at(99), at(320)], [Some(160), Some(100), None, None]);
+        assert_eq!(note_before(&notes[1..], 165 * F, F).map(|n| n.qpc / F), Some(160), "better than nothing");
+
+        // 7 grew by 3 GB. 8 is a new program with the number of one that has ended. 9 has always been big.
+        let before = note(100, 10 * GB, &[(7, 1, GB), (8, 1, 2 * GB), (9, 1, 6 * GB)]);
+        let list = [(7, 1, 4 * GB), (8, 5, GB), (9, 1, 6 * GB)];
+        let names = [(7, "eats all.exe".to_string()), (8, "b.exe".into()), (9, "c.exe".into())];
+        let read = |used: u64, before: Option<&Note>| memory_read(&memory_text(&note(160, used, &list), &names, before, F));
+        let (all, words) = read(12 * GB, Some(&before));
+        assert_eq!(all[0], MemoryUse { pid: 7, name: "eats all.exe".into(), now: 4 * GB, before: Some(GB) });
+        assert_eq!((all[1].before, all[2].before), (None, Some(6 * GB)));
+        assert!(words.contains("\"age_ms\":60000") && words.contains(r#""elsewhere":false,"most":"eats all.exe","most_mb":3072"#), "{words}");
+        // 8 GB more in use, but all programs together have only 2 more: it went where we cannot see.
+        let (all, words) = read(18 * GB, Some(&before));
+        assert!(all.is_empty() && words.contains(r#""unseen_mb":6144,"elsewhere":true"#), "{words}");
+        let (all, words) = read(12 * GB, None);
+        assert!(all.len() == 3 && all.iter().all(|m| m.before.is_none()) && words == "\"note\":false");
+        for damaged in ["", "x y\n7\n8 1\n\n9 a - z", "1 2 3 4\n"] {
+            assert!(memory_read(damaged).0.is_empty());
+        }
     }
 
     #[test]
