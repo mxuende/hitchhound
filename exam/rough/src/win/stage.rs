@@ -298,7 +298,20 @@ impl Stage {
     }
 
     /// One freeze with a known cause; gives the truth. `after` = how long the culprit lives on.
-    pub fn freeze(&mut self, v: &mut Victim, cause: &str, ms: u64, culprit: &str, after: u64) -> Truth {
+    /// At extreme load a troublemaker can be over before the window even asks for something. Then nothing froze and
+    /// there is nothing to notice: play it again.
+    pub fn freeze(&mut self, v: &mut Victim, cause: &str, long: u64, culprit: &str, after: u64) -> Truth {
+        for _ in 0..3 {
+            let t = self.once(v, cause, long, culprit, after);
+            let was = ms(t.to.saturating_sub(t.from));
+            if was >= long / 2 {
+                return t;
+            }
+            println!("  TEST: {cause} should have lasted {long} ms and lasted {was} ms; again");
+        }
+        self.once(v, cause, long, culprit, after)
+    }
+    fn once(&mut self, v: &mut Victim, cause: &str, ms: u64, culprit: &str, after: u64) -> Truth {
         self.count += 1;
         let life = after.to_string();
         let (mut other, job) = match cause {

@@ -89,7 +89,8 @@ pub fn cut(t: &Trace, s: &Stall, k: usize, honest: bool, r: &mut Rng) -> Trace {
                 out.threads.remove(id);
             }
         }
-        for (id, _) in &t.processes {
+        // our own program is running while it asks, so it always knows itself
+        for (id, _) in t.processes.iter().filter(|p| !p.1.name.to_lowercase().starts_with("hitchhound") && !p.1.name.to_lowercase().starts_with("lagcam")) {
             if r.percent(p) {
                 out.processes.remove(id);
             }

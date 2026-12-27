@@ -875,19 +875,30 @@ fn names(s: &mut Stage, r: &mut Report) {
             for cause in ["held", "hog"] {
                 let t = s.freeze(&mut v, cause, 600, n, if living { 5000 } else { 0 });
                 w.said(&t, 8000, &mut sum, &format!("{cause} by {}", n.chars().take(30).collect::<String>()));
+                // The real name has to be in the answer, letter for letter, also when it is not sure.
                 let l = w.answer(&t, 0).unwrap_or_default();
-                if value(&l, "", "culprit").as_deref() == Some("program") {
-                    named += 1;
-                    let name = value(&l, "\"culprit\":", "name").unwrap_or_default();
-                    exact += (name == *n) as u32;
-                    if name != *n {
-                        println!("  NAME {cause}: the program is called {n:?}, the verdict says {name:?}");
-                    }
+                let said: Vec<String> = l.match_indices("\"name\":").filter_map(|m| value(&l[m.0..], "", "name")).collect();
+                named += 1;
+                if said.contains(n) {
+                    exact += 1;
+                } else {
+                    println!("  NAME {cause}: {:?} is missing, the answer has {said:?}", n.chars().take(30).collect::<String>());
                 }
                 sleep(400);
             }
         }
-        r.check(name, sum.wrong == 0 && sum.answered() >= 18 && named >= 15 && exact == named && (!living || sum.right >= 10), format!("verdicts_with_a_program={named} letter_for_letter={exact} {}", sum.text()));
+        r.check(name, sum.wrong == 0 && sum.answered() >= 18 && exact == named && (!living || sum.right >= 10), format!("answers={named} with_the_name_letter_for_letter={exact} {}", sum.text()));
+    }
+    r.step("what Windows writes about these programs");
+    for n in &list {
+        let file = format!("{}\\who.etl", s.dir);
+        let Ok(mut p) = Player::start(&s.lagcam, &["record", "--seconds", "2", "--out", &file]) else { continue };
+        p.line("ready", 10_000);
+        let holder = Player::start(&s.actor(n), &["act", "holder", "who", "500", "sleep", "3000"]);
+        let pid = holder.as_ref().map_or(0, |h| h.pid);
+        p.ended(20_000);
+        println!("  {:?}, process {pid}", n.chars().take(30).collect::<String>());
+        crate::real::who(&file, pid, n);
     }
     r.step("strange names of the frozen program");
     let mut sum = Sum::default();

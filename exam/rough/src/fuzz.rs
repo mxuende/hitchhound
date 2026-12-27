@@ -115,6 +115,9 @@ fn damage(bufs: &mut Vec<Vec<u8>>, other: &[Vec<u8>], r: &mut Rng) {
     let kind = r.below(17);
     let b = &mut bufs[i];
     let n = b.len();
+    if n == 0 {
+        return; // an earlier cut left nothing of it
+    }
     match kind {
         0 => drop(bufs.remove(i)),
         1 => {

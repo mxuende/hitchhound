@@ -56,6 +56,20 @@ pub fn story(file: &str, victim: Tid, from: u64, to: u64) {
     }
 }
 
+/// What the reader makes of one program, and the bytes Windows wrote about it.
+pub fn who(file: &str, pid: u32, name: &str) {
+    let Ok(r) = open(file) else { return println!("  {file} cannot be read") };
+    println!("  the reader: {:?}", r.trace.processes.get(&pid).map(|p| (&p.name, &p.path, p.parent)));
+    println!("  its threads: {:?}", r.trace.threads.iter().filter(|t| t.1.pid == pid).map(|t| t.0).collect::<Vec<_>>());
+    println!("  the same name under other numbers: {:?}", r.trace.processes.iter().filter(|p| p.1.name == name && *p.0 != pid).map(|p| p.0).collect::<Vec<_>>());
+    let bytes = std::fs::read(file).unwrap_or_default();
+    // the command line is written as UTF-16; what stands before it is the short name
+    let key: Vec<u8> = name.encode_utf16().take(6).flat_map(|u| u.to_le_bytes()).collect();
+    for at in bytes.windows(key.len()).enumerate().filter(|w| w.1 == key).map(|w| w.0).take(4) {
+        println!("    at {at}: {}", bytes[at.saturating_sub(64)..at + 12].iter().map(|b| if (0x21..0x7f).contains(b) { format!("{}", *b as char) } else { format!("<{b:02x}>") }).collect::<String>());
+    }
+}
+
 /// The verdict about one freeze in a file, once for the whole recording and once for each recording that had ended
 /// so many ms after the freeze.
 pub fn verdicts(file: &str, victim: Tid, from: u64, to: u64, ends: &[u64]) -> Result<Vec<Verdict>, String> {
