@@ -320,8 +320,32 @@ impl<'a> Index<'a> {
                 ix.add_run(Run { a, b, th, cpu: c as u16, prio, end: End::Unseen });
             }
         }
+        ix.wakes_by_drivers();
         ix.finish_io();
         ix
+    }
+
+    /// While a driver routine sits on a processor, the thread below it stands still.
+    /// So a wake-up that seems to come from that thread was the driver's.
+    fn wakes_by_drivers(&mut self) {
+        let mut changed = false;
+        for i in 0..self.wakes.len() {
+            let w = self.wakes[i];
+            let Some(th) = self.threads.get(w.by as usize) else { continue };
+            let k = th.runs.partition_point(|r| self.runs[*r as usize].b < w.t);
+            let Some(run) = th.runs.get(k).map(|r| self.runs[*r as usize]).filter(|r| r.a <= w.t) else { continue };
+            let found = self.driver_on(run.cpu as usize, w.t.saturating_sub(1), w.t + 1).find(|d| d.0 < w.t && w.t < d.1).map(|d| d.2);
+            if let Some(m) = found.filter(|m| (*m as usize) < self.trace.strings.len().min((TIMER - SPECIAL) as usize)) {
+                self.wakes[i].by = SPECIAL + m;
+                changed = true;
+            }
+        }
+        if changed {
+            let wakes = &self.wakes;
+            for t in &mut self.threads {
+                t.wakes.retain(|w| wakes[*w as usize].by < SPECIAL);
+            }
+        }
     }
 
     fn add_run(&mut self, r: Run) {

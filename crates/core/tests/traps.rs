@@ -197,3 +197,207 @@ fn nonsense_input_never_panics() {
         check(&explain(&t, &Stall { victim: r(10) as u32, from: a, to: b }));
     }
 }
+
+// ---- a guess in the deciding part must end in "not sure" -----------------------------------
+
+#[test]
+fn a_helper_with_other_customers_is_not_named_when_we_cannot_tell_whose_work_it_was() {
+    // service.exe was busy before we asked, and three programs got one answer each meanwhile
+    let mut d = Draw::new(4);
+    let (app, svc) = (d.program("app.exe"), d.program("service.exe"));
+    let others: Vec<Tid> = ["a.exe", "b.exe", "c.exe"].iter().map(|n| d.program(n)).collect();
+    for (i, o) in others.iter().enumerate() {
+        let t = i as f64 * 0.2;
+        d.run(1, *o, t, t + 0.1, WAIT).wake(t + 0.05, svc, *o);
+    }
+    d.run(0, svc, 0.1, 400.0, WAIT);
+    d.run(2, app, 9.0, 10.0, WAIT).wake(9.5, svc, app);
+    for (i, o) in others.iter().enumerate() {
+        let t = 100.0 * (i + 1) as f64;
+        d.wake(t, *o, svc).run(1, *o, t, t + 0.1, WAIT);
+    }
+    d.wake(399.0, app, svc).run(2, app, 399.0, 400.0, WAIT);
+    let v = d.ask(app, 10.0, 399.0);
+    assert_eq!(v.sure, Unsure, "{v:#?}");
+}
+
+#[test]
+fn a_helper_that_was_idle_and_served_only_us_is_named() {
+    let mut d = Draw::new(2);
+    let (app, svc) = (d.program("app.exe"), d.program("service.exe"));
+    d.interrupt(0.0, svc).run(0, svc, 0.0, 0.1, WAIT);
+    d.run(1, app, 9.0, 10.0, WAIT).wake(9.5, svc, app).run(0, svc, 9.6, 400.0, WAIT);
+    d.wake(399.0, app, svc).run(1, app, 399.0, 400.0, WAIT);
+    expect(&d.ask(app, 10.0, 399.0), "service.exe", How::SlowAnswer, Certain);
+}
+
+#[test]
+fn one_page_from_disk_without_a_file_name_proves_nothing() {
+    let mut d = Draw::new(1);
+    let app = d.program("app");
+    d.run(0, app, 0.0, 1.0, PAGE).fault(app, 1.0, 300.0, None).interrupt(300.0, app).run(0, app, 300.0, 301.0, WAIT);
+    let v = d.ask(app, 1.0, 300.0);
+    assert_eq!(v.sure, Unsure, "{v:#?}");
+}
+
+#[test]
+fn trying_again_and_again_is_not_its_own_fault_for_sure() {
+    // it looks every 10 ms whether something is there at last; what that is leaves no trace
+    let mut d = Draw::new(1);
+    let app = d.program("app.exe");
+    for i in 0..40 {
+        let t = i as f64 * 10.0;
+        d.woken_by(t, app, Waker::Timer).run(0, app, t, t + 0.1, WAIT);
+    }
+    let v = d.ask(app, 50.0, 350.0);
+    assert_eq!(v.sure, Unsure, "{v:#?}");
+}
+
+#[test]
+fn a_question_that_was_never_answered_is_not_a_sleep() {
+    // it asked other.exe, and gave up when its time limit had passed
+    let mut d = Draw::new(2);
+    let (app, other) = (d.program("app.exe"), d.program("other.exe"));
+    d.run(0, app, 0.0, 1.0, WAIT).wake(0.95, other, app).run(1, other, 1.0, 1.2, WAIT);
+    d.woken_by(501.0, app, Waker::Timer).run(0, app, 501.0, 502.0, WAIT);
+    let v = d.ask(app, 1.0, 501.0);
+    assert_eq!(v.sure, Unsure, "{v:#?}");
+}
+
+#[test]
+fn flood_or_slow_disk_is_left_open_if_the_speed_of_the_disk_is_unknown() {
+    // 40 small requests: a lot for an old hard disk, nothing for a modern one
+    let mut d = Draw::new(2);
+    let (app, sync) = (d.program("app.exe"), d.program("sync.exe"));
+    for _ in 0..40 {
+        d.disk(sync, 0.5, 199.0, 4);
+    }
+    d.run(1, sync, 0.0, 1.0, IO).run(0, app, 0.0, 2.0, IO).disk(app, 1.9, 200.0, 4);
+    d.interrupt(200.0, app).run(0, app, 200.0, 201.0, WAIT);
+    let v = d.ask(app, 2.0, 200.0);
+    assert_eq!(v.sure, Unsure, "{v:#?}");
+}
+
+#[test]
+fn a_server_on_the_same_computer_is_not_the_network() {
+    // the news comes through the network driver, but it was sent by a program next door
+    let mut d = Draw::new(2);
+    let (app, server) = (d.program("app.exe"), d.program("server.exe"));
+    let net = Waker::Driver(d.text("softirq NET_RX"));
+    d.run(0, app, 0.0, 1.0, WAIT).woken_by(0.9, server, net).run(1, server, 1.0, 300.0, WAIT);
+    d.woken_by(299.9, app, net).run(0, app, 300.0, 301.0, WAIT);
+    let v = d.ask(app, 1.0, 300.0);
+    assert!(v.sure == Unsure || name(&v.culprit) == "server.exe", "{v:#?}");
+}
+
+#[test]
+fn linux_device_names_are_understood() {
+    for (irq, who) in [("virtio9-input.0", "network"), ("virtio9-output.0", "network"), ("enp3s0-rx-1", "network"), ("wlp2s0", "network")] {
+        let mut d = Draw::new(1);
+        let app = d.program("app");
+        let by = Waker::Driver(d.text(irq));
+        d.run(0, app, 0.0, 1.0, WAIT).woken_by(300.0, app, by).run(0, app, 300.0, 301.0, WAIT);
+        expect(&d.ask(app, 1.0, 300.0), who, How::SlowAnswer, Likely);
+    }
+    // a disk driver without a request to show for it: not the network, and not the program either
+    let mut d = Draw::new(1);
+    let app = d.program("app");
+    let by = Waker::Driver(d.text("virtio4-req.0"));
+    d.run(0, app, 0.0, 1.0, WAIT).woken_by(300.0, app, by).run(0, app, 300.0, 301.0, WAIT);
+    let v = d.ask(app, 1.0, 300.0);
+    assert!(v.sure == Unsure && name(&v.culprit) == "unknown", "{v:#?}");
+}
+
+// ---- Windows helpers that only pass something on -------------------------------------------
+
+/// A window waits for its own timer: csrss.exe is woken by the clock and tells the window.
+fn window_timer(passer: &str) -> (Draw, Tid, Tid) {
+    let mut d = Draw::new(2);
+    let (app, sys) = (d.program("app.exe"), d.program(passer));
+    d.run(1, sys, 0.0, 0.5, WAIT).run(0, app, 0.0, 1.0, WAIT);
+    d.woken_by(400.0, sys, Waker::Timer).run(1, sys, 400.0, 400.1, WAIT).wake(400.05, app, sys);
+    d.run(0, app, 400.1, 401.0, WAIT);
+    (d, app, sys)
+}
+
+#[test]
+fn csrss_that_passes_the_clock_on_is_innocent() {
+    for p in ["csrss.exe", "CSRSS.EXE", "dwm.exe"] {
+        let (d, app, _) = window_timer(p);
+        expect(&d.ask(app, 1.0, 400.0), "itself", How::OwnWait, Likely);
+    }
+    // the same picture with an ordinary program is somebody who slept on something we need
+    let (d, app, _) = window_timer("holder.exe");
+    expect(&d.ask(app, 1.0, 400.0), "holder.exe", How::HeldLock, Likely);
+}
+
+#[test]
+fn whoever_poked_csrss_is_not_accused() {
+    let mut d = Draw::new(2);
+    let (app, sys, other) = (d.program("app.exe"), d.program("csrss.exe"), d.program("other.exe"));
+    d.run(1, sys, 0.0, 0.5, WAIT).run(0, app, 0.0, 1.0, WAIT).run(1, other, 2.0, 400.0, WAIT).wake(399.9, sys, other);
+    d.run(1, sys, 400.0, 400.1, WAIT).wake(400.05, app, sys).run(0, app, 400.1, 401.0, WAIT);
+    let v = d.ask(app, 1.0, 400.0);
+    assert_eq!(v.sure, Unsure, "{v:#?}");
+}
+
+#[test]
+fn a_hog_that_keeps_csrss_waiting_is_found() {
+    let mut d = Draw::new(1);
+    let (app, sys, hog) = (d.program("app.exe"), d.program("csrss.exe"), d.program("hog.exe"));
+    d.run(0, sys, 0.0, 0.5, WAIT).run(0, app, 0.5, 1.0, WAIT).run(0, hog, 1.0, 400.0, READY).woken_by(5.0, sys, Waker::Timer);
+    d.run(0, sys, 400.0, 400.1, WAIT).wake(400.05, app, sys).run(0, app, 400.1, 401.0, WAIT);
+    expect(&d.ask(app, 1.0, 400.0), "hog.exe", How::TookProcessor, Likely);
+}
+
+#[test]
+fn a_driver_routine_on_top_of_a_thread_did_the_waking() {
+    // the network driver interrupted a thread, so the wake-up seems to come from that thread
+    for (host, kernel) in [("System", true), ("innocent.exe", false)] {
+        let mut d = Draw::new(2);
+        let app = d.program("app.exe");
+        let sys = if kernel { d.kernel(host) } else { d.program(host) };
+        d.run(0, app, 0.0, 1.0, WAIT).run(1, sys, 100.0, 320.0, WAIT);
+        d.driver(1, 299.8, 300.1, "mana_bus.sys").wake(300.0, app, sys).run(0, app, 300.1, 301.0, WAIT);
+        expect(&d.ask(app, 1.0, 300.0), "network", How::SlowAnswer, Likely);
+    }
+}
+
+#[test]
+fn a_timer_next_to_network_traffic_proves_nothing() {
+    let mut d = Draw::new(2);
+    let app = d.program("app.exe");
+    d.run(0, app, 0.0, 1.0, WAIT).driver(1, 299.8, 299.95, "mana_bus.sys").woken_by(300.0, app, Waker::Timer).run(0, app, 300.0, 301.0, WAIT);
+    let v = d.ask(app, 1.0, 300.0);
+    assert_eq!(v.sure, Unsure, "{v:#?}");
+}
+
+#[test]
+fn a_time_limit_is_never_certain_but_a_plain_sleep_is() {
+    // the recording cannot tell "sleep" from "waited in vain for something, with a time limit"
+    for (off, sure) in [(WAIT, Likely), (SLEEP, Certain)] {
+        let mut d = Draw::new(1);
+        let app = d.program("app.exe");
+        d.run(0, app, 0.0, 1.0, off).woken_by(300.0, app, Waker::Timer).run(0, app, 300.0, 301.0, WAIT);
+        let v = d.ask(app, 1.0, 300.0);
+        assert_eq!((name(&v.culprit).as_str(), v.how, v.sure), ("itself", How::OwnWait, sure), "{v:#?}");
+    }
+}
+
+#[test]
+fn a_disk_wait_without_an_own_request() {
+    // our request was not recorded. One request of a stranger that ended just then says nothing ...
+    let mut d = Draw::new(2);
+    let (app, other) = (d.program("app.exe"), d.program("other.exe"));
+    d.run(1, other, 0.0, 1.0, IO).disk(other, 0.9, 300.0, 8192).run(0, app, 0.0, 2.0, IO).interrupt(300.0, app).run(0, app, 300.0, 301.0, WAIT);
+    let v = d.ask(app, 2.0, 300.0);
+    assert_eq!(v.sure, Unsure, "{v:#?}");
+    // ... but a long queue that was worked off all the time does
+    let mut d = Draw::new(2);
+    let (app, other) = (d.program("app.exe"), d.program("other.exe"));
+    d.run(1, other, 0.0, 1.0, IO).run(0, app, 0.0, 2.0, IO).interrupt(300.0, app).run(0, app, 300.0, 301.0, WAIT);
+    for i in 1..=80 {
+        d.disk(other, 0.9, 5.0 * i as f64, 4096);
+    }
+    expect(&d.ask(app, 2.0, 300.0), "other.exe", How::FloodedDisk, Likely);
+}

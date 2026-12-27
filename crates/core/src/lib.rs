@@ -107,20 +107,22 @@ fn judge(ix: &Index, b: &Blame, victim: Th, nobody: Verdict) -> Verdict {
         }
     }
 
-    let mut sure = if first >= 0.62 * took && second <= 0.4 * first && unknown <= 0.15 * took && b.weak <= 0.1 * took {
+    // To name somebody it takes a clear lead AND events that prove it. A guess in the deciding part ends in "not sure".
+    let guess: f64 = b.steps.iter().filter(|s| s.who == who).map(|s| s.guess).sum();
+    let soft: f64 = b.steps.iter().filter(|s| s.who == who).map(|s| s.soft).sum();
+    let proven = first - guess;
+    let lost = ix.trace.lost as f64 / ix.trace.events.len() as f64;
+    let mut sure = if proven - soft >= 0.75 * took && second <= 0.25 * first && unknown <= 0.1 * took {
         Sure::Certain
-    } else if first >= 0.45 * took && second <= 0.62 * first && unknown < first * 0.7 {
+    } else if proven >= 0.6 * took && second <= 0.35 * first || proven >= 0.42 * took && second <= 0.25 * first && unknown <= 0.1 * took {
         Sure::Likely
     } else {
         Sure::Unsure
     };
-    if ix.trace.lost > 0 {
+    if lost > 0.0 {
         sure = sure.min(Sure::Likely);
     }
-    // many events lost and no clear lead, or an answer that is mostly a guess
-    let much_lost = ix.trace.lost as f64 > 0.02 * ix.trace.events.len() as f64;
-    let guessed = b.weak > 0.4 * first;
-    if ix.sort(victim) != Sort::User || chain.is_empty() || guessed || much_lost && first < 0.62 * took {
+    if lost > 0.005 || ix.sort(victim) != Sort::User || chain.is_empty() {
         sure = Sure::Unsure;
     }
     Verdict { culprit: culprit(ix, b, who, me), how: b.steps[best].how, sure, chain, shares: listed, took: nobody.took }
