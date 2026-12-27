@@ -2,7 +2,7 @@
 //! for a minute, so it only runs when asked for:
 //! `cargo test -p lagcam-face --test note_window -- --ignored --nocapture --test-threads=1`.
 #![cfg(windows)]
-use lagcam_core::model::{Culprit, How, Sure, Verdict};
+use lagcam_core::model::{Culprit, How, Link, Sure, Verdict};
 use lagcam_face::{hello, note, note_for, Choice, Hiccup, Lang, Note, PRODUCT};
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
@@ -271,6 +271,17 @@ fn the_note_can_be_read() {
     let itself = |lang, victim| real(lang, victim, "", Sure::Certain, How::OwnWork);
     // Last: the scale of the screen, told to the note as Windows tells it when the scale changes. 0: as it is.
     let cases = [("itself-zh-light", itself(Lang::Zh, "修图软件.exe"), 1, 100, 0), ("itself-en-dark", itself(Lang::En, "Photo Editor.exe"), 0, 100, 0), ("itself-explorer-zh", itself(Lang::Zh, "explorer.exe"), 1, 100, 0), ("itself-word-zh", itself(Lang::Zh, "WINWORD.EXE"), 1, 100, 0), ("disk-zh", real(Lang::Zh, "聊天软件.exe", "网盘.exe", Sure::Likely, How::FloodedDisk), 1, 100, 0), ("zh-light", example(), 1, 100, 0), ("zh-dark", example(), 0, 100, 0), ("en-light", english.clone(), 1, 100, 0), ("en-dark", english, 0, 100, 0), ("hello-zh-light", hello(Lang::Zh, 3), 1, 100, 0), ("hello-en-dark", hello(Lang::En, 3), 0, 100, 0), ("long-zh-dark", long.clone(), 0, 100, 0), ("long-zh-large-light", long, 1, 200, 0), ("letters-150", example(), 1, 150, 0), ("letters-200", example(), 1, 200, 0), ("screen-150", example(), 1, 100, 144), ("screen-200", example(), 1, 100, 192)];
+    let mut cases: Vec<(String, Note, u32, u32, u32)> = cases.into_iter().map(|(name, n, a, b, c)| (name.to_string(), n, a, b, c)).collect();
+    // The other languages: the longest kind of text, and the one whose last sentence got lost before.
+    for lang in Lang::all().filter(|l| ![Lang::En, Lang::Zh].contains(l)) {
+        let link = |who: &str, on: &str| Link { who: who.into(), on: on.into(), how: How::HeldLock, took: 1_200_000_000 };
+        let culprit = Culprit::Program { name: "OneDrive.exe".into(), pid: 1 };
+        let chain = vec![link("explorer.exe", "SearchHost.exe"), link("SearchHost.exe", "Payroll.exe"), link("Payroll.exe", "OneDrive.exe")];
+        let verdict = Verdict { culprit, how: How::HeldLock, sure: Sure::Likely, chain, shares: vec![], took: 1_240_000_000 };
+        let three = Note { asked: true, ..note_for(&Hiccup { at: 0, victim: "explorer.exe".into(), verdict, complete: true, no_room: false }, lang, &[]) };
+        cases.push((format!("itself-{}", lang.code()), itself(lang, "WINWORD.EXE"), 1, 100, 0));
+        cases.push((format!("chain-{}", lang.code()), three, 0, 100, 0));
+    }
     let mut bad = vec![];
     for (name, n, theme, letters, screen) in cases {
         setting(themes, "AppsUseLightTheme", theme);

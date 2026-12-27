@@ -197,7 +197,7 @@ sureness.no_room = Для записи не хватило места, поэт�
 
 # The buttons of the note. Keep them short.
 note.advice = Что можно сделать?
-note.mute = Больше не сообщать об этом
+note.mute = Больше не сообщать
 note.mute_unclear = Не сообщать о неясных
 note.close = Закрыть
 # Only for people who use the keyboard or a screen reader. Ctrl+Shift+F9 stays as it is.
