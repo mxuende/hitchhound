@@ -1,0 +1,117 @@
+# After the name: what can be done, and does it really help? Every remedy is measured before, with it, and after undoing it.
+# The method and the results are in docs/REMEDIES.md. Started by hand; every answer is printed to the job log.
+name: remedy
+
+on:
+  workflow_dispatch:
+    inputs:
+      what:
+        description: scenes = measure remedies, facts = what the one-click button changes, pages = do our settings pages exist
+        type: choice
+        default: scenes
+        options: [scenes, facts, pages]
+      groups:
+        description: Scenes per machine; a comma starts the next machine
+        type: string
+        default: "cpu-7z,cpu-chrome wmi,scan-cpu scan-files,disk-copy disk-cached,disk-7z memory,held-file full-disk drives printer,servicing search"
+      systems:
+        description: Which Windows
+        type: choice
+        default: both
+        options: [both, windows-latest, windows-11-arm]
+      only:
+        description: Only these remedies, separated by commas (all = every one)
+        type: string
+        default: all
+      reps:
+        description: Rounds per remedy
+        type: string
+        default: "6"
+      seed:
+        type: string
+        default: "1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: remedy-${{ inputs.what }}-${{ inputs.groups }}-${{ inputs.systems }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      groups: ${{ steps.plan.outputs.groups }}
+      systems: ${{ steps.plan.outputs.systems }}
+    steps:
+      - id: plan
+        env:
+          WHAT: ${{ inputs.what }}
+          GROUPS_IN: ${{ inputs.groups }}
+          SYSTEMS: ${{ inputs.systems }}
+          ONLY: ${{ inputs.only }}
+          NUMBERS: ${{ inputs.reps }}${{ inputs.seed }}
+        run: |
+          [[ "$NUMBERS" =~ ^[0-9]{2,8}$ && "$GROUPS_IN" =~ ^[a-z0-9,\ -]+$ && "$ONLY" =~ ^[a-z0-9,+-]+$ ]] || { echo "::error::only numbers and names"; exit 1; }
+          [ "$WHAT" = scenes ] || GROUPS_IN=$WHAT
+          [ "$SYSTEMS" != both ] || SYSTEMS=windows-latest,windows-11-arm
+          echo "groups=$(jq -Rc 'split(",") | map(ltrimstr(" "))' <<< "$GROUPS_IN")" | tee -a "$GITHUB_OUTPUT"
+          echo "systems=$(jq -Rc 'split(",")' <<< "$SYSTEMS")" | tee -a "$GITHUB_OUTPUT"
+
+  play:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.plan.outputs.systems) }}
+        group: ${{ fromJSON(needs.plan.outputs.groups) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Do the settings pages exist
+        if: inputs.what == 'pages'
+        shell: powershell
+        timeout-minutes: 8
+        run: ./exam/remedy/pages.ps1
+      - name: Build
+        if: inputs.what != 'pages'
+        shell: bash
+        timeout-minutes: 8
+        run: |
+          cargo build --release --locked --manifest-path exam/remedy/Cargo.toml 2>&1 | tail -2
+          cp exam/remedy/target/release/remedy.exe .
+      - name: As on a computer at home, the virus scanner is on
+        if: inputs.what == 'scenes'
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          Get-Process WWAHost -ErrorAction SilentlyContinue | Stop-Process -Force
+          Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false
+          foreach ($p in (Get-MpPreference).ExclusionPath) { Remove-MpPreference -ExclusionPath $p }
+          Start-Sleep 8
+          "real-time protection $((Get-MpComputerStatus).RealTimeProtectionEnabled), left out: '$((Get-MpPreference).ExclusionPath)'"
+      - name: Facts about the button
+        if: inputs.what == 'facts'
+        shell: bash
+        timeout-minutes: 5
+        run: ./remedy.exe facts --dir 'D:\rem'
+      - name: Play
+        if: inputs.what == 'scenes'
+        shell: bash
+        timeout-minutes: 60
+        env:
+          GROUP: ${{ matrix.group }}
+          REPS: ${{ inputs.reps }}
+          SEED: ${{ inputs.seed }}
+          ONLY: ${{ inputs.only }}
+        run: |
+          # One program per scene, so that a scene that hangs does not take the others with it.
+          for s in $GROUP; do ./remedy.exe run "$s" --dir 'D:\rem' --reps "$REPS" --seed "$SEED" --only "$ONLY" || echo "::warning::$s ended with $?"; done
