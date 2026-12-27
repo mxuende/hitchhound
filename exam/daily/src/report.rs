@@ -189,7 +189,7 @@ impl Day {
             println!(
                 "  {} {:>6.0} ms {} [{}] {group}: {m:?}; {truth}; answer {}{}",
                 time(x.from), x.ms(), x.name, x.doing,
-                a.map_or(format!("none ({})", self.why_not(x)), |a| format!("{} {:?} {:?}, {:.0} ms, {:.0} ms after, {}{}", a.who(), a.hiccup.verdict.sure, a.hiccup.verdict.how, a.to - a.from, a.after_ms, a.by, if a.why.is_empty() { String::new() } else { format!("; EMPTY: {}", a.why) })),
+                a.map_or(format!("none ({})", self.why_not(x)), |a| format!("{} {:?} {:?}, {:.0} ms, {:.0} ms after, {}{}", a.who(), a.hiccup.verdict.sure, a.hiccup.verdict.how, a.to - a.from, a.after_ms, a.by, a.doubt())),
                 if matches!(m, Mark::Right | Mark::Unsure | Mark::Agrees) && x.truth.is_some() { String::new() } else { format!("\n      chain {}\n      shares {}\n      evidence {}", a.map_or(String::new(), Said::chain), a.map_or(String::new(), Said::shares), x.evidence.text) }
             );
         }
@@ -197,7 +197,7 @@ impl Day {
         for (s, _) in self.said.iter().zip(&used).filter(|x| !x.1) {
             false_alarms += 1;
             let near = self.silences.iter().filter(|x| x.from < s.to && x.to > s.from).map(|x| format!("{} {:.0}", x.name, x.ms())).collect::<Vec<_>>().join(", ");
-            println!("  {} verdict without a freeze: {}{} {:.0} ms by {}: {} {:?}; chain {}; shares {}; silences then: {near}; in front then: {}{}", time(s.from), s.hiccup.victim, if s.desktop { "the whole desktop" } else { "" }, s.to - s.from, s.by, s.who(), s.hiccup.verdict.sure, s.chain(), s.shares(), self.in_front(s.from, s.to), if s.why.is_empty() { String::new() } else { format!("; EMPTY: {}", s.why) });
+            println!("  {} verdict without a freeze: {}{} {:.0} ms by {}: {} {:?}; chain {}; shares {}; silences then: {near}; in front then: {}{}", time(s.from), s.hiccup.victim, if s.desktop { "the whole desktop" } else { "" }, s.to - s.from, s.by, s.who(), s.hiccup.verdict.sure, s.chain(), s.shares(), self.in_front(s.from, s.to), s.doubt());
         }
 
         let count = |m: &[Mark], planted: bool| felt.iter().filter(|x| x.truth.is_some() == planted && m.contains(&worst(x, &self.said).0)).count();
@@ -244,9 +244,9 @@ impl Day {
         let c = &self.cost;
         let planted = felt.iter().filter(|x| x.truth.is_some()).count();
         // Answers without any evidence: how many freezes, and why.
-        let empty = |planted: bool| felt.iter().filter(|x| (!planted || x.truth.is_some()) && worst(x, &self.said).1.is_some_and(|i| !self.said[i].why.is_empty())).count();
+        let empty = |planted: bool| felt.iter().filter(|x| (!planted || x.truth.is_some()) && worst(x, &self.said).1.is_some_and(|i| self.said[i].empty)).count();
         let mut whys: BTreeMap<&str, usize> = BTreeMap::new();
-        self.said.iter().filter(|s| !s.why.is_empty()).for_each(|s| *whys.entry(&s.why).or_default() += 1);
+        self.said.iter().filter(|s| s.empty).for_each(|s| *whys.entry(if s.why.is_empty() { "no reason given" } else { &s.why }).or_default() += 1);
         whys.iter().for_each(|(w, n)| println!("EMPTY {n} answers: {}", w.chars().take(160).collect::<String>()));
         let after: Vec<f64> = self.said.iter().map(|s| s.after_ms).collect();
         let total = format!(

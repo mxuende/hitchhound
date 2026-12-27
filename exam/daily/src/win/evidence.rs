@@ -58,6 +58,8 @@ impl Watch {
         std::thread::spawn(move || watcher(&t));
         let t = s.clone();
         std::thread::spawn(move || sampler(&t));
+        let t = s.clone();
+        std::thread::spawn(move || asker(&t));
         Watch(s)
     }
     /// Milliseconds the window in front has been silent now.
@@ -254,6 +256,37 @@ fn register(s: &Shared, t: &Table) {
             None => drop(all.insert(name.clone(), vec![(t.at, t.at)])),
         }
     }
+}
+
+/// A window that has itself asked a window of another program goes on answering questions while it waits, but it does nothing
+/// else: no key, no click, no picture. Our own question does not find that, Windows' wait chain does.
+fn asker(s: &Shared) {
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+    let session = unsafe { OpenThreadWaitChainSession(0, None) };
+    let mut since: Option<(i64, Window, String, Option<String>)> = None;
+    while !s.stop.load(Relaxed) {
+        sleep(50);
+        let w = front();
+        let c = if w.tid == 0 || s.open.load(Relaxed) != 0 { Default::default() } else { wait_chain(session, w.tid) };
+        let waits = c.0.split(" > ").nth(1) == Some("sendmessage") && !c.0.contains("daily.exe");
+        match &since {
+            Some(x) if waits && x.1.hwnd == w.hwnd => continue,
+            Some(x) => {
+                let (to, x) = (qpc(), x.clone());
+                let mut all = s.gaps.lock().unwrap_or_else(|e| e.into_inner());
+                if ms(to - x.0) >= 150.0 && !all.iter().any(|g| g.w.pid == x.1.pid && g.from < to && g.to > x.0) {
+                    let e = Evidence { waited: 1.0, blocker: x.3, text: format!("it had asked another window and waited; chain {}", x.2), ..Evidence::default() };
+                    all.push(Gap { w: x.1, from: x.0, asked: 0, to, input_ago_ms: input_ago(), name: name_of(x.1.pid), age_ms: age_of(x.1.pid).saturating_sub(ms(to - x.0) as u64), evidence: e });
+                }
+                since = None;
+            }
+            None => {}
+        }
+        if waits {
+            since = Some((qpc(), w, c.0, c.1));
+        }
+    }
+    unsafe { CloseThreadWaitChainSession(session) };
 }
 
 fn sampler(s: &Shared) {

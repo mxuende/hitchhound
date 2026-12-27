@@ -127,8 +127,13 @@ impl Tested {
                         sleep(80);
                     }
                 }
-                sleep(1_500);
-                let records = !ps(&format!("logman query -ets | Select-String '{PRODUCT}.*Recorder'")).is_empty();
+                // On a slow computer Windows takes its time to start or stop a recording.
+                let (from, mut records) = (qpc(), what == "pause");
+                while records == (what == "pause") && ms(qpc() - from) < 25_000.0 {
+                    sleep(700);
+                    records = !ps(&format!("logman query -ets | Select-String '{PRODUCT}.*Recorder'")).is_empty();
+                }
+                say(&format!("{what}: seen after {:.1} s", ms(qpc() - from) / 1000.0));
                 if records == (what == "pause") {
                     self.said_wrong.push(format!("after '{what}' in the menu the recording {}", if records { "goes on" } else { "has not begun again" }));
                 }
@@ -546,8 +551,7 @@ impl Day {
                     Some(t) => t.right.extend(x.truth.right.iter().cloned()),
                 }
             }
-            // How long a dead folder holds up the window is up to Windows, and opening the dialog takes time as well.
-            let truth = truth.filter(|t| t.kind != "share-gone" || g.evidence.io >= 0.7 && ms(g.to - g.from) >= 1_000.0);
+            let truth = truth.filter(|t| crate::judge::shows(&t.kind, &g.evidence, ms(g.to - g.from)));
             silences.push(Silence {
                 pid: i64::from(g.w.pid),
                 name: g.name.clone(),
