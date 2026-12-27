@@ -4,8 +4,9 @@
 use crate::etw::{self, control, props};
 use crate::setup::Folder;
 use crate::sys::*;
-use lagcam_core::model::{Pid, Refused, Tid};
-use lagcam_etl::{refusals, whose, Facts, Held, Inside, Loaded, Proof, Recording};
+use lagcam_core::model::{PartOf, Pid, Refused, Tid};
+use lagcam_etl::{refusals, strangers, whose, Facts, Held, Inside, Loaded, Proof, Recording};
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::io::{Read, Write};
 use std::mem::{size_of, zeroed};
@@ -205,7 +206,7 @@ impl Drop for Closer {
 const GOODBYE: &[u8] = b"goodbye";
 
 /// A second process of ours. It sleeps until the recording one says goodbye, or is gone without a word: then Windows would go
-/// on recording for nobody, so it stops our sessions. Arguments: the mutex of the recording one, its sessions.
+/// on recording for nobody, so it stops our sessions and removes our temporary files. Arguments: the mutex of the recording one, its sessions.
 pub fn guard(args: &[String]) -> Result<Vec<String>, String> {
     let (one, names) = args.split_first().ok_or("guard: whom?")?;
     trim();
@@ -219,6 +220,11 @@ pub fn guard(args: &[String]) -> Result<Vec<String>, String> {
         let m = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(one).as_ptr()) };
         if m.is_null() {
             names.iter().for_each(|n| { let _ = etw::stop(n); });
+            // What it had saved names the files of the user. A helper of it may still have one open for a moment.
+            for wait in [0, 300, 600] {
+                std::thread::sleep(Duration::from_millis(wait));
+                crate::setup::sweep();
+            }
             break;
         }
         drop(Handle(m));
@@ -500,27 +506,33 @@ fn files(s: &Shared, pid: Pid, tid: Tid, began: Instant) -> Result<(), String> {
     Ok(())
 }
 
-/// Who has this file open? Opening it only to ask is never refused and stands in nobody's way.
+/// Who has this file open?
 fn holders(path: &str) -> Vec<Pid> {
+    let all = users(path).unwrap_or_default();
+    // Windows itself and we are no answer.
+    if all.iter().any(|p| *p <= 4 || *p == std::process::id()) { vec![] } else { all }
+}
+
+/// Which programs have this file open, or its code in their memory? Opening it only to ask is never refused and stands in
+/// nobody's way.
+fn users(path: &str) -> Option<Vec<Pid>> {
     if path.starts_with('\\') {
-        return vec![]; // not on a disk of this computer
+        return None; // not on a disk of this computer
     }
-    let mut ids = [0usize; 256];
+    let mut ids = vec![0usize; 4096];
     unsafe {
         let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
         let h = CreateFileW(wide(path).as_ptr(), FILE_READ_ATTRIBUTES, share, null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, null_mut());
         if h == INVALID_HANDLE_VALUE {
-            return vec![];
+            return None;
         }
         let h = Handle(h);
         // FileProcessIdsUsingFileInformation: how many, then who
-        if NtQueryInformationFile(h.0, &mut [0; 2], ids.as_mut_ptr() as *mut c_void, size_of_val(&ids) as u32, 47) < 0 {
-            return vec![];
+        if NtQueryInformationFile(h.0, &mut [0; 2], ids.as_mut_ptr() as *mut c_void, size_of_val(&ids[..]) as u32, 47) < 0 {
+            return None;
         }
     }
-    let all: Vec<Pid> = ids[1..].iter().take(ids[0] as u32 as usize).map(|p| *p as u32).collect();
-    // Windows itself and we are no answer.
-    if all.iter().any(|p| *p <= 4 || *p == std::process::id()) { vec![] } else { all }
+    Some(ids[1..].iter().take(ids[0] as u32 as usize).map(|p| *p as u32).collect())
 }
 
 // ---- in the helper: what was seen, with the recording
@@ -562,10 +574,158 @@ pub fn fill(r: &mut Recording, bytes: &[u8], etl: &str) -> String {
     let windows = crate::setup::folder(CSIDL_WINDOWS);
     for (mut inside, exe) in programs.into_iter().filter(|p| !p.0.loaded.is_empty()) {
         inside.calls = calls(&inside.loaded);
-        let n = r.add_stacks(bytes, &inside, &mut |f| whose(f, exe, &windows, &mut facts)).unwrap_or(0);
-        notes += &format!("{n} stacks of {}. ", inside.pid);
+        let mut others = Others::new(&inside, exe, &windows);
+        let part_of = &mut |f: &str| match whose(f, exe, &windows, &mut facts) {
+            Some(PartOf::Others) if others.may_pass_on(f) => Some(PartOf::Everywhere),
+            p => p,
+        };
+        let n = r.add_stacks(bytes, &inside, part_of).unwrap_or(0);
+        notes += &format!("{n} stacks of {}. {}", inside.pid, others.notes);
     }
     notes
+}
+
+/// The files of others in the frozen program. Protection software, sandboxes and overlays put a DLL into programs that only
+/// passes calls on; whatever the program waits for then looks like the DLL's own waiting. Such a one must never be blamed.
+struct Others<'a> {
+    inside: &'a Inside,
+    exe: &'a str,
+    windows: &'a str,
+    /// Nothing if it is closed, or if we may not look.
+    p: Option<Handle>,
+    until: Instant,
+    /// Somebody has changed Windows' code inside the program.
+    changed: Option<Option<String>>,
+    strange: HashMap<Pid, bool>,
+    notes: String,
+}
+
+/// So long may all these questions take together. After that everybody may only pass calls on.
+const QUESTIONS: Duration = Duration::from_millis(150);
+
+impl<'a> Others<'a> {
+    fn new(inside: &'a Inside, exe: &'a str, windows: &'a str) -> Others<'a> {
+        let p = open_process(inside.pid, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ);
+        let p = p.filter(|p| process_path(p).is_some_and(|x| x.eq_ignore_ascii_case(exe)));
+        Others { inside, exe, windows, p, until: Instant::now() + QUESTIONS, changed: None, strange: HashMap::new(), notes: String::new() }
+    }
+
+    /// Everything speaks for it, or nobody could look. The reason goes to the log.
+    fn may_pass_on(&mut self, file: &str) -> bool {
+        let began = Instant::now();
+        let why = self.why(file);
+        let name = file.rsplit('\\').next().unwrap_or("");
+        self.notes += &format!("{name}: {} ({} ms). ", why.as_deref().unwrap_or("only here"), began.elapsed().as_millis());
+        why.is_some()
+    }
+
+    fn why(&mut self, file: &str) -> Option<String> {
+        let Some(p) = &self.p else { return Some("the program is closed".into()) };
+        if Instant::now() >= self.until {
+            return Some("no time to look".into());
+        }
+        if let Some(who) = self.changed.get_or_insert_with(|| changed(p, self.inside, self.windows)) {
+            return Some(format!("somebody has changed {who}"));
+        }
+        if let Some(who) = calls_into(p, self.inside, file) {
+            return Some(format!("stands in front of what {who} calls"));
+        }
+        // It must know that the frozen program has it, or it does not know enough.
+        let Some(all) = users(file).filter(|all| all.contains(&self.inside.pid)) else { return Some("nobody knows who has it".into()) };
+        for pid in all.into_iter().filter(|p| *p != self.inside.pid) {
+            if Instant::now() >= self.until {
+                return Some("no time to look".into());
+            }
+            let (exe, windows) = (self.exe, self.windows);
+            let path = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).and_then(|p| process_path(&p));
+            let strange = *self.strange.entry(pid).or_insert_with(|| path.as_ref().is_none_or(|x| strangers(exe, x, windows, &mut facts)));
+            if strange {
+                return Some(format!("also in {}", path.as_ref().map_or("?", |x| x.rsplit('\\').next().unwrap_or(""))));
+            }
+        }
+        None
+    }
+}
+
+/// The first file in Windows' folder whose code is not as on the disk in this program: Windows then gives the program pages
+/// of its own. Nothing is read from the program.
+fn changed(p: &Handle, inside: &Inside, windows: &str) -> Option<String> {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Page {
+        at: usize,
+        state: usize,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn K32QueryWorkingSetEx(process: HANDLE, pages: *mut Page, size: u32) -> i32;
+    }
+    const RUNS: u32 = 0xf0; // PAGE_EXECUTE and its variants
+    let folders = ["system32", "syswow64"].map(|f| format!("{windows}\\{f}").to_lowercase());
+    for l in &inside.loaded {
+        let Some((folder, name)) = l.file.rsplit_once('\\') else { continue };
+        if !folders.contains(&folder.to_lowercase()) {
+            continue;
+        }
+        let mut pages = vec![];
+        let (mut at, mut r): (usize, Region) = (l.from as usize, unsafe { zeroed() });
+        while at < l.to as usize && unsafe { VirtualQueryEx(p.0, at, &mut r, size_of::<Region>()) } != 0 {
+            let end = r.base.saturating_add(r.size).min(l.to as usize);
+            if r.kind == MEM_IMAGE && r.protection & RUNS != 0 {
+                pages.extend((at..end).step_by(4096).map(|at| Page { at, state: 0 }));
+            }
+            if end <= at {
+                break;
+            }
+            at = end;
+        }
+        for some in pages.chunks_mut(4096) {
+            if unsafe { K32QueryWorkingSetEx(p.0, some.as_mut_ptr(), size_of_val(some) as u32) } == 0 {
+                return Some("we do not know what".into());
+            }
+            // Bit 0: it is in memory. Bit 15: it is the same for all programs.
+            if some.iter().any(|p| p.state & 1 == 1 && p.state >> 15 & 1 == 0) {
+                return Some(name.into());
+            }
+        }
+    }
+    None
+}
+
+/// A program file calls others through a table of addresses. Does one of these lead into `file`, and in whose table?
+fn calls_into(p: &Handle, inside: &Inside, file: &str) -> Option<String> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn ReadProcessMemory(process: HANDLE, from: usize, to: *mut c_void, len: usize, got: *mut usize) -> i32;
+    }
+    let read = |at: u64, len: usize| {
+        let mut b = vec![0u8; len];
+        (unsafe { ReadProcessMemory(p.0, at as usize, b.as_mut_ptr() as *mut c_void, len, null_mut()) } != 0).then_some(b)
+    };
+    let to: Vec<_> = inside.loaded.iter().filter(|l| l.file == file).collect();
+    let folder = |f: &str| f.rsplit_once('\\').map_or(String::new(), |f| f.0.to_lowercase());
+    // An add-on may consist of several files beside each other.
+    for l in inside.loaded.iter().filter(|l| folder(&l.file) != folder(file)) {
+        let Some(head) = read(l.from, 4096) else { continue };
+        let u = |at: usize| head.get(at..at + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+        let new = u(0x3c) + 24;
+        let (size, tables) = if u(new) as u16 == 0x20b { (8, new + 112) } else { (4, new + 96) };
+        let (table, len) = (u(tables + 12 * 8), u(tables + 12 * 8 + 4).min(1 << 17));
+        if table == 0 || len == 0 || table + len > (l.to - l.from) as usize {
+            continue;
+        }
+        let Some(all) = read(l.from + table as u64, len) else { continue };
+        let leads = |a: &[u8]| {
+            let mut b = [0; 8];
+            b[..size].copy_from_slice(a);
+            let a = u64::from_le_bytes(b);
+            to.iter().any(|t| t.from <= a && a < t.to)
+        };
+        if all.chunks_exact(size).any(leads) {
+            return Some(l.file.rsplit('\\').next().unwrap_or("").into());
+        }
+    }
+    None
 }
 
 /// Where the ways into Windows' core begin. The two files lie at the same place in every program.

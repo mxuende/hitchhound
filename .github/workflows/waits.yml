@@ -251,13 +251,18 @@ jobs:
         run: |
           cargo build --release --locked --manifest-path crates/etl/Cargo.toml --example whole
           cargo build --release --locked --manifest-path crates/win/Cargo.toml
-          mkdir -p waits/others/{app,netapp} /c/planted
+          mkdir -p waits/others/{app,netapp,wrapped,alone} /c/planted /c/elsewhere/one /c/another
           cp target/release/lagcam.exe target/release/examples/whole.exe waits/
-          for n in holder reader switcher app/app; do cp target/release/examples/whole.exe waits/others/$n.exe; done
+          for n in holder reader switcher app/app wrapped/wrapped alone/alone; do cp target/release/examples/whole.exe waits/others/$n.exe; done
+          cp target/release/examples/whole.exe /c/elsewhere/one/one.exe
+          cp target/release/examples/whole.exe /c/another/two.exe
+          for d in wrapper overlay; do
+            rustc --edition 2021 -O --crate-type cdylib --crate-name $d -o /c/planted/$d.dll crates/etl/examples/planted/wrapper.rs
+          done
           for d in sleeper cruncher through hooker; do
             rustc --edition 2021 -O --crate-type cdylib --crate-name $d -o /c/planted/$d.dll crates/etl/examples/planted/planted.rs
           done
-          cp /c/planted/sleeper.dll waits/others/app/own.dll
+          for d in app wrapped alone; do cp /c/planted/sleeper.dll waits/others/$d/own.dll; done
           cp /c/planted/sleeper.dll /c/Windows/System32/hhplant.ime
           csc=$(ls -d /c/Windows/Microsoft.NET/Framework*64/v4*/csc.exe | head -1); echo "$csc"
           cd waits

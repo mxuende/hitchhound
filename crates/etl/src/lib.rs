@@ -15,7 +15,7 @@ pub use kernel::{Info, DEV_UNKNOWN};
 pub use refused::{refusals, Held, Proof, Refusal};
 pub use stacks::{Inside, Loaded};
 pub use summary::{summary, Count, Summary};
-pub use whose::{whose, Facts};
+pub use whose::{strangers, whose, Facts};
 
 use lagcam_core::model::{Ns, Pid, Process, Tid, Trace};
 use std::collections::HashMap;

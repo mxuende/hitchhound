@@ -16,6 +16,9 @@ const RUNTIMES: [&str; 14] =
 /// The part of a graphics driver that runs inside every program. It waits because the program draws.
 const GRAPHICS: [&str; 6] = ["nv", "ati", "amd", "ig", "intel", "vulkan"];
 
+/// Windows' own drawing. Overlays put themselves right in front of it, and then look like somebody who waits.
+const DRAWING: [&str; 5] = ["dxgi.", "d3d", "opengl32.", "vulkan-1.", "dcomp."];
+
 fn folder(path: &str) -> &str {
     path.rsplit_once('\\').map_or("", |p| p.0)
 }
@@ -43,6 +46,27 @@ fn heap(path: &str) -> bool {
     shared_by_many(path) || matches!(path.rsplit('\\').next(), Some("downloads" | "desktop" | "documents" | "temp" | "tmp"))
 }
 
+/// The folder in which both lie.
+fn trunk(a: &str, b: &str) -> String {
+    a.split('\\').zip(b.split('\\')).take_while(|x| x.0 == x.1).map(|x| x.0).collect::<Vec<_>>().join("\\")
+}
+
+/// Have two programs nothing to do with each other? If the same file of a third one is loaded in both, somebody puts it
+/// into every program. Doubtful = yes. The makers are asked only if the paths do not say enough.
+pub fn strangers(a: &str, b: &str, windows: &str, facts: &mut dyn FnMut(&str) -> Facts) -> bool {
+    let [x, y, w] = [a, b, windows].map(str::to_lowercase);
+    if x == y {
+        return false;
+    }
+    let trunk = trunk(folder(&x), folder(&y));
+    if below(&x, &w) || below(&y, &w) || shared_by_many(&trunk) || heap(&trunk) {
+        // Windows consists of many programs, and Microsoft makes many that have nothing in common.
+        let [x, y] = [a, b].map(|p| facts(p).company.trim().to_lowercase());
+        return x.is_empty() || x != y || x.starts_with("microsoft");
+    }
+    false
+}
+
 /// `file` is loaded in the program `exe`; `windows` is Windows' folder. Whole paths with drive letters.
 /// `None`: not certain. `facts` is asked only if the paths do not say enough.
 pub fn whose(file: &str, exe: &str, windows: &str, facts: &mut dyn FnMut(&str) -> Facts) -> Option<PartOf> {
@@ -61,10 +85,12 @@ pub fn whose(file: &str, exe: &str, windows: &str, facts: &mut dyn FnMut(&str) -
             return Some(PartOf::TheProgram);
         }
         // Two branches of the same tree, such as "bin" and "lib": probably one product, perhaps not.
-        let same = home.split('\\').zip(folder(&f).split('\\')).take_while(|x| x.0 == x.1).map(|x| x.0).collect::<Vec<_>>().join("\\");
-        if !shared_by_many(&same) {
+        if !shared_by_many(&trunk(home, folder(&f))) {
             return None;
         }
+    }
+    if below(&f, &w) && DRAWING.iter().any(|d| name.starts_with(d)) {
+        return None;
     }
     let about = facts(file);
     if about.by_windows {
@@ -101,6 +127,37 @@ pub fn whose(file: &str, exe: &str, windows: &str, facts: &mut dyn FnMut(&str) -
 mod tests {
     use super::*;
     use PartOf::*;
+
+    #[test]
+    fn programs_that_have_nothing_in_common() {
+        let mut facts = |f: &str| Facts {
+            by_windows: false,
+            company: [("WINWORD.EXE", "Microsoft Corporation"), ("Teams.exe", "Microsoft Corporation"), ("notepad.exe", "Microsoft Corporation"), ("explorer.exe", "Microsoft Corporation")]
+                .into_iter()
+                .chain([("Acrobat.exe", "Adobe Systems"), ("Photoshop.exe", "adobe systems ")])
+                .find(|m| f.ends_with(m.0))
+                .map_or(String::new(), |m| m.1.into()),
+        };
+        let office = r"C:\Program Files\Microsoft Office\root\Office16\";
+        for (a, b, right) in [
+            (r"C:\Tool\tool.exe", r"c:\tool\TOOL.exe", false),
+            (r"C:\Tool\tool.exe", r"C:\Tool\bin\helper.exe", false),
+            (r"C:\Program Files\Tool\a\tool.exe", r"C:\Program Files\Tool\b\helper.exe", false),
+            (&format!("{office}WINWORD.EXE"), &format!("{office}EXCEL.EXE"), false),
+            (r"C:\Program Files\Adobe\Acrobat\Acrobat.exe", r"D:\Photoshop\Photoshop.exe", false),
+            (r"C:\Program Files\Tool\tool.exe", r"C:\Program Files\Other\other.exe", true),
+            (r"C:\Tool\tool.exe", r"D:\Tool\tool.exe", true),
+            (&format!("{office}WINWORD.EXE"), r"C:\Program Files\Teams\Teams.exe", true),
+            (r"C:\Windows\System32\notepad.exe", r"C:\Windows\explorer.exe", true),
+            (r"C:\Windows\System32\notepad.exe", r"C:\Windows\System32\svchost.exe", true),
+            (r"C:\Windows\System32\notepad.exe", r"C:\Windows\System32\notepad.exe", false),
+            (r"C:\Users\Ann\Downloads\a.exe", r"C:\Users\Ann\Downloads\b.exe", true),
+            (r"\Device\Mup\server\a.exe", r"C:\Tool\tool.exe", true),
+        ] {
+            assert_eq!(strangers(a, b, r"C:\Windows", &mut facts), right, "{a} {b}");
+            assert_eq!(strangers(b, a, r"C:\Windows", &mut facts), right, "{b} {a}");
+        }
+    }
 
     #[test]
     fn only_certain_answers() {
@@ -141,6 +198,9 @@ mod tests {
             (r"C:\Windows\System32\DriverStore\FileRepository\nv_dispi.inf\nvwgf2umx.dll", editor, None),
             (r"C:\Windows\SysWOW64\nvd3dum.dll", editor, None),
             (r"C:\Program Files\Common Files\microsoft shared\ink\tiptsf.dll", editor, Some(Windows)),
+            // Windows' drawing: an overlay may stand in front of it
+            (r"C:\Windows\System32\dxgi.dll", editor, None),
+            (r"C:\Windows\System32\D3D11.dll", editor, None),
             // Explorer: only itself is the program
             (explorer, explorer, Some(TheProgram)),
             (r"C:\Windows\System32\shell32.dll", explorer, Some(Windows)),

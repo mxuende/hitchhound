@@ -5,6 +5,7 @@
 //! This file is copied under several names: app.exe freezes, holder.exe, reader.exe and switcher.exe are the others.
 //! Every freeze is one line, then a table: right / inside / not sure / missed / WRONG.
 //! "inside": the program said that the trouble came from inside the frozen program, although we know a name.
+//! The log also says which DLL may be named at all ("only here"); one that only passes calls on never may.
 #[cfg(not(windows))]
 fn main() {
     println!("only on Windows");
@@ -61,6 +62,8 @@ mod windows {
         fn SetProcessInformation(process: isize, class: i32, what: *const u32, len: u32) -> i32;
         fn Sleep(ms: u32);
         fn CreateEventW(security: usize, manual: i32, set: i32, name: *const u16) -> isize;
+        fn SetEvent(h: isize) -> i32;
+        fn WaitForSingleObject(h: isize, ms: u32) -> u32;
         fn SignalObjectAndWait(signal: isize, wait: isize, ms: u32, alertable: i32) -> u32;
         fn LoadLibraryW(name: *const u16) -> isize;
         fn GetProcAddress(module: isize, name: *const u8) -> *const c_void;
@@ -239,6 +242,18 @@ mod windows {
             }
             15 => sleeps(ms),
             16 => computes(ms),
+            17 => {
+                // Another thread of its own holds a lock.
+                let h = unsafe { CreateEventW(0, 0, 0, std::ptr::null()) };
+                let t = std::thread::spawn(move || unsafe {
+                    Sleep(ms);
+                    SetEvent(h);
+                });
+                unsafe { WaitForSingleObject(h, u32::MAX) };
+                let _ = t.join();
+                unsafe { CloseHandle(h) };
+            }
+            18 => dll("wrapper", 1, sleeps),
             _ => {}
         }
     }
@@ -248,7 +263,7 @@ mod windows {
         match msg {
             0x8001 => {
                 let from = now();
-                act(w, l as u32);
+                act(w % 100, l as u32);
                 println!("{from} {}", now());
             }
             // The hook sleeps before 0x804d comes through; the message before it tells us when.
@@ -262,7 +277,8 @@ mod windows {
         0
     }
 
-    fn app(folder: &str) {
+    /// `wrapper`: a DLL that stands between this program and Windows, or nothing.
+    fn app(folder: &str, wrapper: &str) {
         let own = std::env::current_exe().unwrap().parent().unwrap().join("own.dll").display().to_string();
         let mut all = HashMap::new();
         for name in ["sleeper.dll", "cruncher.dll", "through.dll", "own.dll", "hhplant.ime"] {
@@ -275,12 +291,21 @@ mod windows {
             assert!(!f.is_null(), "no {path}");
             all.insert(name, unsafe { std::mem::transmute::<*const c_void, Work>(f) });
         }
+        let mut wrapped = 0;
+        if !wrapper.is_empty() {
+            unsafe {
+                let m = LoadLibraryW(wide(wrapper).as_ptr());
+                let f = |name: &[u8]| Some(GetProcAddress(m, name.as_ptr())).filter(|f| !f.is_null()).expect(wrapper);
+                all.insert("wrapper", std::mem::transmute::<*const c_void, Work>(f(b"work\0")));
+                wrapped = std::mem::transmute::<*const c_void, extern "C" fn(u32) -> u32>(f(b"wrap\0"))(3);
+            }
+        }
         let _ = DLLS.set(all);
         unsafe {
             let name = wide("Hitchhound whole");
             RegisterClassW(&Class { style: 0, f: window, extra: [0; 2], handles: [0, 0, 0, 6], menu: std::ptr::null(), name: name.as_ptr() });
             let h = CreateWindowExW(0, name.as_ptr(), name.as_ptr(), 0x10cf_0000, 60, 60, 600, 400, 0, 0, 0, 0);
-            println!("{h} {} {}", GetCurrentThreadId(), std::process::id());
+            println!("{h} {} {} {wrapped}", GetCurrentThreadId(), std::process::id());
             let mut msg = [0; 6];
             while GetMessageW(&mut msg, 0, 0, 0) > 0 {
                 DispatchMessageW(&msg);
@@ -363,7 +388,8 @@ mod windows {
             let p = Program::start(exe, args);
             let l = p.line(30);
             let n: Vec<i64> = l.split(' ').filter_map(|x| x.parse().ok()).collect();
-            assert!(n.len() == 3, "{exe} said {l:?}");
+            assert!(n.len() >= 3, "{exe} said {l:?}");
+            println!("{exe}: {l}");
             Frozen { p, window: n[0] as isize, tid: n[1] as u32, pid: n[2] as u32 }
         }
         fn to_front(&self) -> bool {
@@ -427,6 +453,15 @@ mod windows {
         (".NET cleans up its memory", 104, Inside, Nothing),
         (".NET, an add-on sleeps", 102, AddOn("sleeper.dll"), Nothing),
         (".NET, a .NET add-on sleeps", 103, AddOn("NetAddOn.dll"), Nothing),
+        ("wrapped as others are: the program sleeps", 215, Inside, Nothing),
+        ("wrapped as others are: waits for its own thread", 217, Inside, Nothing),
+        ("wrapped as others are: somebody has the file", 213, Program(&[HOLDER]), Has(&[(HOLDER, 0)])),
+        ("wrapped as others are: an add-on sleeps", 200, AddOn("sleeper.dll"), Nothing),
+        ("wrapped as others are: the wrapper itself sleeps", 218, AddOn("wrapper.dll"), Nothing),
+        ("wrapped alone: the program sleeps", 315, Inside, Nothing),
+        ("wrapped alone: waits for its own thread", 317, Inside, Nothing),
+        ("wrapped alone: somebody has the file", 313, Program(&[HOLDER]), Has(&[(HOLDER, 0)])),
+        ("wrapped alone: the wrapper itself sleeps", 318, AddOn("overlay.dll"), Nothing),
     ];
 
     /// The value of a key that comes after `at`.
@@ -458,7 +493,12 @@ mod windows {
         let a: Vec<String> = std::env::args().collect();
         let a = |i: usize| a.get(i).map(String::as_str).unwrap_or("");
         match a(1) {
-            "app" => return app(a(2)),
+            "app" => return app(a(2), a(3)),
+            "bystander" => {
+                println!("{}", unsafe { LoadLibraryW(wide(a(2)).as_ptr()) } != 0);
+                std::io::stdin().lines().for_each(drop);
+                return;
+            }
             "holder" => return holder(),
             "switcher" => return switcher(),
             _ => {}
@@ -486,6 +526,12 @@ mod windows {
         let mut hold: HashMap<&str, Program> = [HOLDER, READER].into_iter().map(|n| (n, Program::start(&exe(n), &["holder"]))).collect();
         let native = Frozen::start(&exe(r"app\app.exe"), &["app", folder]);
         let net = Frozen::start(&exe(r"netapp\netapp.exe"), &[folder]);
+        // Two programs from elsewhere have wrapper.dll too, nobody has overlay.dll.
+        let (wrapper, overlay) = (format!("{folder}\\wrapper.dll"), format!("{folder}\\overlay.dll"));
+        let others_too = [r"C:\elsewhere\one\one.exe", r"C:\another\two.exe"].map(|e| Program::start(e, &["bystander", &wrapper]));
+        println!("the others have it: {:?}", others_too.each_ref().map(|p| p.line(10)));
+        let as_others = Frozen::start(&exe(r"wrapped\wrapped.exe"), &["app", folder, &wrapper]);
+        let alone = Frozen::start(&exe(r"alone\alone.exe"), &["app", folder, &overlay]);
         let log = std::env::current_dir().unwrap().join("whole.jsonl").display().to_string();
         let _ = std::fs::remove_file(&log);
         let watch = Program::start(program, &["watch", "--always", "--no-limit", "--log", &log]);
@@ -501,7 +547,7 @@ mod windows {
                 if !only.is_empty() && !only.contains(&i) {
                     continue;
                 }
-                let app = if case < 100 { &native } else { &net };
+                let app = [&native, &net, &as_others, &alone][case / 100];
                 let front = app.to_front();
                 std::thread::sleep(Duration::from_millis(1000));
                 let long = [900, 1300, 2100][round % 3];
@@ -555,6 +601,7 @@ mod windows {
         let text = std::fs::read_to_string(&log).unwrap_or_default();
         let lines: Vec<&str> = text.lines().filter(|l| l.contains(VERDICT)).collect();
         let mut sums = vec![[0; 5]; SCENES.len()];
+        let mut nameable = 0;
         for &(i, pid, from, to, front) in &done {
             let num = |l: &str, k: &str| value(l, "\"victim\"", k).parse::<i64>().unwrap_or(0);
             let found: Vec<&&str> = lines.iter().filter(|l| num(l, "pid") == pid as i64 && 2 * (num(l, "to_qpc").min(to) - num(l, "from_qpc").max(from)) > to - from).collect();
@@ -565,6 +612,12 @@ mod windows {
             println!("{:9} {} ({ms:.0} ms{})", ["right", "inside", "not sure", "missed", "WRONG"][got], SCENES[i].0, if front { "" } else { ", not in front" });
             for l in found {
                 let of = |key| value(l, VERDICT, key);
+                // The DLL in between must not even be a candidate; the real add-on should be.
+                let may = |n: &str| of("closer").contains(&format!("{n}: only here"));
+                if SCENES[i].1 >= 200 && (may("wrapper.dll") || may("overlay.dll")) {
+                    nameable += 1;
+                    println!("          A DLL THAT PASSES CALLS ON COULD BE NAMED");
+                }
                 let list = |key: &str| l.split_once(&format!("\"{key}\":")).map_or("", |x| x.1.split(']').next().unwrap_or(""));
                 println!("          {} {} {} {}; {} ms later; chain {}; shares {}; closer: {}", of("culprit"), of("name"), of("how"), of("sure"), value(l, "{", "verdict_after_ms"), list("chain"), list("shares"), of("closer"));
             }
@@ -576,6 +629,7 @@ mod windows {
             (0..5).for_each(|k| all[k] += n[k]);
         }
         println!("{:52} {:3} {:3} {:3} {:3} {:3}", "all", all[0], all[1], all[2], all[3], all[4]);
-        std::process::exit((all[4] > 0) as i32);
+        println!("a DLL that only passes calls on could have been named: {nameable} times");
+        std::process::exit((all[4] + nameable > 0) as i32);
     }
 }

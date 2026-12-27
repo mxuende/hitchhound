@@ -478,9 +478,10 @@ mod real {
                 h.kill().unwrap();
                 let sessions = until(&|| left() == 0, 5000);
                 let gone = until(&|| processes(&name).len() == 1, 5000);
-                let ok = left() == 0 && processes(&name).len() == 1;
+                let folder = std::fs::read_dir(r"C:\Windows\Temp").into_iter().flatten().flatten().filter(|f| logic::folder_owner(&f.file_name().to_string_lossy(), lagcam_face::PRODUCT) == Some(h.id())).count();
+                let ok = left() == 0 && processes(&name).len() == 1 && folder == 0;
                 bad += !ok as u32;
-                say(format!("killed {what}: guard {}, {before} sessions before, {} after {sessions} ms; our processes {}, {gone} ms later{}", pid.is_some(), left(), processes(&name).len(), if ok { "" } else { "  BAD" }));
+                say(format!("killed {what}: guard {}, {before} sessions before, {} after {sessions} ms; our processes {}, {gone} ms later, {folder} folders{}", pid.is_some(), left(), processes(&name).len(), if ok { "" } else { "  BAD" }));
                 if victim != 0 {
                     let _ = Command::new("taskkill").args(["/f", "/pid", &victim.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
                 }
