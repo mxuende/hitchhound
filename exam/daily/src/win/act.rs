@@ -11,6 +11,7 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Security::*;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::*;
@@ -50,8 +51,20 @@ fn slow_now() {
     }
 }
 
+/// Locks and pipes are open to every user of the computer.
+pub fn for_everybody() -> SECURITY_ATTRIBUTES {
+    static OPEN: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let d = *OPEN.get_or_init(|| unsafe {
+        let d = Box::leak(Box::new(std::mem::zeroed::<SECURITY_DESCRIPTOR>())) as *mut SECURITY_DESCRIPTOR;
+        InitializeSecurityDescriptor(d.cast(), 1);
+        SetSecurityDescriptorDacl(d.cast(), 1, null(), 0);
+        d as usize
+    });
+    SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: d as _, bInheritHandle: 0 }
+}
+
 pub fn mutex(name: &str) -> Option<Handle> {
-    Handle::new(unsafe { CreateMutexW(null(), 0, wide(&format!("Local\\{name}")).as_ptr()) })
+    Handle::new(unsafe { CreateMutexW(&for_everybody(), 0, wide(&format!("Local\\{name}")).as_ptr()) })
 }
 pub fn with_lock(m: &Handle, f: impl FnOnce()) {
     unsafe {
@@ -80,7 +93,7 @@ pub fn ask(name: &str) -> bool {
 fn serve(name: &str, answer: impl Fn() + Send + Sync + 'static) {
     let (path, answer) = (wide(&format!(r"\\.\pipe\{name}")), Arc::new(answer));
     std::thread::spawn(move || loop {
-        let h = unsafe { CreateNamedPipeW(path.as_ptr(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT, PIPE_UNLIMITED_INSTANCES, 64, 64, 0, null()) };
+        let h = unsafe { CreateNamedPipeW(path.as_ptr(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT, PIPE_UNLIMITED_INSTANCES, 64, 64, 0, &for_everybody()) };
         if h == INVALID_HANDLE_VALUE {
             return sleep(1_000);
         }

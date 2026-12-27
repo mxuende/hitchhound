@@ -113,6 +113,6 @@ jobs:
             timeout -k 10 $((MINUTES * 60 + 900)) ./play/daily.exe day --program play/lagcam.exe --root 'D:\day' "${who[@]}" --minutes "$MINUTES" || code=$?
             echo "ENDED $p with $code"
             [ $code -eq 0 ] || worst=$code
-            rm -rf /d/day
+            rm -rf /d/day /c/day
           done
           exit $worst

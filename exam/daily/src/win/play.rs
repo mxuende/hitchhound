@@ -192,8 +192,9 @@ impl Player {
         format!("http://127.0.0.1:{}/{kind}/{}", web::PORT, self.r.range(1, 60))
     }
     fn tabs(&mut self) -> Option<Window> {
-        let many: Vec<String> = ["mail", "news", "article", "sheet", "news", "article", "news", "sheet", "article", "news", "mail", "article"].iter().map(|k| self.url(k)).collect();
+        let many: Vec<String> = ["mail", "news", "article", "sheet", "news", "article", "news", "sheet", "article", "news", "mail", "article"].iter().cycle().take(30).map(|k| self.url(k)).collect();
         let n = match (self.life.fixed, self.life.level("tabs")) {
+            (None, _) if self.life.level("thirty") > 0 => 30,
             (Some(Person::Office), _) | (None, 2) => 12,
             (None, 1) => 1,
             _ => 7,
@@ -309,6 +310,73 @@ impl Player {
                     FULL.store(0, Relaxed);
                     sleep(1_000);
                 }
+            }
+            // A game over the whole screen; now and then something else is looked up in between.
+            "game" => {
+                let line = format!("\"{}\" game {}", self.crew.child(), self.path("records.bin"));
+                let exe = self.crew.name("child");
+                let before = windows();
+                match start(&line, &self.dir.clone(), 0) {
+                    Ok(c) => self.job.take(&c),
+                    Err(e) => return self.trouble.push(e),
+                }
+                let Some(w) = new_window(&before, |w| class_of(w.hwnd as _) == super::game::CLASS && name_of(w.pid) == exe, 20) else { return self.trouble.push("no game appeared".into()) };
+                to_front(&w);
+                for _ in 0..self.r.range(2, 4) {
+                    FULL.store(3, Relaxed);
+                    for _ in 0..self.r.range(25, 70) {
+                        press(&[*self.r.pick(&[b'W' as u16, b'A' as u16, b'S' as u16, b'D' as u16, VK_SPACE])]);
+                        sleep(self.r.range(80, 420) as u32);
+                    }
+                    press(&[VK_MENU, VK_TAB]);
+                    sleep(400);
+                    FULL.store(0, Relaxed);
+                    self.think(1_500, 9_000);
+                    press(&[VK_MENU, VK_TAB]);
+                    sleep(300);
+                }
+                close(&w);
+                sleep(800);
+                if alive(&w) {
+                    self.end(&w);
+                }
+            }
+            // The call goes on in a window of its own while other work is done.
+            "call" => {
+                let u = format!("http://127.0.0.1:{}/call/1", web::PORT);
+                if self.browse("call", &[u]).is_none() {
+                    return;
+                }
+                sleep(self.r.range(4_000, 9_000) as u32);
+                let what = *self.r.pick(&["office-table", "notes", "tabs", "folders", "small-app"]);
+                self.activity_quietly(what);
+                if self.r.chance(40) {
+                    self.shut("call");
+                }
+            }
+            "stick" => {
+                self.folder("U:\\");
+                self.aside(&format!("robocopy.exe {} U:\\copy{} /E /MT:4 /NFL /NDL /R:1 /W:1", self.path("many"), self.n), None);
+                self.think(3_000, 9_000);
+                say("the stick is pulled out");
+                super::stage::stick(&self.dir, false);
+                for _ in 0..3 {
+                    press(&[VK_F5]);
+                    self.think(500, 2_500);
+                }
+                self.shut(&format!("folder {}", self.n));
+                super::stage::stick(&self.dir, true);
+            }
+            "print" => {
+                if self.notes().is_none() {
+                    return;
+                }
+                self.write(1);
+                press(&[VK_CONTROL, b'P' as u16]);
+                self.think(2_500, 6_000);
+                press(&[VK_RETURN]);
+                self.think(1_500, 5_000);
+                self.write(2);
             }
             "presentation" => {
                 let u = format!("http://127.0.0.1:{}/slides/1", web::PORT);
@@ -472,6 +540,41 @@ impl Player {
     pub fn scan(&mut self) {
         let line = format!("\"C:\\Program Files\\Windows Defender\\MpCmdRun.exe\" -Scan -ScanType 3 -DisableRemediation -File {}", self.dir.display());
         self.aside(&line, None);
+    }
+    /// The computer is on, and everything is opened at once.
+    pub fn everything(&mut self) {
+        self.diary.push((qpc(), "morning rush".into()));
+        *DOING.lock().unwrap_or_else(|e| e.into_inner()) = "morning rush".into();
+        let (d, u) = (self.dir.display().to_string(), format!("http://127.0.0.1:{}", web::PORT));
+        let mut all = vec![
+            format!("\"{EDGE}\" --no-first-run --user-data-dir={d}\\morning1 --new-window {u}/mail/1 {u}/news/2 {u}/news/3 {u}/article/4"),
+            format!("\"{CHROME}\" --no-first-run --no-default-browser-check --user-data-dir={d}\\morning2 --new-window {u}/sheet/1 {u}/news/5 {u}/film/1"),
+            format!("notepad.exe {d}\\notes.txt"),
+            format!("mspaint.exe {d}\\photo.bmp"),
+            "taskmgr.exe".into(),
+            "mmc.exe eventvwr.msc".into(),
+            self.book_line(),
+        ];
+        let office = "C:\\Program Files\\LibreOffice\\program\\soffice.exe";
+        if self.life.level("office") > 0 && Path::new(office).exists() {
+            all.push(format!("\"{office}\" --norestore {d}\\letter.odt"));
+        }
+        self.r.shuffle(&mut all);
+        for line in &all {
+            match start(line, &self.dir.clone(), 0) {
+                Ok(c) => self.job.take(&c),
+                Err(e) => self.trouble.push(e),
+            }
+            sleep(self.r.range(100, 900) as u32);
+        }
+        // Clicks through what appears, as somebody does who wants to begin.
+        for _ in 0..self.r.range(12, 25) {
+            press(&[VK_MENU, VK_TAB]);
+            self.think(500, 2_500);
+        }
+        for w in windows().into_iter().filter(|w| ["taskmgr.exe", "mmc.exe", "mspaint.exe"].contains(&name_of(w.pid).as_str())) {
+            close(&w);
+        }
     }
     /// Several things at the same moment, as after coming home or in a hurry.
     fn several(&mut self) {

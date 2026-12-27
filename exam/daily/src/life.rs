@@ -38,7 +38,21 @@ pub const TRAITS: &[Trait] = &[
     ("trouble", &[("one at a time", 5), ("two at once", 3), ("while a program starts", 2)]),
     ("length", &[("middle", 5), ("short", 4), ("long", 2)]),
     ("first", KINDS),
+    // Added later. People below 2000 do not have them, so they stay who they were.
+    ("morning", &[("quiet", 6), ("opens everything at once", 4)]),
+    ("thirty", &[("no", 7), ("thirty tabs", 3)]),
+    ("game", &[("none", 7), ("full screen with Alt+Tab", 3)]),
+    ("call", &[("none", 7), ("video calls", 3)]),
+    ("lid", &[("stays open", 8), ("closed for an hour", 2)]),
+    ("stick", &[("none", 7), ("pulled out while in use", 3)]),
+    ("printer", &[("none", 7), ("switched off", 3)]),
+    ("users", &[("one", 7), ("two", 3)]),
+    ("drive", &[("fast", 7), ("slow", 3)]),
 ];
+/// How many traits people with this number have.
+fn known(seed: u64) -> usize {
+    if seed < 2000 { 25 } else { TRAITS.len() }
+}
 /// Every known freeze; the trait says which one comes first.
 const KINDS: &[(&str, u64)] = &[
     ("own-work", 3), ("own-wait", 2), ("lock", 2), ("file", 2), ("busy-file", 1), ("slow-answer", 2), ("chain", 1), ("neighbour", 2), ("helper-flood", 1), ("net-dead", 2),
@@ -67,7 +81,7 @@ fn pairs(v: &[u8]) -> impl Iterator<Item = Pair> + '_ {
 fn draw(seed: u64, seen: &HashSet<Pair>) -> Vec<u8> {
     let mut r = Rng::new(seed, "life");
     let likely = |r: &mut Rng| -> Vec<u8> {
-        TRAITS
+        TRAITS[..known(seed)]
             .iter()
             .map(|(_, l)| {
                 let mut n = r.range(1, l.iter().map(|x| x.1).sum());
@@ -75,11 +89,13 @@ fn draw(seed: u64, seen: &HashSet<Pair>) -> Vec<u8> {
             })
             .collect()
     };
-    if seed % 2 == 0 {
-        return likely(&mut r);
-    }
+    let mut v = if seed % 2 == 0 { likely(&mut r) } else { rare(&mut r, seed, seen) };
+    v.resize(TRAITS.len(), 0);
+    v
+}
+fn rare(r: &mut Rng, seed: u64, seen: &HashSet<Pair>) -> Vec<u8> {
     (0..60)
-        .map(|_| TRAITS.iter().map(|(_, l)| r.range(0, l.len() as u64 - 1) as u8).collect::<Vec<u8>>())
+        .map(|_| TRAITS[..known(seed)].iter().map(|(_, l)| r.range(0, l.len() as u64 - 1) as u8).collect::<Vec<u8>>())
         .max_by_key(|v| pairs(v).filter(|p| !seen.contains(p)).count())
         .unwrap_or_default()
 }
@@ -176,6 +192,11 @@ impl Life {
         if self.level("network") > 0 {
             h.push(("dead-links", 5));
         }
+        for (name, what) in [("thirty", "tabs"), ("game", "game"), ("call", "call"), ("stick", "stick"), ("printer", "print")] {
+            if self.level(name) > 0 {
+                h.push((what, 7));
+            }
+        }
         h
     }
 
@@ -231,6 +252,8 @@ mod tests {
             assert_eq!(Life::drawn(s, 12).plants(), Life::drawn(s, 12).plants());
         }
         assert_ne!(Life::drawn(1001, 12).v, Life::drawn(1003, 12).v);
+        // People below 2000 stay who they were: written down on 2026-12-27.
+        assert!(Life::drawn(1005, 8).text().starts_with("seed=1005 pace=0 keys=1 react=0 work=4 browser=0 tabs=2 windows=1 layout=2 together=0 breaks=0 films=2 office=0 background=1 processors=1 memory=2 disk=2 desktop=1 names=3 network=1 recorder=1 scanner=2 ours=3 trouble=2 length=0 first=13 morning=0"));
         // The text is the person.
         let l = Life::drawn(1005, 12);
         assert_eq!(Life::parse(&l.text(), 12).unwrap(), l);
@@ -238,12 +261,12 @@ mod tests {
     }
     #[test]
     fn looking_for_new_combinations_finds_more_than_chance() {
-        let odd: Vec<u64> = (0..50).map(|i| 1001 + 2 * i).collect();
-        let even: Vec<u64> = (0..50).map(|i| 1000 + 2 * i).collect();
+        let odd: Vec<u64> = (0..50).map(|i| 2001 + 2 * i).collect();
+        let even: Vec<u64> = (0..50).map(|i| 2000 + 2 * i).collect();
         let (a, all) = covered(&odd);
         let (b, _) = covered(&even);
         assert!(a > b + all / 20, "{a} {b} of {all}");
-        let both: Vec<u64> = (1000..1100).collect();
+        let both: Vec<u64> = (2000..2100).collect();
         assert!(covered(&both).0 * 100 > all * 90, "{:?}", covered(&both));
     }
     #[test]

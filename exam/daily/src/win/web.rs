@@ -26,6 +26,7 @@ fn page(kind: &str, n: u64) -> String {
             (0..400).map(|_| format!("<tr>{}", (0..14).map(|_| format!("<td contenteditable>{}", r.range(1, 9999))).collect::<String>())).collect::<String>()
         ),
         "film" => FILM.into(),
+        "call" => CALL.into(),
         "slides" => format!("<title>Presentation</title><style>section{{height:100vh;font-size:60px}}</style>{}", (1..30).map(|i| format!("<section>Slide {i}<br><img src=/img/{i}.bmp width=500></section>")).collect::<String>()),
         _ => format!("<title>Article {n}</title><h1>A long article</h1><input placeholder='Write a comment'>{}", (0..300).map(|i| format!("<p>{i}. {}", WORDS.repeat(1 + (i % 4) as usize))).collect::<String>()),
     };
@@ -38,6 +39,16 @@ const c=document.createElement('canvas');c.width=1280;c.height=720;const g=c.get
 const t=setInterval(()=>{i++;for(let k=0;k<60;k++){g.fillStyle=`hsl(${(i*3+k*40)%360} 80% 50%)`;g.fillRect((k*97+i*7)%1280,(k*53+i*3)%720,120,90)}},33);
 const s=c.captureStream(30),r=new MediaRecorder(s,{mimeType:'video/webm',videoBitsPerSecond:6e6}),b=[];r.ondataavailable=e=>b.push(e.data);
 r.onstop=()=>{clearInterval(t);v.srcObject=null;v.src=URL.createObjectURL(new Blob(b,{type:'video/webm'}));v.play()};v.srcObject=s;v.play();r.start();setTimeout(()=>r.stop(),12000)</script>";
+
+/// A video call with three others, over the browser's real call machinery, with both ends on this page.
+const CALL: &str = "<title>Call</title><p>Meeting</p><script>
+const c=document.createElement('canvas');c.width=1280;c.height=720;const g=c.getContext('2d');let i=0;
+setInterval(()=>{i++;for(let k=0;k<40;k++){g.fillStyle=`hsl(${(i+k*40)%360} 60% 50%)`;g.fillRect((k*97+i*5)%1280,(k*53+i*2)%720,160,120)}},33);
+const s=c.captureStream(30);for(let n=0;n<3;n++)(async()=>{const a=new RTCPeerConnection,b=new RTCPeerConnection;
+a.onicecandidate=e=>e.candidate&&b.addIceCandidate(e.candidate);b.onicecandidate=e=>e.candidate&&a.addIceCandidate(e.candidate);
+const v=document.createElement('video');v.width=420;v.autoplay=true;v.muted=true;document.body.append(v);b.ontrack=e=>v.srcObject=e.streams[0];
+s.getTracks().forEach(t=>a.addTrack(t,s));await a.setLocalDescription(await a.createOffer());await b.setRemoteDescription(a.localDescription);
+await b.setLocalDescription(await b.createAnswer());await a.setRemoteDescription(b.localDescription)})()</script>";
 
 fn picture(n: u64) -> Vec<u8> {
     let (w, h) = (640u32, 400u32);

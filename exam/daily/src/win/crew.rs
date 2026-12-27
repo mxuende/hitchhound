@@ -34,9 +34,40 @@ pub struct Crew {
 /// Roles: `one` and `two` do whatever is ordered, the others serve.
 const ROLES: &[&str] = &["one", "two", "three", "helper", "relay", "single", "neighbour", "child", "web", "noise1", "noise2", "noise3", "noise4", "noise5", "noise6", "noise7", "noise8", "noise9"];
 
+/// The other user of this computer. The password lives as long as this process.
+pub const OTHER: &str = "gast";
+/// Makes the account and says whether it is there.
+pub fn other_user(dir: &Path) -> bool {
+    let secret = format!("P{:x}{:x}!a", qpc(), std::process::id());
+    std::env::set_var("DAILY_OTHER", &secret);
+    ps(&format!("net user {OTHER} $env:DAILY_OTHER /add; icacls '{}' /grant '{OTHER}:(OI)(CI)F' /Q | Out-Null; (Get-LocalUser {OTHER}).Enabled", dir.display())).contains("True")
+}
+/// `as ...`: starts the same program again as the other user, with our own input, and waits for it.
+pub fn as_other(args: &[String]) -> i32 {
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE};
+    use windows_sys::Win32::System::Threading::*;
+    let Ok(me) = std::env::current_exe() else { return 1 };
+    let mut line = wide(&format!("\"{}\" {}", me.display(), args.iter().map(|a| format!("\"{a}\"")).collect::<Vec<_>>().join(" ")));
+    let secret = wide(&std::env::var("DAILY_OTHER").unwrap_or_default());
+    unsafe {
+        let mut s: STARTUPINFOW = std::mem::zeroed();
+        s.cb = std::mem::size_of_val(&s) as u32;
+        s.dwFlags = STARTF_USESTDHANDLES;
+        s.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+        windows_sys::Win32::Foundation::SetHandleInformation(s.hStdInput, 1, 1);
+        let mut p: PROCESS_INFORMATION = std::mem::zeroed();
+        if CreateProcessWithLogonW(wide(OTHER).as_ptr(), wide(".").as_ptr(), secret.as_ptr(), LOGON_WITH_PROFILE, std::ptr::null(), line.as_mut_ptr(), CREATE_NO_WINDOW, std::ptr::null(), std::ptr::null(), &s, &mut p) == 0 {
+            eprintln!("::warning::the other user's program did not start: {}", std::io::Error::last_os_error());
+            return 1;
+        }
+        WaitForSingleObject(p.hProcess, INFINITE);
+    }
+    0
+}
+
 impl Crew {
     /// `script`: which alphabet the names are written in; `noise`: how many programs are just there.
-    pub fn start(dir: &Path, seed: u64, script: usize, noise: usize, job: &Job) -> Result<Crew, String> {
+    pub fn start(dir: &Path, seed: u64, script: usize, noise: usize, other: bool, job: &Job) -> Result<Crew, String> {
         let mut r = Rng::new(seed, "crew");
         let mut names = NAMES[script].to_vec();
         r.shuffle(&mut names);
@@ -56,7 +87,12 @@ impl Crew {
                 n if n.starts_with("noise") => vec!["noise".into(), r.range(1, 1 << 30).to_string(), dir.display().to_string()],
                 _ => vec!["act".into()],
             };
-            let p = Command::new(&exe).args(args).current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
+            // With two users some programs belong to the other one, who did not log off.
+            let mut line = Command::new(&exe);
+            if other && matches!(*role, "three" | "noise1" | "noise2") {
+                line.arg("as");
+            }
+            let p = line.args(args).current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
             job.take(&p);
             c.children.insert(role, p);
         }

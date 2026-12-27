@@ -268,6 +268,23 @@ fn notes(stop: Arc<AtomicBool>, out: Arc<Mutex<Vec<(i64, Seen)>>>) {
     }
 }
 
+/// These computers cannot sleep. What can be played: Windows tells everybody that it goes to sleep, the screen goes dark, an
+/// hour later by the clock it wakes up. The counter that times the freezes goes on, as it does in real sleep.
+fn lid_closed() {
+    say("the lid is closed for an hour");
+    unsafe {
+        let all = HWND_BROADCAST;
+        PostMessageW(all, WM_POWERBROADCAST, PBT_APMSUSPEND as usize, 0);
+        PostMessageW(all, WM_SYSCOMMAND, SC_MONITORPOWER as usize, 2);
+        sleep(9_000);
+        ps("Set-Date (Get-Date).AddHours(1) | Out-Null");
+        PostMessageW(all, WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC as usize, 0);
+        PostMessageW(all, WM_POWERBROADCAST, PBT_APMRESUMESUSPEND as usize, 0);
+        PostMessageW(all, WM_SYSCOMMAND, SC_MONITORPOWER as usize, -1);
+    }
+    nudge(30, 20);
+}
+
 /// Windows keeps quiet in the first hour of a new user, and every one of these computers is new. Let the clock go on, so that
 /// notes come up as they do on any other day.
 fn notes_allowed() {
@@ -341,16 +358,41 @@ fn computer(life: &Life, dir: &Path) {
     if life.level("scanner") == 1 {
         ps("Set-MpPreference -DisableRealtimeMonitoring $true");
     }
+    if life.level("printer") > 0 {
+        say(&format!("printer: {}", ps("Set-Service Spooler -StartupType Automatic; Start-Service Spooler; Add-PrinterPort -Name off77 -PrinterHostAddress 192.0.2.77 -ErrorAction SilentlyContinue; Add-PrinterDriver -Name 'Generic / Text Only'; Add-Printer -Name 'Kitchen printer' -DriverName 'Generic / Text Only' -PortName off77; Get-CimInstance Win32_Printer -Filter \"Name='Kitchen printer'\" | Invoke-CimMethod -MethodName SetDefaultPrinter | Out-Null; (Get-CimInstance Win32_Printer -Filter 'Default=TRUE').Name")));
+    }
+    if life.level("stick") > 0 {
+        stick(dir, true);
+    }
     if life.level("network") > 0 {
         let d = dir.join("links").display().to_string();
         ps(&format!("New-Item -Force -ItemType Directory '{d}' | Out-Null; 1..12 | % {{ [IO.File]::WriteAllText(\"{d}\\old $_.url\", \"[InternetShortcut]`r`nURL=file://192.0.2.$_/files/a.txt`r`nIconFile=\\\\192.0.2.$_\\files\\a.ico`r`nIconIndex=0`r`n\") }}"));
     }
 }
+/// The stick is a small disk in a file. Pulling it out is what Windows calls a surprise.
+pub fn stick(dir: &Path, there: bool) {
+    let (file, script) = (dir.join("stick.vhdx"), dir.join("stick.txt"));
+    let new = if file.exists() { "" } else { "create partition primary\r\nformat fs=ntfs quick label=STICK\r\n" };
+    let text = match (there, new.is_empty()) {
+        (true, false) => format!("create vdisk file=\"{0}\" maximum=900 type=expandable\r\nselect vdisk file=\"{0}\"\r\nattach vdisk\r\n{new}assign letter=U\r\n", file.display()),
+        (true, true) => format!("select vdisk file=\"{}\"\r\nattach vdisk\r\n", file.display()),
+        _ => format!("select vdisk file=\"{}\"\r\ndetach vdisk\r\n", file.display()),
+    };
+    // diskpart reads its script in the old code page or in UTF-16.
+    let utf16: Vec<u8> = std::iter::once(0xFEFF).chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect();
+    let _ = std::fs::write(&script, utf16);
+    let said = ps(&format!("diskpart /s '{}' | Select-Object -Last 3; Test-Path U:\\", script.display()));
+    if said.ends_with("True") != there {
+        say(&format!("the stick should be {there}: {}", said.replace(['\r', '\n'], " ")));
+    }
+}
+
 fn new_again() {
     unsafe {
         let mask = usize::MAX >> (usize::BITS - GetActiveProcessorCount(0).clamp(1, 63));
         SetProcessAffinityMask(GetCurrentProcess(), mask);
     }
+    ps(&format!("Get-Process -IncludeUserName -ErrorAction SilentlyContinue | ? {{ $_.UserName -like '*\\{0}' }} | Stop-Process -Force; if (Get-LocalUser {0} -ErrorAction SilentlyContinue) {{ Remove-LocalUser {0} }}; Get-Printer 'Kitchen printer' -ErrorAction SilentlyContinue | Remove-Printer", crate::win::crew::OTHER));
     ps("schtasks /end /tn dayballoon; schtasks /delete /f /tn dayballoon; Stop-Process -Name ramlimit -Force; Remove-Item C:\\dayfill.bin; wpr -cancel; Remove-Item ([Environment]::GetFolderPath('Desktop') + '\\day *.txt'); & 'C:\\Program Files\\Windows Defender\\MpCmdRun.exe' -Scan -Cancel; Set-MpPreference -DisableRealtimeMonitoring $false");
 }
 
@@ -362,7 +404,9 @@ impl Day {
         println!("LIFE {}", life.text());
         // Folder names in the person's own script, too.
         let place = ["", "用户", "Пользователь", "مستخدم"][usize::from(life.level("names"))];
-        let dir = self.root.join(format!("{}{place}", life.name()));
+        // The system disk of these computers is a slow one over the network, D: is a fast one inside.
+        let root = if life.level("drive") > 0 && life.level("disk") == 0 { PathBuf::from("C:\\day") } else { self.root.clone() };
+        let dir = root.join(format!("{}{place}", life.name()));
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         self.morning(&dir)?;
         step("the computer", 240);
@@ -391,7 +435,11 @@ impl Day {
         let job = Job::new();
         step("starting the household programs", 90);
         let noise = if life.fixed.is_some() { 4 } else { [4, 0, 9][usize::from(life.level("background"))] };
-        let crew = Crew::start(&dir, life.seed, usize::from(life.level("names")), noise, &job)?;
+        let other = life.level("users") > 0 && crate::win::crew::other_user(&dir);
+        if life.level("users") > 0 {
+            say(&format!("the other user is there: {other}"));
+        }
+        let crew = Crew::start(&dir, life.seed, usize::from(life.level("names")), noise, other, &job)?;
         say(&format!("cast: {}", crew.list()));
         let watch = Watch::new();
         let (stop, seen) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(vec![])));
@@ -410,12 +458,21 @@ impl Day {
         }
         let long_break = total / 2;
         let mut rested = life.level("breaks") == 0 || life.minutes < 8;
+        if life.level("morning") > 0 {
+            step("morning rush", 200);
+            p.everything();
+        }
         p.book();
+        let mut lid = life.level("lid") > 0;
         while qpc() < end {
             let now = ms(qpc() - start);
             tested.weigh(start);
             if let Some((_, what)) = events.next_if(|e| now >= e.0 as f64) {
                 tested.event(what);
+            }
+            if lid && now >= total as f64 * 0.45 {
+                lid = false;
+                lid_closed();
             }
             if scans && p.side.active() == 0 {
                 p.scan();
@@ -523,7 +580,7 @@ impl Day {
 
     /// Everything the person has on the computer already.
     fn morning(&self, dir: &Path) -> Result<(), String> {
-        step("making files", 500);
+        step("making files", 900);
         let f = |n: &str| dir.join(n);
         if f("ready").exists() {
             return Ok(()); // the same person again

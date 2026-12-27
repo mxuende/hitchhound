@@ -1,6 +1,7 @@
 mod act;
 mod crew;
 mod evidence;
+mod game;
 mod play;
 mod stage;
 mod sys;
@@ -19,6 +20,8 @@ pub fn run(args: &[String]) -> i32 {
         Some("act") => act::run(&args[1..]),
         Some("view") => view::run(&args[1..]),
         Some("web") => web::run(),
+        Some("game") => game::run(&word(1)),
+        Some("as") => return crew::as_other(&args[1..]),
         Some("noise") => act::noise(word(1).parse().unwrap_or(1), &word(2)),
         Some("blink") => act::spin_until(sys::qpc() + sys::freq() / 100),
         Some("balloon") => stage::balloon(word(1).parse().unwrap_or(0)),
