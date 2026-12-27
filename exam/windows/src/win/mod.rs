@@ -4,5 +4,6 @@ pub mod contest;
 pub mod cost;
 pub mod proc;
 pub mod stage;
+pub mod start;
 pub mod sys;
 pub mod victim;

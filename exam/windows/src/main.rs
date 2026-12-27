@@ -35,6 +35,11 @@ fn main() {
             eprintln!("{HELP}");
             std::process::exit(1);
         }
+        // A program that has just been opened.
+        Some(s) if s == "start" => {
+            win::start::run(&args[1..]);
+            return;
+        }
         // One of the many short-lived children: works for that many milliseconds.
         Some(n) if n.parse::<u16>().is_ok() => {
             win::sys::spin_until(win::sys::qpc() + win::sys::ticks(n.parse::<f64>().unwrap_or(0.0)));

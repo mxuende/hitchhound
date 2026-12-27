@@ -120,7 +120,6 @@ fn line(s: &Json) -> String {
 /// One line per planted stall for the job log: the truth, the answer, the score. Whether the round
 /// is void is only known at the end, from the control round.
 fn case(plan: &Plan, dir: &Path) {
-    let guilty = if plan.cause.own_fault() { Role::Victim } else { Role::Culprit };
     let mut unnoticed = false;
     match crate::score::read_round(dir) {
         Err(e) => println!("::warning::{}: {e}", dir.display()),
@@ -132,8 +131,8 @@ fn case(plan: &Plan, dir: &Path) {
                 ("who", w.contestant.as_str().into()),
                 ("stall", (w.stall + 1).into()),
                 ("froze_ms", (w.ms.round() as i64).into()),
-                ("truth", plan.exe(guilty).into()),
-                ("victim", plan.exe(Role::Victim).into()),
+                ("truth", plan.truth().into()),
+                ("victim", plan.exe(plan.frozen()).into()),
                 ("mouse", w.hand.into()),
                 ("nobody", w.alone.into()),
                 ("ours_ms", w.ours_ms.into()),

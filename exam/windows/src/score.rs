@@ -121,6 +121,8 @@ pub struct Silence {
     pub from: i64,
     pub to: i64,
     pub ms: f64,
+    /// How long the same would have taken undisturbed, if that is known. Else 0.
+    alone_ms: f64,
 }
 
 struct Scene<'a> {
@@ -198,6 +200,7 @@ pub fn score(j: &Json, files: &[String]) -> Result<Round, String> {
         from: s.get("from_qpc").int(),
         to: s.get("to_qpc").int(),
         ms: s.get("ms").num(),
+        alone_ms: s.get("alone_ms").num(),
     };
     let silences: Vec<Silence> = j.get("silences").arr().iter().map(silence).collect();
     let member = |m: &Json| Member {
@@ -240,11 +243,18 @@ fn lagcam(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
             "itself" => by_part(s.frozen()),
             // A program that is not even in the play is innocent.
             "program" => s.part_of(j.get("name").str(), j.get("pid").int()).map_or(Innocent, by_part),
-            "network" if s.cause.plain() == Cause::SlowNet => Right,
-            "memory" if s.cause == Cause::Memory => Kind,
-            "slow_disk" if s.cause == Cause::DiskFlood => Kind,
-            "driver" | "slow_disk" | "memory" | "network" | "system" => Other,
-            _ => Nothing,
+            "network" if s.cause.plain() == Cause::SlowNet || s.cause == Cause::DeadFolder => Right,
+            "system" if s.cause == Cause::DeadFolder => Kind,
+            // It may say who took the most. Then that has to be the culprit.
+            "memory" if s.cause.plain() == Cause::Memory => match j.get("name").str() {
+                "" => Kind,
+                name => s.part_of(name, 0).map_or(Innocent, by_part),
+            },
+            // Whoever starts does wait for the disk; only it reads for itself.
+            "slow_disk" if matches!(s.cause, Cause::DiskFlood | Cause::ColdStart | Cause::ColdStartScan) => Kind,
+            "unknown" | "" => Nothing,
+            // No scene has an add-on, a slow driver or anything else we may not know yet.
+            _ => Other,
         };
         let mut all = String::new();
         ["name", "chain", "shares"].iter().for_each(|k| j.get(k).all_text(&mut all));
@@ -324,7 +334,7 @@ fn stuttometer(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answe
             _ if in_evidence(first) => Right,
             ("disk_io_stall", _) if s.cause == Cause::DiskFlood => Kind,
             ("page_fault_stall" | "low_memory_working_set_trim_stall" | "virtual_memory_allocation_stall", _)
-                if s.cause == Cause::Memory =>
+                if s.cause.plain() == Cause::Memory =>
             {
                 Kind
             }
@@ -433,7 +443,7 @@ fn wtfis(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
             } else if !named.is_empty() || low.contains(".exe") {
                 Innocent
             } else if s.cause == Cause::DiskFlood && (low.contains("disk") || low.contains("drive"))
-                || s.cause == Cause::Memory && (low.contains("memory") || low.contains("paging"))
+                || s.cause.plain() == Cause::Memory && (low.contains("memory") || low.contains("paging"))
             {
                 Kind
             } else {
@@ -485,6 +495,12 @@ fn longest(silences: &[Silence], i: usize) -> Option<Silence> {
 }
 
 impl Round {
+    /// A program that starts is only to blame if it would have taken nearly as long without the
+    /// others. If they held it up as well, nobody can say what the right answer is.
+    fn own_doing(&self, i: usize) -> bool {
+        longest(&self.silences, i).is_none_or(|s| s.alone_ms <= 0.0 || s.alone_ms >= 0.7 * s.ms)
+    }
+
     /// Did the victim freeze at planned moment `i`?
     pub fn froze(&self, i: usize, at_least: f64) -> bool {
         self.silences.iter().any(|s| s.planned == Some(i) && s.ms >= at_least)
@@ -505,7 +521,7 @@ impl Round {
             contestant: self.contestant.clone(),
             stall: i,
             ms: longest(&self.silences, i).map_or(0.0, |s| s.ms),
-            top: (proven && self.froze(i, PLANTED_MS)).then_some(self.answers[i].top),
+            top: (proven && self.froze(i, PLANTED_MS) && self.own_doing(i)).then_some(self.answers[i].top),
             anywhere: self.answers[i].anywhere,
             said: self.answers[i].said.clone(),
             hand: self.hand,
@@ -651,6 +667,30 @@ mod tests {
         assert!(score(&j, &[]).unwrap().rows(false)[0].top.is_none());
         let short = Json::parse(&j.to_string().replace("999.5", "299.0")).unwrap();
         assert!(score(&short, &[]).unwrap().rows(true)[0].top.is_none());
+    }
+
+    /// What went wrong in the first days of random people, and its opposite.
+    #[test]
+    fn a_cold_start_is_no_shortage_and_a_shortage_is() {
+        let line = |culprit: &str, name: &str| format!(r#"{{"t":"stall","victim":{{"pid":10}},"from_qpc":100000,"to_qpc":110000,"culprit":"{culprit}","name":"{name}","sure":"Certain"}}"#);
+        let says = |cause: &str, culprit: &str, name: &str| score(&round(cause, "lagcam"), &[line(culprit, name)]).unwrap().rows(true)[0].result();
+        for cause in ["cold-start", "cold-start-scan", "dead-folder"] {
+            assert_eq!(says(cause, "memory", ""), "WRONG");
+            assert_eq!(says(cause, "program", "decoyabc.exe"), "WRONG");
+        }
+        assert_eq!(says("cold-start", "itself", ""), "right");
+        assert_eq!(says("dead-folder", "network", ""), "right");
+        assert_eq!(says("dead-folder", "itself", ""), "WRONG");
+        assert_eq!(says("cold-start", "add_on", "x.dll"), "WRONG");
+        assert_eq!(says("cold-start", "unknown", ""), "not sure");
+        assert_eq!(says("memory-start", "memory", ""), "kind only");
+        assert_eq!(says("memory-start", "memory", "culpriba.exe"), "right");
+        assert_eq!(says("memory-start", "memory", "decoyabc.exe"), "WRONG");
+        assert_eq!(says("memory-start", "program", "culpriba.exe"), "right");
+        // The others made it much longer: no truth, no case.
+        let slowed = round("cold-start", "lagcam").to_string().replace("\"ms\":999.5", "\"ms\":999.5,\"alone_ms\":600");
+        assert!(slowed.contains("alone_ms"));
+        assert_eq!(score(&Json::parse(&slowed).unwrap(), &[line("memory", "")]).unwrap().rows(true)[0].result(), "void");
     }
 
     #[test]

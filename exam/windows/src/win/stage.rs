@@ -31,7 +31,7 @@ impl Cast {
         let job = Job::new()?;
         let mut cast = Cast { programs: Vec::new(), dir: work.to_path_buf(), picture: Json::Null, early: Vec::new(), _job: job };
         let mut roles = plan.cast();
-        if plan.cause == Cause::ChildSwarm {
+        if plan.cause == Cause::ChildSwarm || plan.cause.starts() {
             std::fs::copy(&me, work.join(format!("{}.exe", plan.exe(Role::Child)))).map_err(|e| e.to_string())?;
         }
         for role in roles.drain(..) {
@@ -55,7 +55,7 @@ impl Cast {
         self.programs.iter_mut().for_each(|(_, p)| p.tell(&t0.to_string()));
     }
 
-    fn list(&self, plan: &Plan) -> Json {
+    fn list(&self, plan: &Plan, said: &[Json]) -> Json {
         let one = |(role, p): &(Role, Program)| {
             Json::obj([
                 ("role", role.key().into()),
@@ -65,12 +65,12 @@ impl Cast {
             ])
         };
         let mut v: Vec<Json> = self.programs.iter().map(one).collect();
-        if plan.cause == Cause::ChildSwarm {
-            // The short-lived ones: all under one name, their numbers as the culprit noted them.
-            let pids = self.said(Role::Culprit).iter().filter_map(|l| Json::parse(l).ok()).flat_map(|j| j.get("children").arr().to_vec()).collect();
+        if plan.cause == Cause::ChildSwarm || plan.cause.starts() {
+            // The short-lived ones: all under one name, their numbers as whoever started them noted them.
+            let pids = said.iter().flat_map(|j| j.get("children").arr().to_vec()).collect();
             v.push(Json::obj([
                 ("role", "child".into()),
-                ("part", "culprit".into()),
+                ("part", plan.part(Role::Child).into()),
                 ("name", plan.exe(Role::Child).into()),
                 ("pids", Json::Arr(pids)),
             ]));
@@ -274,8 +274,8 @@ pub fn play(r: &Round) -> Result<Json, String> {
         left = l;
     }
     let lost = cast.lost();
-    let programs = cast.list(plan);
-    let said: Vec<Json> = [Role::Victim, Role::Culprit].iter().flat_map(|r| cast.said(*r)).filter_map(|l| Json::parse(&l).ok()).collect();
+    let said: Vec<Json> = [Role::Victim, Role::Culprit, Role::Beside, Role::Scanner].iter().flat_map(|r| cast.said(*r)).filter_map(|l| Json::parse(&l).ok()).collect();
+    let programs = cast.list(plan, &said);
     let notes = cast.early.iter().chain(&said).map(|j| j.get("note").str().to_string()).filter(|n| !n.is_empty()).collect();
     let silences: Vec<Json> = said.into_iter().filter(|j| !j.get("from_qpc").is_null()).collect();
     let texts = |v: Vec<String>| Json::Arr(v.into_iter().map(Json::from).collect());

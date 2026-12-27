@@ -32,6 +32,10 @@ All of them get their orders once at the start. Nobody is prompted during a free
 | chain-2-known, slow-net-known | the same, but the same question got some quick answers in the seconds before | as above |
 | own-work-back, hog-back, chain-3-back, hung-window-back | like the cause without "-back", but nobody has touched the computer for more than 40 s; in the middle of the freeze somebody comes back and moves the mouse or types, with at least 480 ms of the freeze still to come | as for the cause without "-back" |
 | hog-alone, chain-3-alone | like hog and chain-3, but nobody has touched the computer for more than 40 s, and nobody comes | as for hog and chain-3 |
+| cold-start | a program is opened and reads its own files from the disk, before its window answers for the first time; two others are opened at the same moment and do the same | the program itself (the disk counts as right in kind) |
+| cold-start-scan | the same, while a scanner reads one file after the other | the program itself (the disk counts as right in kind) |
+| dead-folder | a program is opened and asks for a file in a network folder that does not answer; two others are opened beside it and read their own files | the network (the system counts as right in kind) |
+| memory-start | like memory, a real shortage, and two others are opened at the same moment | as for memory |
 | own-work | the victim calculates | the victim itself |
 | own-wait | the victim waits for its own second thread | the victim itself |
 | own-timer | the same, but the second thread sleeps on a timer object (Rust's `thread::sleep`) instead of `Sleep` | the victim itself |
@@ -114,3 +118,8 @@ Same noise, no planted freeze, the mouse is moved. A fixed job runs (calculation
   * The 5 freezes stay counted as not noticed: the last touch was only 14 to 16 s before.
   * Six causes added in which nobody has been there for more than 40 s. In four of them somebody comes back during the freeze, and that must be noticed. Like the other later causes they have no part in the comparison with the rivals.
   * Time that our program books on itself, even without naming itself, is counted and must be 0.
+* 2026-12-27, after the first random people (docs/RESULTS.md) had shown a wrong answer that no scene had: "memory ran short" when programs were only starting.
+  * Four causes added, before the engine's rule about memory was changed: cold-start, cold-start-scan, dead-folder and, as the opposite, memory-start. "Memory" is wrong in the first three. The least free memory during each freeze is printed, as proof for or against a shortage.
+  * How long an undisturbed start takes for the same number of pages is measured before each round. If the freeze became so much longer that this is less than 70 % of it, the others are partly to blame, nobody can say what the right answer is, and the case is void. Both numbers are printed.
+  * An answer of a kind that this judge does not know was "not sure" until now, which could have hidden a wrong one. Now it is wrong. An add-on is wrong in every scene, because none has one.
+  * "Memory" may now say who took the most. If that is the culprit, the answer is right; if it is anybody else, an innocent was named.

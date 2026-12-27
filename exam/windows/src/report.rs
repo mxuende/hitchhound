@@ -348,7 +348,7 @@ mod tests {
         assert!(table(alone).contains("innocent programs named: 0 | 1 | **FAILS**"));
         let mut booked = all.clone();
         booked[3].ours_ms = 32.0;
-        assert!(table(booked).contains("our own program | 1 of 240, the most 32 ms | **FAILS**"));
+        assert!(table(booked).contains("our own program | 1 of 280, the most 32 ms | **FAILS**"));
         let mut few = all;
         few.retain(|r| r.cause != Cause::Mutex || r.seed == 0);
         assert!(table(few).contains("1 for the rarest | **FAILS**"));

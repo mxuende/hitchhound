@@ -39,7 +39,7 @@ unsafe extern "system" fn procedure(w: HWND, msg: u32, a: WPARAM, b: LPARAM) -> 
     }
 }
 
-fn window(title: &str, class: &str, visible: bool) -> Result<HWND, String> {
+pub fn window(title: &str, class: &str, visible: bool) -> Result<HWND, String> {
     unsafe {
         let (class, title) = (wide(class), wide(title));
         let me = GetModuleHandleW(null());
@@ -61,7 +61,7 @@ fn window(title: &str, class: &str, visible: bool) -> Result<HWND, String> {
 }
 
 /// Answers everything that is waiting.
-fn pump() {
+pub fn pump() {
     unsafe {
         let mut m: MSG = std::mem::zeroed();
         while PeekMessageW(&mut m, null_mut(), 0, 0, PM_REMOVE) != 0 {
@@ -73,7 +73,7 @@ fn pump() {
 }
 
 /// Sleeps until a message comes or the time is up.
-fn rest(milliseconds: f64) {
+pub fn rest(milliseconds: f64) {
     if milliseconds > 0.0 {
         unsafe { MsgWaitForMultipleObjectsEx(0, null(), milliseconds.ceil() as u32, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
     }
@@ -81,7 +81,7 @@ fn rest(milliseconds: f64) {
 
 /// Brings the window to the front, as if somebody had just clicked on it. Windows only lets the
 /// program do that which made the last input, so a mouse move by nothing is made, then a key press.
-fn to_front(w: HWND) {
+pub fn to_front(w: HWND) {
     unsafe {
         ShowWindow(w, SW_SHOW);
         let mut i: INPUT = std::mem::zeroed();
@@ -147,7 +147,7 @@ fn play(o: &Orders, start: i64, mut act: Action, w: HWND, screen: &mut Screen) {
         })
         .collect();
     // From when to when the culprit means to be at it.
-    let before = 2 * LEAD_MS + if o.plan.cause == Cause::Memory { PRESSURE_MS } else { 0 };
+    let before = 2 * LEAD_MS + if o.plan.cause.plain() == Cause::Memory { PRESSURE_MS } else { 0 };
     let windows: Vec<(i64, i64)> = moments.iter().map(|(begin, end)| (begin - ticks(f64::from(before)), *end)).collect();
     let mut next = 0;
     let mut next_chat = 0;
@@ -206,7 +206,7 @@ type Action = Box<dyn FnMut(usize, i64)>;
 fn action(o: &Orders) -> Result<Action, String> {
     let p = &o.plan;
     Ok(match p.cause.plain() {
-        Cause::Chain2Known | Cause::SlowNetKnown | Cause::OwnWorkBack | Cause::HogBack | Cause::Chain3Back | Cause::HungWindowBack | Cause::HogAlone | Cause::Chain3Alone => {
+        Cause::Chain2Known | Cause::SlowNetKnown | Cause::OwnWorkBack | Cause::HogBack | Cause::Chain3Back | Cause::HungWindowBack | Cause::HogAlone | Cause::Chain3Alone | Cause::MemoryStart => {
             return Err("not a plain cause".into())
         }
         Cause::Hog | Cause::HighBurst | Cause::ChildSwarm => {
@@ -308,6 +308,7 @@ fn action(o: &Orders) -> Result<Action, String> {
             look(50_000.0);
             Box::new(move |_, _| look(PATIENCE_MS))
         }
+        Cause::ColdStart | Cause::ColdStartScan | Cause::DeadFolder => super::start::launcher(o)?,
         Cause::OwnWork => {
             let silent = o.silent;
             Box::new(move |_, end| {

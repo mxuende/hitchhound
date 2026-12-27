@@ -49,10 +49,18 @@ pub enum Cause {
     /// Nobody is there when it freezes, and nobody comes.
     HogAlone,
     Chain3Alone,
+    /// A program starts and reads its own files from the disk, while two others start as well.
+    ColdStart,
+    /// The same, and a scanner goes through many files.
+    ColdStartScan,
+    /// A program starts and asks for a file in a network folder that does not answer, while two others start.
+    DeadFolder,
+    /// The opposite case: `Memory`, while two others start.
+    MemoryStart,
 }
 
 impl Cause {
-    pub const ALL: [Cause; 24] = [
+    pub const ALL: [Cause; 28] = [
         Cause::Hog,
         Cause::HighBurst,
         Cause::ChildSwarm,
@@ -77,6 +85,10 @@ impl Cause {
         Cause::HungWindowBack,
         Cause::HogAlone,
         Cause::Chain3Alone,
+        Cause::ColdStart,
+        Cause::ColdStartScan,
+        Cause::DeadFolder,
+        Cause::MemoryStart,
     ];
 
     pub fn key(self) -> &'static str {
@@ -105,6 +117,10 @@ impl Cause {
             Cause::HungWindowBack => "hung-window-back",
             Cause::HogAlone => "hog-alone",
             Cause::Chain3Alone => "chain-3-alone",
+            Cause::ColdStart => "cold-start",
+            Cause::ColdStartScan => "cold-start-scan",
+            Cause::DeadFolder => "dead-folder",
+            Cause::MemoryStart => "memory-start",
         }
     }
 
@@ -134,6 +150,10 @@ impl Cause {
             Cause::HungWindowBack => "like hung-window, and somebody comes back in the middle of the freeze",
             Cause::HogAlone => "like hog, and nobody has touched the computer for 40 s",
             Cause::Chain3Alone => "like chain-3, and nobody has touched the computer for 40 s",
+            Cause::ColdStart => "a program that starts reads its own files from the disk; two others start beside it",
+            Cause::ColdStartScan => "like cold-start, while a scanner reads many files",
+            Cause::DeadFolder => "a program that starts waits for a network folder that does not answer; two others start beside it",
+            Cause::MemoryStart => "like memory, while two others start and read their own files",
         }
     }
 
@@ -150,6 +170,7 @@ impl Cause {
             Cause::HogBack | Cause::HogAlone => Cause::Hog,
             Cause::Chain3Back | Cause::Chain3Alone => Cause::Chain3,
             Cause::HungWindowBack => Cause::HungWindow,
+            Cause::MemoryStart => Cause::Memory,
             c => c,
         }
     }
@@ -166,7 +187,17 @@ impl Cause {
 
     /// Fixed before the first result. The others came later and have no part in any comparison.
     pub fn compared(self) -> bool {
-        self.plain() == self && self != Cause::OwnTimer
+        self.plain() == self && self != Cause::OwnTimer && !self.starts()
+    }
+
+    /// What freezes is a program that has just been started, not the victim that is there all the time.
+    pub fn starts(self) -> bool {
+        matches!(self, Cause::ColdStart | Cause::ColdStartScan | Cause::DeadFolder)
+    }
+
+    /// Two innocent programs start at the same moment and read their own files from the disk.
+    pub fn others_start(self) -> bool {
+        self.starts() || self == Cause::MemoryStart
     }
 
     /// Nobody touches the computer for more than 40 s before each freeze.
@@ -175,7 +206,7 @@ impl Cause {
     }
 
     pub fn own_fault(self) -> bool {
-        matches!(self.plain(), Cause::OwnWork | Cause::OwnWait | Cause::OwnTimer)
+        matches!(self.plain(), Cause::OwnWork | Cause::OwnWait | Cause::OwnTimer | Cause::ColdStart | Cause::ColdStartScan)
     }
 }
 
@@ -186,8 +217,12 @@ pub enum Role {
     /// The helper that is flooded, or the first program in a chain.
     MidA,
     MidB,
-    /// The name under which the swarm's children run. Not started by the runner.
+    /// The swarm's children, or the program whose start is planned. Not started by the runner.
     Child,
+    /// Starts itself twice at every planned moment, as a program that has just been opened.
+    Beside,
+    /// Reads through many files, one after the other.
+    Scanner,
     Noise(u32),
     Decoy,
     /// The program that waits, innocently, for the sleeping decoy.
@@ -202,13 +237,15 @@ impl Role {
             Role::MidA => "mid-a".into(),
             Role::MidB => "mid-b".into(),
             Role::Child => "child".into(),
+            Role::Beside => "beside".into(),
+            Role::Scanner => "scanner".into(),
             Role::Noise(n) => format!("noise-{n}"),
             Role::Decoy => "decoy".into(),
             Role::DecoyFriend => "decoy-friend".into(),
         }
     }
     pub fn parse(s: &str) -> Option<Role> {
-        [Role::Victim, Role::Culprit, Role::MidA, Role::MidB, Role::Child, Role::Decoy, Role::DecoyFriend]
+        [Role::Victim, Role::Culprit, Role::MidA, Role::MidB, Role::Child, Role::Beside, Role::Scanner, Role::Decoy, Role::DecoyFriend]
             .into_iter()
             .chain((0..NOISE).map(Role::Noise))
             .find(|r| r.key() == s)
@@ -257,10 +294,10 @@ impl Plan {
         let mut r = Rng::new(seed.wrapping_mul(1_000_003) ^ ((cause as u64 + 1) << 48));
         let names = r.names(24);
         // Memory first has to be filled, which takes time.
-        let first = match cause {
+        let first = match cause.plain() {
             Cause::Memory => 13_000,
             // The round begins with a mouse move. Then nobody must be there for long.
-            c if c.lonely() => ALONE_MS + 11_000,
+            _ if cause.lonely() => ALONE_MS + 11_000,
             _ => 2_500,
         };
         let mut at = first + r.range(0, 1_500);
@@ -269,7 +306,7 @@ impl Plan {
             // Stuttometer ignores gaps of 2 s and more, WTFIsStalling waits of more than 2 s, and
             // LagCam only hears of delays above about 200 ms: stay where all three can see.
             // Somebody who comes back has to see enough of the freeze: at least 480 ms.
-            let (least, most) = if cause.back() { (1_100, 1_900) } else { (300, 1_200) };
+            let (least, most) = if cause.back() { (1_100, 1_900) } else if cause.starts() { (700, 1_400) } else { (300, 1_200) };
             list.push(Planned { at_ms: at, hold_ms: r.range(least, most) });
             // Our own program looks at one stall in 10 s at most, by default. The pause keeps it at
             // its normal settings, and gives every press of "I felt it" a window of its own.
@@ -279,7 +316,7 @@ impl Plan {
         let decoy = match r.range(0, 5) {
             // Next to a program that takes every processor, one more busy one is not innocent.
             0 | 1 if !takes_processors => Decoy::Processor,
-            2 if !matches!(cause, Cause::DiskFlood | Cause::Memory) => Decoy::Disk,
+            2 if !matches!(cause.plain(), Cause::DiskFlood | Cause::Memory) => Decoy::Disk,
             3 | 4 => Decoy::Sleeper,
             _ => Decoy::None,
         };
@@ -303,6 +340,8 @@ impl Plan {
             Role::Decoy => 5,
             Role::DecoyFriend => 6,
             Role::Noise(n) => 7 + n as usize,
+            Role::Beside => 10,
+            Role::Scanner => 11,
         };
         &self.names[i]
     }
@@ -320,8 +359,12 @@ impl Plan {
             Decoy::Processor | Decoy::Disk => v.push(Role::Decoy),
             Decoy::Sleeper => v.extend([Role::Decoy, Role::DecoyFriend]),
         }
+        if self.cause.others_start() {
+            v.push(Role::Beside);
+        }
         match self.cause.plain() {
-            Cause::OwnWork | Cause::OwnWait | Cause::OwnTimer => {}
+            Cause::ColdStartScan => v.push(Role::Scanner),
+            Cause::OwnWork | Cause::OwnWait | Cause::OwnTimer | Cause::ColdStart | Cause::DeadFolder => {}
             // Servers before those who call them.
             Cause::HelperFlood => v.extend([Role::MidA, Role::Culprit]),
             Cause::Chain2 => v.extend([Role::Culprit, Role::MidA]),
@@ -335,11 +378,33 @@ impl Plan {
     /// "culprit", "middle", "victim" or "innocent".
     pub fn part(&self, role: Role) -> &'static str {
         match role {
+            // It only started the program that freezes.
+            Role::Victim if self.cause.starts() => "innocent",
+            Role::Child if self.cause == Cause::DeadFolder => "victim",
             Role::Victim if self.cause.own_fault() => "culprit",
             Role::Victim => "victim",
             Role::Culprit | Role::Child => "culprit",
             Role::MidA | Role::MidB => "middle",
             _ => "innocent",
+        }
+    }
+
+    /// Who must be named, as the log shows it.
+    pub fn truth(&self) -> &str {
+        match self.cause {
+            Cause::DeadFolder => "network",
+            c if c.starts() => self.exe(Role::Child),
+            c if c.own_fault() => self.exe(Role::Victim),
+            _ => self.exe(Role::Culprit),
+        }
+    }
+
+    /// Whose window freezes.
+    pub fn frozen(&self) -> Role {
+        if self.cause.starts() {
+            Role::Child
+        } else {
+            Role::Victim
         }
     }
 
@@ -369,9 +434,11 @@ mod tests {
             for c in Cause::ALL {
                 let p = Plan::new(seed, c, 2);
                 let cast = p.cast();
-                let guilty: Vec<Role> = cast.iter().copied().filter(|r| p.part(*r) == "culprit").collect();
-                assert_eq!(guilty.len(), 1, "{c:?}");
-                assert_eq!(guilty[0] == Role::Victim, c.own_fault());
+                let all = cast.iter().copied().chain(c.starts().then_some(Role::Child));
+                let guilty: Vec<Role> = all.filter(|r| p.part(*r) == "culprit").collect();
+                assert_eq!(guilty.len(), usize::from(c != Cause::DeadFolder), "{c:?}");
+                assert!(guilty.iter().all(|r| (*r == p.frozen()) == c.own_fault() && p.exe(*r) == p.truth()));
+                assert_eq!(p.part(p.frozen()), if c.own_fault() { "culprit" } else { "victim" });
                 assert_eq!(*cast.last().unwrap(), Role::Victim);
                 assert!(cast.iter().filter(|r| p.part(**r) == "innocent").count() >= 3);
                 for r in &cast {

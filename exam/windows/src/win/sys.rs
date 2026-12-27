@@ -168,6 +168,14 @@ pub fn open(path: &str, how: Open) -> Result<Handle, String> {
     Handle::new(h, path)
 }
 
+/// For somebody who only reads, wherever the file is.
+pub fn open_to_read(path: &str) -> Result<Handle, String> {
+    let p = wide(path);
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    let h = unsafe { CreateFileW(p.as_ptr(), GENERIC_READ, share, null(), OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, null_mut()) };
+    Handle::new(h, path)
+}
+
 /// Memory at an address the disk accepts for direct reads and writes.
 pub struct Block {
     ptr: *mut u8,
@@ -200,9 +208,16 @@ pub struct Mapped {
 unsafe impl Send for Mapped {}
 impl Mapped {
     pub fn new(f: &Handle, len: usize) -> Result<Mapped, String> {
+        Mapped::with(f, len, 0)
+    }
+    /// As Windows maps programs and their libraries.
+    pub fn program(f: &Handle, len: usize) -> Result<Mapped, String> {
+        Mapped::with(f, len, windows_sys::Win32::System::Memory::SEC_IMAGE)
+    }
+    fn with(f: &Handle, len: usize, kind: u32) -> Result<Mapped, String> {
         use windows_sys::Win32::System::Memory::*;
-        let m = Handle::new(unsafe { CreateFileMappingW(f.0, null(), PAGE_READONLY, 0, 0, null()) }, "CreateFileMapping")?;
-        let ptr = unsafe { MapViewOfFile(m.0, FILE_MAP_READ, 0, 0, len) }.Value as *const u8;
+        let m = Handle::new(unsafe { CreateFileMappingW(f.0, null(), PAGE_READONLY | kind, 0, 0, null()) }, "CreateFileMapping")?;
+        let ptr = unsafe { MapViewOfFile(m.0, FILE_MAP_READ, 0, 0, if kind == 0 { len } else { 0 }) }.Value as *const u8;
         // The view stays until the program ends.
         (!ptr.is_null()).then_some(Mapped { ptr, len }).ok_or_else(|| last_error("MapViewOfFile"))
     }

@@ -82,7 +82,7 @@ pub const CHAT_EVERY_MS: u32 = 600;
 pub type Play = Box<dyn FnOnce(Receiver<i64>)>;
 
 /// Waits for the common start, then acts.
-fn from_start(act: impl FnOnce(i64) + 'static) -> Play {
+pub fn from_start(act: impl FnOnce(i64) + 'static) -> Play {
     Box::new(move |start| {
         if let Ok(t) = start.recv() {
             act(t);
@@ -133,6 +133,8 @@ fn prepare(o: Orders) -> Result<Play, String> {
         Role::Victim => return super::victim::prepare(o),
         Role::Noise(n) => from_start(move |_| noise(&o, n)),
         Role::Decoy | Role::DecoyFriend => return decoy(o),
+        Role::Beside => return super::start::beside(o),
+        Role::Scanner => return super::start::scanner(o),
         Role::Culprit => return culprit(o),
         Role::MidA if o.plan.cause == Cause::HelperFlood => {
             serve(o.plan.object(0), one_worker_service(4.0))?;
@@ -211,7 +213,7 @@ fn one_worker_service(each_ms: f64) -> impl Fn(u64) + Send + Sync + 'static {
 fn culprit(o: Orders) -> Result<Play, String> {
     let n = processors();
     Ok(match o.plan.cause.plain() {
-        Cause::Chain2Known | Cause::SlowNetKnown | Cause::OwnWorkBack | Cause::HogBack | Cause::Chain3Back | Cause::HungWindowBack | Cause::HogAlone | Cause::Chain3Alone => {
+        Cause::Chain2Known | Cause::SlowNetKnown | Cause::OwnWorkBack | Cause::HogBack | Cause::Chain3Back | Cause::HungWindowBack | Cause::HogAlone | Cause::Chain3Alone | Cause::MemoryStart => {
             return Err("not a plain cause".into())
         }
         Cause::Hog | Cause::HighBurst => {
@@ -383,7 +385,7 @@ fn culprit(o: Orders) -> Result<Play, String> {
                 eat_memory(o.memory_cap_mb, o.plan.stalls.iter().map(greedy).collect());
             }
         }),
-        Cause::OwnWork | Cause::OwnWait | Cause::OwnTimer => return Err("the victim has nobody else to blame here".into()),
+        Cause::OwnWork | Cause::OwnWait | Cause::OwnTimer | Cause::ColdStart | Cause::ColdStartScan | Cause::DeadFolder => return Err("the victim has nobody else to blame here".into()),
     })
 }
 
