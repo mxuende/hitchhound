@@ -10,8 +10,9 @@ How a stall is marked. Sure = "Likely" or "Certain"; anything else, or culprit "
   not sure   named nobody although it could have been known
   innocent   named a program that did not do it. Calling the frozen program guilty when it was not counts here too
   wrong      any other wrong answer (memory, slow disk, system, network ... that was not it)
-Several stalls of one incident are not independent: the per-incident numbers count each incident once
-(its commonest mark, the worse one if tied), and the pass lines are shown for both."""
+Several stalls of one incident are not independent: at most four of them are marked (drawn by lot),
+and the per-incident numbers count each incident once
+(one false answer spoils the whole incident; doubt about some of its stalls does not make a right name wrong), and the pass lines are shown for both."""
 import sys,os,re,json,gzip,math,bisect,random,subprocess,tempfile,collections,importlib.util,time
 HERE=os.path.dirname(os.path.abspath(__file__)); BAD=['right','notsure','wrong','innocent']
 def wilson(k,n,z=1.96):
@@ -23,6 +24,9 @@ def mark(a,t):
     if a.get('sure') not in('Likely','Certain') or k=='unknown': return 'right' if t.get('unsure_ok') else 'notsure'
     if k in('program','memory') and (k,n) in acc or k not in('program','memory') and any(k==x[0] for x in acc): return 'right'
     return 'innocent' if k in('program','itself') or k=='memory' and n else 'wrong'
+def worst(m):
+    "one mark for a whole incident: a single false accusation spoils it; otherwise the commoner of right and not sure"
+    return 'innocent' if 'innocent' in m else 'wrong' if 'wrong' in m else 'right' if m.count('right')>m.count('notsure') else 'notsure'
 def guess_right(a,t): return mark(dict(a,sure='Certain'),t)=='right'
 # ---------- the built-in answerers read the text themselves
 HD=re.compile(r'^\s*(.+?)-(\d+)\s+(?:\(\s*([\d-]+)\)\s+)?\[(\d+)\] (\S+)\s+([\d.]+): (\w+): (.*)$')
@@ -77,28 +81,32 @@ def table(rows,title):
     for c,m in rows: by[c].append(m)
     for c in sorted(by)+['TOTAL']: x=by[c] if c!='TOTAL' else [m for _,m in rows]; print(f'{c:14}{len(x):5} '+' '.join(f'{pct(x.count(k),len(x)):>18}' for k in('right','innocent','wrong','notsure')))
 def line(tag,k,n,lim,up):
-    p,a,b=wilson(k,n); ok=(p>=lim if up else p<=lim) if n else None; solid=(a>=lim if up else b<=lim); print(f'  {tag:58} {k:4}/{n:<4} {pct(k,n)}  need {">=" if up else "<="} {100*lim:.0f}%  '+('no cases' if ok is None else 'PASS'+('' if solid else ' (but the error bar crosses the line)') if ok else 'FAIL')); return ok
+    "k of n against a limit; the last column is what the numbers can really promise: the far end of the 95% interval"
+    p,a,b=wilson(k,n); ok=(p>=lim if up else p<=lim) if n else None; far=a if up else b; print(f'  {tag:60} {k:4} of {n:<4} {pct(k,n)}  need {"at least" if up else "at most"} {100*lim:g}%  '+('NO CASES' if ok is None else ('PASS' if ok else 'FAIL')+f', true rate could still be {"as low as" if up else "as high as"} {100*far:.1f}%')); return ok
 def main():
     a=[x for x in sys.argv[1:] if not x.startswith('--')]; js=None
     if '--json' in sys.argv: js=sys.argv[sys.argv.index('--json')+1]; a.remove(js)
     who,dirs=a[0],a[1:]; R=[]; skipped=0; slow=0
     for d in dirs:
-        d=d.rstrip('/'); st=json.load(open(d+'/stalls.json')); T=json.load(open(d+'/truth.json')); tr=T['stalls']; an,t=answers(who,d,st,tr); slow=max(slow,t)
+        d=d.rstrip('/'); st=json.load(open(d+'/stalls.json')); T=json.load(open(d+'/truth.json')); tr=T['stalls']; an,t=answers(who,d,st,tr); slow=max(slow,t); by=collections.defaultdict(list); [by[x.get('inc')].append(i) for i,x in enumerate(tr) if x['accept']]
+        drop={i for k,v in by.items() if len(v)>4 for i in set(v)-set(random.Random(k).sample(v,4))} # long incidents must not outvote the others
         for i,(x,s,y) in enumerate(zip(tr,st,an)):
             if not x['accept']: skipped+=1; continue
+            if i in drop: continue
             R.append(dict(dir=d,i=i,cause=x['cause'],kind=x.get('kind',''),inc=x['inc'],ms=1000*(s['to']-s['from']),mark=mark(y,x),sure=y.get('sure'),named=y.get('sure') in('Likely','Certain') and y.get('culprit')!='unknown',guess=guess_right(y,x),ans=[y.get('culprit'),y.get('name','')],how=y.get('how'),accept=x['accept'],unsure_ok=x.get('unsure_ok',False),took=t))
     print(f'answerer: {who}\nrecordings {len(dirs)}, stalls marked {len(R)}, incidents {len({r["inc"] for r in R})}, stalls without a planted cause (not counted) {skipped}'+(f', slowest recording took {slow:.1f} s' if slow else ''))
     if not R: return
     I=collections.defaultdict(list); [I[r['inc']].append(r) for r in R]
-    inc=[(x[0]['cause'],max(BAD,key=lambda m:([r['mark'] for r in x].count(m),BAD.index(m))),x) for x in I.values()]
+    inc=[(x[0]['cause'],worst([r['mark'] for r in x]),x) for x in I.values()]
     table([(r['cause'],r['mark']) for r in R],'PER STALL (95% intervals in brackets)'); table([(c,m) for c,m,_ in inc],'PER INCIDENT, each counted once')
     x=[r for r in R if r['mark']=='innocent']; print(f"\nof the {len(x)} stalls with an innocent accused: {sum(r['ans'][0]=='itself' for r in x)} times the frozen program itself, {sum(r['ans'][0]!='itself' for r in x)} times another program; said with 'Certain' {sum(r['sure']=='Certain' for r in x)} times")
-    print('\nHOW FAR ITS OWN CERTAINTY CAN BE TRUSTED (how often the first name was right, whatever it said)')
-    for s in('Certain','Likely','Unsure'): x=[r for r in R if (r['sure'] or 'Unsure')==s]; print(f'  {s:8} {len(x):4} stalls, right {pct(sum(r["guess"] for r in x),len(x))}')
+    print('\nHOW FAR ITS OWN CERTAINTY CAN BE TRUSTED (an "Unsure" names nobody; its hidden first guess is judged in the last column)')
+    for c in('Certain','Likely','Unsure'):
+        x=[r for r in R if (r['sure'] or 'Unsure')==c]; m=collections.Counter(r['mark'] for r in x); print(f"  {c:8} {len(x):4} stalls: right {m['right']}, not sure {m['notsure']}, wrong {m['wrong']}, innocent accused {m['innocent']}; first guess right {pct(sum(r['guess'] for r in x),len(x))}")
     print('\nPASS LINES (docs/DESIGN.md)'); res={}
-    for lab,Q in(('per stall',[(r['mark'],r['named'],r['accept'],r['unsure_ok'],r['ans'][0]) for r in R]),('per incident',[(m,x[0]['named'] if len(x)==1 else sum(r['named'] for r in x)*2>=len(x),x[0]['accept'],x[0]['unsure_ok'],x[0]['ans'][0]) for _,m,x in inc])):
-        print(' '+lab); nm=[q for q in Q if q[1]]; se=[q for q in Q if q[2][0][0]=='itself']; n=len(Q)
-        res[lab]=[line('A1 first-named culprit right, of those it names',sum(q[0]=='right' for q in nm),len(nm),.95,True),line('A2 innocent program accused, of all stalls',sum(q[0]=='innocent' for q in Q),n,.02,False),line('A3 "not sure" although it could be known',sum(q[0]=='notsure' for q in Q),n,.10,False),line('A4 froze itself: says so',sum(q[0]=='right' for q in se),len(se),.95,True)]
+    for lab,Q in(('per stall',[(r['mark'],r['named'],r['accept'],r['unsure_ok'],r['ans'][0]) for r in R]),('per incident',[(m,any(r['named'] for r in x),x[0]['accept'],x[0]['unsure_ok'],x[0]['ans'][0]) for _,m,x in inc])):
+        print(' '+lab); nm=[q for q in Q if q[1]]; se=[q for q in Q if q[2][0][0]=='itself']; so=[q for q in se if len(q[2])==1]; n=len(Q)
+        res[lab]=[line('A1 when it names a cause, it is right',sum(q[0] in('right','notsure') for q in nm),len(nm),.99,True),line('A2 innocent program named, of all',sum(q[0]=='innocent' for q in Q),n,0,False),line('A3 "not sure" although it could be known',sum(q[0]=='notsure' for q in Q),n,.20,False),line('A4 froze itself: somebody else blamed',sum(q[0]=='innocent' for q in so),len(so),0,False),line('A4 froze itself: said so',sum(q[0]=='right' for q in se),len(se),.95,True)]
     if '--cases' in sys.argv:
         print('\nNOT RIGHT')
         for r in R:

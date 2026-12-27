@@ -4,7 +4,7 @@
 Writes OUTDIR/rec.txt (kernel events as text), stalls.json, procs.json, truth.json.
 truth.json: stalls[i] belongs to stalls.json[i]; "accept" lists every answer that counts as right."""
 import os,sys,json,random,time,subprocess,shutil,re
-HERE=os.path.dirname(os.path.abspath(__file__)); BIG=os.environ.get('LAGCAM_BIG','/tmp/claude-0/s/913234992903/scratchpad/practice/big.dat'); now=lambda: time.clock_gettime(time.CLOCK_MONOTONIC)
+HERE=os.path.dirname(os.path.abspath(__file__)); BIG=os.path.abspath(os.path.join(sys.argv[3] if len(sys.argv)>3 else '.','..','big.dat')); now=lambda: time.clock_gettime(time.CLOCK_MONOTONIC)
 TR='/sys/kernel/tracing/instances/lagcam_practice'
 EV='sched/sched_switch sched/sched_waking block/block_bio_queue block/block_rq_issue block/block_rq_complete task/task_newtask sched/sched_process_exec exceptions/page_fault_user raw_syscalls/sys_enter raw_syscalls/sys_exit irq/irq_handler_entry irq/irq_handler_exit irq/softirq_entry irq/softirq_exit net/netif_rx'.split()
 NAMES='wechat qqmusic thunder netdisk cloudsync updater indexer antivirus printer browser player launcher mailer notes screenrec vpnhelper backup photos torrent calendar weather clipboard inputime gamebar'.split()
