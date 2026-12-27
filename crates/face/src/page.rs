@@ -81,10 +81,15 @@ fn quiet_title(now: i64, since: Option<i64>, state: State, lang: Lang) -> String
         (State::Broken, ..) => lang.pick("现在没法留意", "Unable to watch right now").into(),
         (_, 0, _) => lang.pick("开始替你留意了", "We are watching now").into(),
         (_, 1, Lang::Zh) => "昨天到现在，没发现卡顿".into(),
-        (_, 1, Lang::En) => "No freezes since yesterday".into(),
+        (_, 1, Lang::En) => "No freezes noticed since yesterday".into(),
         (_, n, Lang::Zh) => format!("{n} 天了，没发现卡顿"),
-        (_, n, Lang::En) => format!("{n} days without a freeze"),
+        (_, n, Lang::En) => format!("{n} days, no freezes noticed"),
     }
+}
+
+/// What we do not see. Silence must not pass for proof that all is well.
+fn limits(lang: Lang) -> &'static str {
+    lang.pick("鼠标迟钝、全屏游戏掉帧、开机慢，它现在还发现不了。电脑特别忙时，也可能漏掉几次。", "A slow mouse, stutter in full-screen games and a slow start of the computer go unnoticed for now. When the computer is very busy, some freezes may be missed too.")
 }
 
 /// Paused and broken must not look like good news.
@@ -105,17 +110,18 @@ fn quiet(o: &mut String, now: i64, since: Option<i64>, state: State, lang: Lang)
     let started = since.map(|s| when::day_name(when::day_of(s), when::day_of(now), lang)).unwrap_or_default();
     if state == State::Watching {
         let _ = writeln!(o, "<p class=\"why\">{}</p>", match (days, lang) {
-            (0, _) => lang.pick("平时你不会注意到它。电脑卡住以后，打开这一页，就能看到是谁干的、卡了多久、怎么办。", "You will not notice it. After a freeze, open this page to see who did it, how long it took and what you can do.").to_string(),
-            (_, Lang::Zh) => format!("从 {started}起一直在留意。没消息就是好消息，你什么都不用做。"),
-            (_, Lang::En) => format!("We have been watching since {started}. No news is good news, and there is nothing you need to do."),
+            (0, _) => lang.pick("平时你不会注意到它。软件卡住以后，打开这一页，就能看到卡了多久、查到了什么、怎么办。", "You will not notice it. After a freeze, open this page to see how long it took, what we found out and what you can do.").to_string(),
+            (_, Lang::Zh) => format!("从 {started}起开始留意，还没发现哪个软件卡住。你什么都不用做。"),
+            (_, Lang::En) => format!("We started on {started} and have not noticed any program freeze. There is nothing you need to do."),
         });
     }
     if state == State::Watching && days > 0 {
-        let _ = writeln!(o, "<figure class=\"road\"><svg class=\"replay\" height=\"96\" role=\"img\" aria-label=\"{0}\"><line class=\"mark\" x1=\"0\" x2=\"100%\" y1=\"32\" y2=\"32\"/><line class=\"mark\" x1=\"0\" x2=\"100%\" y1=\"64\" y2=\"64\"/><text class=\"clear\" x=\"50%\" y=\"55\">{0}</text></svg></figure>", lang.pick("一路畅通", "All clear"));
+        let _ = writeln!(o, "<figure class=\"road\"><svg class=\"replay\" height=\"96\" role=\"img\" aria-label=\"{0}\"><line class=\"mark\" x1=\"0\" x2=\"100%\" y1=\"32\" y2=\"32\"/><line class=\"mark\" x1=\"0\" x2=\"100%\" y1=\"64\" y2=\"64\"/><text class=\"clear\" x=\"50%\" y=\"55\">{0}</text></svg></figure>\n<p class=\"limits\">{1}</p>", lang.pick("没有卡顿记录", "No freezes on record"), limits(lang));
     }
     if days == 0 {
         let facts = [
             (lang.pick("什么时候出声", "When you hear from us"), lang.pick("有把握说出是谁干的，才在屏幕右下角说一句。没把握的和很短的不打扰你，只记在这一页。", "Only when we can say who did it, with a short note at the bottom right. Unclear and very short ones do not disturb you; they are listed on this page.")),
+            (lang.pick("发现不了什么", "What it does not notice"), limits(lang)),
             (lang.pick("记录在哪里", "Where the records are"), lang.pick("只在这台电脑上。它从不联网，也不看你的文件内容和聊天内容。", "Only on this computer. It never goes online and does not look inside your files or messages.")),
             (lang.pick("怎么找到它", "Where to find it"), lang.pick("屏幕右下角的小图标，有时藏在 ^ 里面。点一下打开这一页，点右键可以暂停或退出。", "The small icon at the bottom right, sometimes hidden behind the ^ arrow. Click it for this page, right-click it to pause or quit.")),
         ];
@@ -156,7 +162,7 @@ fn sample(now: i64, lang: Lang) -> Hiccup {
             culprit: Culprit::Program { name: c.into(), pid: 0 },
             how: How::HeldLock,
             sure: Sure::Certain,
-            chain: vec![link(a, b, How::SlowAnswer, 1050), link(b, c, How::HeldLock, 850)],
+            chain: vec![link(a, b, How::SlowAnswer, 1100), link(b, c, How::HeldLock, 900)],
             shares: vec![],
             took: 1_200_000_000,
         },
@@ -170,6 +176,7 @@ const LANE: usize = 84;
 struct Lane {
     name: String,
     status: String,
+    /// As exactly as it is written next to the bar.
     took: u64,
     /// The one who did it: yellow, with a warning sign.
     lead: bool,
@@ -181,7 +188,7 @@ fn lanes(h: &Hiccup, lang: Lang) -> Vec<Lane> {
     let v = &h.verdict;
     let whole = || lang.pick("整个电脑", "The whole computer").to_string();
     let me = words::victim(h, lang).unwrap_or_else(whole);
-    let lane = |name: String, status: String, took: u64| Lane { name: words::starting(&name), status, took: took.min(v.took), lead: false, unknown: false };
+    let lane = |name: String, status: String, took: u64| Lane { name: words::starting(&name), status, took: when::shown(took.min(v.took)), lead: false, unknown: false };
     if words::sure(h) == Sure::Unsure {
         return vec![
             lane(me, lang.pick("停着不动", "stood still").into(), v.took),
@@ -231,9 +238,9 @@ fn last(o: &mut String, h: &Hiccup, now: i64, state: State, lang: Lang) {
     let v = &h.verdict;
     let (day, clock) = (when::day_said(when::day_of(h.at), when::day_of(now), lang), when::clock(h.at));
     let sure = if h.complete { words::sureness(h, lang) } else { lang.pick("这次没录全，说法只能参考", "The recording has gaps, so take this with care") };
-    // Good news belongs here too.
+    // Good news belongs here too, as far as we know.
     let since = match when::day_of(now).saturating_sub(when::day_of(h.at)) {
-        1.. if state == State::Watching => lang.pick("之后没再卡过。", " None since then."),
+        1.. if state == State::Watching => lang.pick("之后没再发现卡顿。", " None noticed since then."),
         _ => "",
     };
     let _ = write!(
@@ -320,7 +327,7 @@ fn text(o: &mut String, class: &str, x: &str, dx: usize, y: usize, long: &str, s
 
 fn replay(o: &mut String, h: &Hiccup, lang: Lang) {
     let lanes = lanes(h, lang);
-    let total = h.verdict.took.max(1) as f64;
+    let total = when::shown(h.verdict.took).max(1) as f64;
     // Real speed up to 4 seconds; longer ones are shown faster.
     let secs = (total / 1e9).clamp(0.3, 4.0);
     let height = lanes.len() * LANE + 26;
@@ -370,7 +377,7 @@ fn replay(o: &mut String, h: &Hiccup, lang: Lang) {
         y + 20,
         lang.pick("又能动了", "Moved again"),
     );
-    let note = if lanes.len() > 1 { lang.pick("条越长，耽误得越久。这里只画谁在等谁，不代表准确的先后。", "Longer bars mean longer waits. This shows who waited for whom, not the exact moments.") } else { "" };
+    let note = if lanes.len() > 1 && !lanes.iter().any(|l| l.unknown) { lang.pick("条越长，耽误得越久。这里只画谁在等谁，不代表准确的先后。", "Longer bars mean longer waits. This shows who waited for whom, not the exact moments.") } else { "" };
     let again = if total <= 4e9 { lang.pick("按原速重放", "Replay at real speed") } else { lang.pick("重放", "Replay") };
     let _ = write!(o, "<figcaption><span>{note}</span><button type=\"button\" id=\"again\" hidden>{again}</button></figcaption>\n</figure>\n");
 }
@@ -381,6 +388,8 @@ struct Rank {
     name: String,
     n: usize,
     program: bool,
+    /// It came from inside the program: that is no accusation of it.
+    inside: bool,
     private: bool,
 }
 
@@ -421,16 +430,17 @@ fn week(o: &mut String, all: &[&Hiccup], now: i64, since: Option<i64>, example: 
             None => unsure += 1,
             Some(s) => match ranks.iter_mut().find(|r| r.name == s) {
                 Some(r) => r.n += 1,
-                None => ranks.push(Rank { name: s, n: 1, program: words::suspect_is_program(h), private: is_private(h) }),
+                None => ranks.push(Rank { name: s, n: 1, program: words::suspect_is_program(h), inside: words::is_itself(h), private: is_private(h) }),
             },
         }
     }
     ranks.sort_by(|a, b| b.n.cmp(&a.n).then_with(|| a.name.cmp(&b.name)));
     let top = ranks.first().filter(|r| r.n >= 2);
+    let inside = top.is_some_and(|t| t.inside && t.program);
 
     let _ = write!(o, "<section class=\"week\">\n<div class=\"share\">\n<div class=\"sign\" id=\"sign\">\n<div class=\"plate\">\n<h2>{}</h2>\n", match (lang, total) {
-        (Lang::Zh, 0) => "最近一周没卡过".to_string(),
-        (Lang::En, 0) => "No freezes in the past week".to_string(),
+        (Lang::Zh, 0) => "最近一周没发现卡顿".to_string(),
+        (Lang::En, 0) => "No freezes noticed in the past week".to_string(),
         (Lang::Zh, n) if whole => format!("最近一周卡了 {n} 次"),
         (Lang::En, n) if whole => format!("{n} freezes in the past week"),
         (Lang::Zh, n) if first == today => format!("今天卡了 {n} 次"),
@@ -438,13 +448,15 @@ fn week(o: &mut String, all: &[&Hiccup], now: i64, since: Option<i64>, example: 
         (Lang::Zh, n) => format!("{} 天里卡了 {n} 次", today - first + 1),
         (Lang::En, n) => format!("{n} freezes in {} days", today - first + 1),
     });
-    let line = match (top.map(|t| (t.n, t.program)), lang) {
-        _ if total == 0 => Some(lang.pick("一路畅通", "All clear").to_string()),
+    let line = match (top.map(|t| (t.n, t.program && !t.inside)), lang) {
+        _ if total == 0 => None,
         _ if total > 1 && unsure * 2 > total => Some(lang.pick("多数没查清是谁干的", "Most of them are still unexplained").to_string()),
         (Some((n, true)), Lang::Zh) if n == total => Some("全是同一个软件干的".into()),
         (Some((n, true)), Lang::En) if n == total => Some("All by the same program".into()),
         (Some((n, true)), Lang::Zh) => Some(format!("{n} 次是同一个软件干的")),
         (Some((n, true)), Lang::En) => Some(format!("{n} of them by the same program")),
+        (Some((n, _)), Lang::Zh) if inside => Some(format!("{n} 次出在同一个软件里面")),
+        (Some((n, _)), Lang::En) if inside => Some(format!("{n} of them inside the same program")),
         (Some((n, false)), Lang::Zh) => Some(format!("{n} 次是同一个原因")),
         (Some((n, false)), Lang::En) => Some(format!("{n} of them for the same reason")),
         (None, _) => None,
@@ -707,22 +719,52 @@ mod tests {
         }
     }
 
+    /// "It never goes online" is a promise, so nothing in any page may load anything or send anything by itself.
     #[test]
     fn nothing_is_fetched() {
-        let h: Vec<_> = all().into_iter().step_by(97).collect();
+        // Every program and driver with advice of its own, so that all links are on some page.
+        let mut every: Vec<Hiccup> = ["OneDrive.exe", "Dropbox.exe", "GoogleDriveFS.exe", "MsMpEng.exe", "SearchIndexer.exe", "TiWorker.exe", "defrag.exe", "steam.exe", "vmmemWSL", "chrome.exe", "msedge.exe", "other.exe"]
+            .into_iter()
+            .map(|p| hiccup("WeChat.exe", program(p), How::TookProcessor, Sure::Certain, &[]))
+            .chain(["nvlddmkm.sys", "amdkmdag.sys", "igdkmd64.sys", "netwtw10.sys"].into_iter().map(|m| hiccup("", Culprit::Driver { module: m.into() }, How::DriverHeldCpu, Sure::Certain, &[])))
+            .collect();
+        every.extend(all().into_iter().step_by(97));
+        let mut pages: Vec<String> = Vec::new();
         for lang in [Lang::Zh, Lang::En] {
-            let html = page(&h, lang);
-            assert!(html.contains("default-src 'none'"));
+            // Every hiccup is once on top, where the advice with its links is.
+            pages.extend(every.iter().map(|h| page(std::slice::from_ref(h), lang)));
+            pages.push(page(&every, lang));
+            for (state, days, example) in [(State::Watching, 0, false), (State::Watching, 7, true), (State::Paused, 1, false), (State::Broken, 1, false)] {
+                pages.push(render_with(&Report { history: &[], now: NOW, lang }, &Watch { since: Some(NOW - days * DAY), state, example }));
+            }
+        }
+        let mut hosts = std::collections::BTreeSet::new();
+        for html in &pages {
+            // The browser itself refuses everything that is not in the file.
+            let rule = html.split("Content-Security-Policy\" content=\"").nth(1).unwrap().split('"').next().unwrap();
+            assert!(rule.starts_with("default-src 'none'") && !rule.contains("http") && !rule.contains('*') && !rule.contains("connect-src"), "{rule}");
+            // An address stands only in a link that a person has to click, and only the advice has any.
+            for link in html.split("https://").skip(1) {
+                hosts.insert(link.split(['/', '"']).next().unwrap().to_string());
+            }
+            for a in html.split("<a ").skip(1) {
+                assert!(!a.split('>').next().unwrap().contains("ping"));
+            }
             for part in html.split("http").skip(1) {
                 assert!(part.starts_with("-equiv") || part.starts_with("s://") || part.starts_with("://www.w3.org/2000/svg"), "{}", &part[..30]);
             }
             // Addresses only where a person has to click.
             assert_eq!(html.matches("https://").count(), html.matches("href=\"https://").count());
             assert_eq!(html.matches("url(").count(), html.matches("url(#").count());
-            for word in ["src=", "@import", "<link", "<iframe", "fetch(", "localStorage"] {
+            for word in [
+                "src=", "srcset", "@import", "@font-face", "<link", "<iframe", "<img", "<form", "<object", "<embed", "<base", "\"refresh\"", "fetch(", "XMLHttp", "WebSocket", "EventSource",
+                "sendBeacon", "RTCPeer", "import(", "importScripts", "Worker(", "window.open", "location", "localStorage", "indexedDB", "cookie",
+            ] {
                 assert!(!html.contains(word), "{word}");
             }
         }
+        assert!(hosts.len() > 5 && hosts.iter().all(|h| !h.is_empty()), "{hosts:?}");
+        println!("{} pages, links to {hosts:?}", pages.len());
     }
 
     #[test]
@@ -734,7 +776,7 @@ mod tests {
             let one = [hiccup("WeChat.exe", program("OneDrive.exe"), How::HeldLock, Sure::Certain, &[])];
             assert!(!told(&one, lang).contains("id=\"sign\""));
             let old = [Hiccup { at: NOW - 40 * DAY, ..one[0].clone() }];
-            assert!(told(&old, lang).contains(lang.pick("最近一周没卡过", "No freezes in the past week")));
+            assert!(told(&old, lang).contains(lang.pick("最近一周没发现卡顿", "No freezes noticed in the past week")));
             let many: Vec<_> = (0..500).map(|i| Hiccup { at: NOW - i * 5000, ..one[0].clone() }).collect();
             let html = page(&many, lang);
             well_formed(&told(&many, lang));
@@ -779,18 +821,25 @@ mod tests {
                 assert!(!html.contains("OneDrive") && !html.contains("微信") && !html.contains("WeChat"));
                 html
             };
-            let good = lang.pick("没消息就是好消息", "No news is good news");
+            let good = lang.pick("还没发现哪个软件卡住", "have not noticed any program freeze");
             let (new, day, week) = (page(0, State::Watching), page(1, State::Watching), page(7, State::Watching));
             assert!(!new.contains(good) && new.contains(lang.pick("从不联网", "never goes online")));
-            assert!(day.contains(good) && day.contains(lang.pick("昨天到现在，没发现卡顿", "No freezes since yesterday")));
-            assert!(week.contains(good) && week.contains(lang.pick("7 天了，没发现卡顿", "7 days without a freeze")));
+            assert!(day.contains(good) && day.contains(lang.pick("昨天到现在，没发现卡顿", "No freezes noticed since yesterday")));
+            assert!(week.contains(good) && week.contains(lang.pick("7 天了，没发现卡顿", "7 days, no freezes noticed")));
+            // Silence proves nothing, so every quiet page says what we do not see, and none says that all is well.
+            for html in [&new, &day, &week] {
+                assert!(html.contains(limits(lang)));
+                for bad in ["一路畅通", "好消息", "没卡过", "All clear", "good news", "without a freeze"] {
+                    assert!(!html.contains(bad), "{bad}");
+                }
+            }
             for state in [State::Paused, State::Broken] {
                 let html = page(7, state);
-                assert!(!html.contains(good) && !html.contains(lang.pick("没发现卡顿", "without a freeze")) && html.contains("class=\"stopped\""), "{html}");
+                assert!(!html.contains(good) && !html.contains(lang.pick("没发现卡顿", "no freezes noticed")) && html.contains("class=\"stopped\""), "{html}");
                 let old = [Hiccup { at: NOW - 3 * DAY, ..hiccup("WeChat.exe", program("OneDrive.exe"), How::HeldLock, Sure::Certain, &[]) }];
                 for (state, quiet) in [(state, false), (State::Watching, true)] {
                     let html = render_with(&Report { history: &old, now: NOW, lang }, &Watch { state, ..Watch::default() });
-                    assert_eq!(html.contains(lang.pick("之后没再卡过", "None since then")), quiet);
+                    assert_eq!(html.contains(lang.pick("之后没再发现卡顿", "None noticed since then")), quiet);
                     assert_eq!(html.contains("class=\"stopped\""), !quiet);
                 }
             }

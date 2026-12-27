@@ -35,7 +35,7 @@ jobs:
           cargo test --locked -p lagcam-face --test note_window --no-run
       - name: Can it be read
         timeout-minutes: 2
-        run: NOTE_PICTURES=pictures timeout 90 cargo test --locked -p lagcam-face --test note_window read -- --ignored --nocapture
+        run: NOTE_PICTURES="$(cygpath -m "$PWD/pictures")" timeout 90 cargo test --locked -p lagcam-face --test note_window read -- --ignored --nocapture
       - name: Does it behave
         if: always()
         timeout-minutes: 3

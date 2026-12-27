@@ -25,6 +25,7 @@ button { font: inherit; cursor: pointer; }
 a { color: inherit; text-underline-offset: 3px; }
 
 .why { font-size: clamp(19px, 2.3vw, 24px); line-height: 1.55; max-width: 36em; margin-top: 14px; text-wrap: balance; overflow-wrap: anywhere; }
+.limits { color: var(--soft); margin-top: 14px; max-width: 48em; }
 .sure { color: var(--soft); margin-top: 10px; }
 
 /* The replay: each program is a lane, the right edge is the stop line. */

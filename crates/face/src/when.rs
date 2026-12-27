@@ -78,6 +78,15 @@ pub fn took(ns: u64, lang: Lang) -> String {
     }
 }
 
+/// The same time as exactly as `took` says it, so that a bar can be as long as the number next to it.
+pub fn shown(ns: u64) -> u64 {
+    let to = |unit: u64| ns.saturating_add(unit / 2) / unit * unit;
+    match to(100_000_000) {
+        t if t < 10_000_000_000 => t,
+        _ => to(1_000_000_000),
+    }
+}
+
 /// For lists: "1.2 s" in English.
 pub fn took_short(ns: u64, lang: Lang) -> String {
     took(ns, lang).replace(" seconds", " s").replace(" second", " s").replace("less than", "under")
@@ -120,6 +129,13 @@ mod tests {
         assert_eq!(zh(3_900_000), "1 小时 5 分");
         assert_eq!((took_short(0, Lang::En), took_short(1_000_000_000, Lang::En)), ("under 0.1 s".into(), "1 s".into()));
         assert!(!took(u64::MAX, Lang::En).is_empty());
+        // The same words mean the same length, whatever hides behind the rounding.
+        for ms in (0..12_000).step_by(7).chain((60_000..70_000).step_by(33)) {
+            let ns = ms * 1_000_000;
+            assert_eq!(took(shown(ns), Lang::Zh), took(ns, Lang::Zh), "{ms}");
+            assert_eq!(took(ns, Lang::Zh) == took(ns + 60_000_000, Lang::Zh), shown(ns) == shown(ns + 60_000_000), "{ms}");
+        }
+        assert!(shown(u64::MAX) > 0);
     }
 
     #[test]

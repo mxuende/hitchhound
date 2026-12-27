@@ -222,11 +222,11 @@ impl Picture {
         let i = ((y * self.w + x) * 4) as usize;
         [self.points[i + 2], self.points[i + 1], self.points[i]]
     }
-    fn save(&self, file: &str) {
+    fn save(&self, file: &str) -> std::io::Result<()> {
         let size = self.points.len() as u32;
         let head = [54 + size, 0, 54, 40, self.w as u32, -self.h as u32, 1 | 32 << 16, 0, size, 0, 0, 0, 0];
         let bytes: Vec<u8> = b"BM".iter().copied().chain(head.iter().flat_map(|n| n.to_le_bytes())).chain(self.points.iter().copied()).collect();
-        std::fs::write(file, bytes).unwrap();
+        std::fs::write(file, bytes)
     }
 }
 
@@ -307,8 +307,9 @@ fn the_note_can_be_read() {
             part = unsafe { GetWindow(part, 2) };
         }
         println!("{said}");
+        // The pictures come last: a folder that is not there must not hide what was measured.
         if let Ok(folder) = std::env::var("NOTE_PICTURES") {
-            Picture::take([r[0] - 24, r[1] - 24, r[2] + 12, r[3] + 12]).save(&format!("{folder}/{name}.bmp"));
+            Picture::take([r[0] - 24, r[1] - 24, r[2] + 12, r[3] + 12]).save(&format!("{folder}/{name}.bmp")).unwrap_or_else(|e| bad.push(format!("{name}: no picture in {folder}: {e}")));
         }
         note::close();
         t.join().unwrap();
@@ -415,5 +416,6 @@ fn the_note_behaves() {
     let front = Front::new(true);
     assert!(front.has_the_keyboard());
     assert_eq!(note::show(&example(), Lang::Zh), Choice::NotShown);
-    println!("full screen: ok, {}", note::obstacle().unwrap());
+    // The same note came up 60 times a moment ago, so the full-screen window is what keeps it away.
+    println!("full screen: ok, it stays away; reported: {}", note::obstacle().unwrap());
 }

@@ -34,81 +34,81 @@ struct Page {
 }
 
 const ONEDRIVE: Page = Page {
-    zh: ("微软的说明（繁体）", "https://support.microsoft.com/zh-tw/onedrive/how-to-pause-and-resume-onedrive-sync"),
-    en: ("Microsoft's instructions", "https://support.microsoft.com/en-us/onedrive/how-to-pause-and-resume-onedrive-sync"),
+    zh: ("微软：怎么暂停 OneDrive 同步（繁体）", "https://support.microsoft.com/zh-tw/onedrive/how-to-pause-and-resume-onedrive-sync"),
+    en: ("Microsoft: pause OneDrive syncing", "https://support.microsoft.com/en-us/onedrive/how-to-pause-and-resume-onedrive-sync"),
 };
-const DROPBOX: Page = Page { zh: ("Dropbox 的说明（英文）", "https://help.dropbox.com/sync/pause-resume"), en: ("Dropbox's instructions", "https://help.dropbox.com/sync/pause-resume") };
+const DROPBOX: Page = Page { zh: ("Dropbox：怎么暂停同步（英文）", "https://help.dropbox.com/sync/pause-resume"), en: ("Dropbox: pause syncing", "https://help.dropbox.com/sync/pause-resume") };
 const GOOGLE_DRIVE: Page =
-    Page { zh: ("Google 的说明", "https://support.google.com/drive/answer/13470231?hl=zh-Hans"), en: ("Google's instructions", "https://support.google.com/drive/answer/13470231?hl=en") };
+    Page { zh: ("Google：怎么暂停云端硬盘同步", "https://support.google.com/drive/answer/13470231?hl=zh-Hans"), en: ("Google: pause Drive syncing", "https://support.google.com/drive/answer/13470231?hl=en") };
 const SCAN: Page = Page {
-    zh: ("微软的说明（繁体）", "https://support.microsoft.com/zh-hk/windows/experience/schedule-a-scan-in-microsoft-defender-antivirus"),
-    en: ("Microsoft's instructions", "https://support.microsoft.com/en-us/windows/experience/schedule-a-scan-in-microsoft-defender-antivirus"),
+    zh: ("微软：怎么改扫描时间（繁体）", "https://support.microsoft.com/zh-hk/windows/experience/schedule-a-scan-in-microsoft-defender-antivirus"),
+    en: ("Microsoft: schedule a scan", "https://support.microsoft.com/en-us/windows/experience/schedule-a-scan-in-microsoft-defender-antivirus"),
 };
 const SEARCH: Page = Page {
-    zh: ("微软的说明", "https://support.microsoft.com/zh-cn/windows/experience/performance-optimization/search-indexing-in-windows"),
-    en: ("Microsoft's instructions", "https://support.microsoft.com/en-us/windows/search-indexing-in-windows-da061c83-af6b-095c-0f7a-4dfecda4d15a"),
+    zh: ("微软：搜索怎么给文件编目录", "https://support.microsoft.com/zh-cn/windows/experience/performance-optimization/search-indexing-in-windows"),
+    en: ("Microsoft: how search indexing works", "https://support.microsoft.com/en-us/windows/search-indexing-in-windows-da061c83-af6b-095c-0f7a-4dfecda4d15a"),
 };
 const UPDATES: Page = Page {
-    zh: ("微软的说明", "https://support.microsoft.com/zh-cn/windows/deployment/updates-lifecycle/pause-updates-in-windows"),
-    en: ("Microsoft's instructions", "https://support.microsoft.com/en-us/windows/pause-updates-in-windows-643e9ea7-3cf6-7da6-a25c-95d4f7f099fe"),
+    zh: ("微软：怎么暂停更新", "https://support.microsoft.com/zh-cn/windows/deployment/updates-lifecycle/pause-updates-in-windows"),
+    en: ("Microsoft: pause updates", "https://support.microsoft.com/en-us/windows/pause-updates-in-windows-643e9ea7-3cf6-7da6-a25c-95d4f7f099fe"),
 };
 const DEFRAG: Page = Page {
-    zh: ("微软的说明", "https://support.microsoft.com/zh-cn/windows/experience/storage-filemanagement/defragment-optimize-your-data-drives-in-windows"),
-    en: ("Microsoft's instructions", "https://support.microsoft.com/en-us/windows/defragment-optimize-your-data-drives-in-windows-54d4fed1-c96e-46db-b843-8c6b34bd27a4"),
+    zh: ("微软：怎么整理硬盘", "https://support.microsoft.com/zh-cn/windows/experience/storage-filemanagement/defragment-optimize-your-data-drives-in-windows"),
+    en: ("Microsoft: optimize your drives", "https://support.microsoft.com/en-us/windows/defragment-optimize-your-data-drives-in-windows-54d4fed1-c96e-46db-b843-8c6b34bd27a4"),
 };
 const CHROME: Page =
-    Page { zh: ("Google 的说明", "https://support.google.com/chrome/answer/12929150?hl=zh-Hans"), en: ("Google's instructions", "https://support.google.com/chrome/answer/12929150?hl=en") };
+    Page { zh: ("Google：Chrome 的省内存模式", "https://support.google.com/chrome/answer/12929150?hl=zh-Hans"), en: ("Google: Memory Saver in Chrome", "https://support.google.com/chrome/answer/12929150?hl=en") };
 const EDGE: Page = Page {
-    zh: ("微软的说明", "https://support.microsoft.com/zh-cn/edge/learn-about-performance-features-in-microsoft-edge"),
-    en: ("Microsoft's instructions", "https://support.microsoft.com/en-us/edge/learn-about-performance-features-in-microsoft-edge"),
+    zh: ("微软：Edge 的睡眠标签页", "https://support.microsoft.com/zh-cn/edge/learn-about-performance-features-in-microsoft-edge"),
+    en: ("Microsoft: sleeping tabs in Edge", "https://support.microsoft.com/en-us/edge/learn-about-performance-features-in-microsoft-edge"),
 };
 const STEAM: Page =
-    Page { zh: ("Steam 的说明（英文）", "https://help.steampowered.com/en/faqs/view/163C-7C89-406E-2F63"), en: ("Steam's instructions", "https://help.steampowered.com/en/faqs/view/163C-7C89-406E-2F63") };
+    Page { zh: ("Steam：怎么限制下载速度（英文）", "https://help.steampowered.com/en/faqs/view/163C-7C89-406E-2F63"), en: ("Steam: limit the download speed", "https://help.steampowered.com/en/faqs/view/163C-7C89-406E-2F63") };
 const WSL: Page =
-    Page { zh: ("微软的说明（英文）", "https://learn.microsoft.com/en-us/windows/wsl/wsl-config"), en: ("Microsoft's instructions", "https://learn.microsoft.com/en-us/windows/wsl/wsl-config") };
+    Page { zh: ("微软：.wslconfig 怎么写（英文）", "https://learn.microsoft.com/en-us/windows/wsl/wsl-config"), en: ("Microsoft: settings in .wslconfig", "https://learn.microsoft.com/en-us/windows/wsl/wsl-config") };
 const EFFICIENCY: Page = Page {
-    zh: ("微软的说明（英文）", "https://devblogs.microsoft.com/performance-diagnostics/reduce-process-interference-with-task-manager-efficiency-mode/"),
-    en: ("Microsoft's explanation", "https://devblogs.microsoft.com/performance-diagnostics/reduce-process-interference-with-task-manager-efficiency-mode/"),
+    zh: ("微软：效率模式是什么（英文）", "https://devblogs.microsoft.com/performance-diagnostics/reduce-process-interference-with-task-manager-efficiency-mode/"),
+    en: ("Microsoft: what Efficiency mode does", "https://devblogs.microsoft.com/performance-diagnostics/reduce-process-interference-with-task-manager-efficiency-mode/"),
 };
 const STARTUP: Page = Page {
-    zh: ("微软的说明", "https://support.microsoft.com/zh-cn/windows/%E5%9C%A8-windows-%E4%B8%AD%E9%85%8D%E7%BD%AE%E5%90%AF%E5%8A%A8%E5%BA%94%E7%94%A8%E7%A8%8B%E5%BA%8F-115a420a-0bff-4a6f-90e0-1934c844e473"),
-    en: ("Microsoft's instructions", "https://support.microsoft.com/en-us/windows/experience/startup-boot/configure-startup-applications-in-windows"),
+    zh: ("微软：怎么管理开机启动", "https://support.microsoft.com/zh-cn/windows/%E5%9C%A8-windows-%E4%B8%AD%E9%85%8D%E7%BD%AE%E5%90%AF%E5%8A%A8%E5%BA%94%E7%94%A8%E7%A8%8B%E5%BA%8F-115a420a-0bff-4a6f-90e0-1934c844e473"),
+    en: ("Microsoft: manage startup apps", "https://support.microsoft.com/en-us/windows/experience/startup-boot/configure-startup-applications-in-windows"),
 };
 const TIPS: Page = Page {
-    zh: ("微软的说明", "https://support.microsoft.com/zh-cn/windows/experience/performance-optimization/tips-to-improve-pc-performance-in-windows"),
-    en: ("Microsoft's tips", "https://support.microsoft.com/en-us/windows/experience/performance-optimization/tips-to-improve-pc-performance-in-windows"),
+    zh: ("微软：让电脑变快的办法", "https://support.microsoft.com/zh-cn/windows/experience/performance-optimization/tips-to-improve-pc-performance-in-windows"),
+    en: ("Microsoft: ways to speed up your PC", "https://support.microsoft.com/en-us/windows/experience/performance-optimization/tips-to-improve-pc-performance-in-windows"),
 };
 const REPAIR: Page = Page {
-    zh: ("微软的说明", "https://support.microsoft.com/zh-cn/windows/apps/repair-apps-and-programs-in-windows"),
-    en: ("Microsoft's instructions", "https://support.microsoft.com/en-us/windows/apps/repair-apps-and-programs-in-windows"),
+    zh: ("微软：怎么修复软件", "https://support.microsoft.com/zh-cn/windows/apps/repair-apps-and-programs-in-windows"),
+    en: ("Microsoft: repair a program", "https://support.microsoft.com/en-us/windows/apps/repair-apps-and-programs-in-windows"),
 };
 const DRIVERS: Page = Page {
-    zh: ("微软的说明", "https://support.microsoft.com/zh-cn/windows/%E9%80%9A%E8%BF%87-windows-%E4%B8%AD%E7%9A%84%E8%AE%BE%E5%A4%87%E7%AE%A1%E7%90%86%E5%99%A8%E6%9B%B4%E6%96%B0%E9%A9%B1%E5%8A%A8%E7%A8%8B%E5%BA%8F-ec62f46c-ff14-c91d-eead-d7126dc1f7b6"),
-    en: ("Microsoft's instructions", "https://support.microsoft.com/en-us/windows/update-drivers-through-device-manager-in-windows-ec62f46c-ff14-c91d-eead-d7126dc1f7b6"),
+    zh: ("微软：怎么更新驱动", "https://support.microsoft.com/zh-cn/windows/%E9%80%9A%E8%BF%87-windows-%E4%B8%AD%E7%9A%84%E8%AE%BE%E5%A4%87%E7%AE%A1%E7%90%86%E5%99%A8%E6%9B%B4%E6%96%B0%E9%A9%B1%E5%8A%A8%E7%A8%8B%E5%BA%8F-ec62f46c-ff14-c91d-eead-d7126dc1f7b6"),
+    en: ("Microsoft: update a driver", "https://support.microsoft.com/en-us/windows/update-drivers-through-device-manager-in-windows-ec62f46c-ff14-c91d-eead-d7126dc1f7b6"),
 };
 const NVIDIA: Page = Page {
-    zh: ("NVIDIA 的说明（英文）", "https://nvidia.custhelp.com/app/answers/detail/a_id/10/~/nvidia-app-driver-installation-failed.-how-do-i-manually-clean-install-the"),
-    en: ("NVIDIA's instructions", "https://nvidia.custhelp.com/app/answers/detail/a_id/10/~/nvidia-app-driver-installation-failed.-how-do-i-manually-clean-install-the"),
+    zh: ("NVIDIA：怎么清洁安装驱动（英文）", "https://nvidia.custhelp.com/app/answers/detail/a_id/10/~/nvidia-app-driver-installation-failed.-how-do-i-manually-clean-install-the"),
+    en: ("NVIDIA: make a clean installation", "https://nvidia.custhelp.com/app/answers/detail/a_id/10/~/nvidia-app-driver-installation-failed.-how-do-i-manually-clean-install-the"),
 };
 const AMD: Page = Page {
-    zh: ("AMD 的说明（英文）", "https://www.amd.com/en/resources/support-articles/faqs/GPU-Driver-Autodetect.html"),
-    en: ("AMD's instructions", "https://www.amd.com/en/resources/support-articles/faqs/GPU-Driver-Autodetect.html"),
+    zh: ("AMD：自动检测工具（英文）", "https://www.amd.com/en/resources/support-articles/faqs/GPU-Driver-Autodetect.html"),
+    en: ("AMD: the driver detection tool", "https://www.amd.com/en/resources/support-articles/faqs/GPU-Driver-Autodetect.html"),
 };
 const INTEL_GRAPHICS: Page = Page {
-    zh: ("Intel 的说明（英文）", "https://www.intel.com/content/www/us/en/support/articles/000005629/graphics.html"),
-    en: ("Intel's instructions", "https://www.intel.com/content/www/us/en/support/articles/000005629/graphics.html"),
+    zh: ("Intel：怎么装显卡驱动（英文）", "https://www.intel.com/content/www/us/en/support/articles/000005629/graphics.html"),
+    en: ("Intel: install the graphics driver", "https://www.intel.com/content/www/us/en/support/articles/000005629/graphics.html"),
 };
 const INTEL_WIFI: Page = Page {
-    zh: ("Intel 的说明（英文）", "https://www.intel.com/content/www/us/en/support/articles/000005478/wireless.html"),
-    en: ("Intel's instructions", "https://www.intel.com/content/www/us/en/support/articles/000005478/wireless.html"),
+    zh: ("Intel：怎么装无线网卡驱动（英文）", "https://www.intel.com/content/www/us/en/support/articles/000005478/wireless.html"),
+    en: ("Intel: install the Wi-Fi driver", "https://www.intel.com/content/www/us/en/support/articles/000005478/wireless.html"),
 };
 const DISK_HEALTH: Page = Page {
-    zh: ("微软的说明", "https://support.microsoft.com/zh-cn/topic/%E5%AF%B9%E5%AD%98%E5%82%A8%E8%AE%BE%E5%A4%87%E7%9A%84%E4%B8%A5%E9%87%8D%E8%AD%A6%E5%91%8A%E7%9A%84%E5%A4%84%E7%90%86%E6%96%B9%E6%B3%95-258e0042-e091-277d-5fa6-3c710fba70d7"),
-    en: ("Microsoft's instructions", "https://support.microsoft.com/en-us/windows/experience/storage-filemanagement/what-to-do-about-a-critical-warning-for-a-storage-device"),
+    zh: ("微软：硬盘出现警告怎么办", "https://support.microsoft.com/zh-cn/topic/%E5%AF%B9%E5%AD%98%E5%82%A8%E8%AE%BE%E5%A4%87%E7%9A%84%E4%B8%A5%E9%87%8D%E8%AD%A6%E5%91%8A%E7%9A%84%E5%A4%84%E7%90%86%E6%96%B9%E6%B3%95-258e0042-e091-277d-5fa6-3c710fba70d7"),
+    en: ("Microsoft: what a disk warning means", "https://support.microsoft.com/en-us/windows/experience/storage-filemanagement/what-to-do-about-a-critical-warning-for-a-storage-device"),
 };
 const WIFI: Page = Page {
-    zh: ("微软的说明", "https://support.microsoft.com/zh-cn/windows/experience/connectivity-networking/fix-wi-fi-connection-issues-in-windows"),
-    en: ("Microsoft's instructions", "https://support.microsoft.com/en-us/windows/experience/connectivity-networking/fix-wi-fi-connection-issues-in-windows"),
+    zh: ("微软：怎么修好无线网络", "https://support.microsoft.com/zh-cn/windows/experience/connectivity-networking/fix-wi-fi-connection-issues-in-windows"),
+    en: ("Microsoft: fix Wi-Fi problems", "https://support.microsoft.com/en-us/windows/experience/connectivity-networking/fix-wi-fi-connection-issues-in-windows"),
 };
 
 /// Best step first, at most three. Empty when we are not sure or know nothing that is safe and documented.
@@ -297,6 +297,9 @@ mod tests {
             for lang in [Lang::Zh, Lang::En] {
                 let tips = advice(&h, lang);
                 assert!(tips.len() <= 3);
+                // Two links in one answer never read the same: each says what it explains.
+                let said: std::collections::BTreeSet<_> = tips.iter().map(|t| t.source).collect();
+                assert_eq!(said.len(), tips.len(), "{said:?}");
                 for t in tips {
                     assert!(t.url.starts_with("https://") && t.url.is_ascii() && !t.source.is_empty());
                     let vendor = ["microsoft.com", "google.com", "dropbox.com", "steampowered.com", "nvidia.custhelp.com", "amd.com", "intel.com"];

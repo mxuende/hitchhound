@@ -25,14 +25,24 @@ pub fn is_itself(h: &Hiccup) -> bool {
     }
 }
 
-/// Who did it, for lists. `None` when we are not sure.
+/// Who did it, for lists. `None` when we are not sure. "修图软件里面" when it came from inside the frozen program:
+/// that can be the program or an add-on in it, and we cannot tell the two apart.
 pub fn suspect(h: &Hiccup, lang: Lang) -> Option<String> {
+    let name = blamed(h, lang)?;
+    Some(match (victim(h, lang), lang) {
+        (Some(_), Lang::Zh) if is_itself(h) => format!("{name}里面"),
+        (Some(_), Lang::En) if is_itself(h) => format!("Inside {name}"),
+        _ => name,
+    })
+}
+
+fn blamed(h: &Hiccup, lang: Lang) -> Option<String> {
     if sure(h) == Sure::Unsure {
         return None;
     }
     Some(match &h.verdict.culprit {
         Culprit::Program { name, .. } => names::program(name, lang),
-        Culprit::Itself => victim(h, lang).unwrap_or_else(|| names::anyone("system", lang)),
+        Culprit::Itself => victim(h, lang).unwrap_or_else(|| lang.pick("整个电脑", "the whole computer").into()),
         Culprit::Driver { module } => names::driver(module, lang),
         Culprit::SlowDisk { .. } => lang.pick("硬盘自己慢", "The disk itself").into(),
         Culprit::Memory { .. } => lang.pick("内存不够用", "Too little memory").into(),
@@ -44,7 +54,7 @@ pub fn suspect(h: &Hiccup, lang: Lang) -> Option<String> {
 
 /// The suspect as the subject of `did_by`: "硬盘" + "反应慢了半拍".
 pub fn actor(h: &Hiccup, lang: Lang) -> Option<String> {
-    let name = suspect(h, lang)?;
+    let name = blamed(h, lang)?;
     Some(match &h.verdict.culprit {
         Culprit::SlowDisk { .. } => names::anyone("disk", lang),
         Culprit::Memory { .. } => names::anyone("memory", lang),
@@ -55,7 +65,7 @@ pub fn actor(h: &Hiccup, lang: Lang) -> Option<String> {
 
 /// Is the suspect a program (not a disk, a driver or the network)?
 pub fn suspect_is_program(h: &Hiccup) -> bool {
-    sure(h) != Sure::Unsure && matches!(h.verdict.culprit, Culprit::Program { .. } | Culprit::Itself)
+    sure(h) != Sure::Unsure && (matches!(h.verdict.culprit, Culprit::Program { .. }) || h.verdict.culprit == Culprit::Itself && !h.victim.trim().is_empty())
 }
 
 /// Puts a space between Chinese characters and Latin letters or digits, as printers do.
@@ -133,10 +143,10 @@ pub fn did_by(h: &Hiccup, lang: Lang) -> &'static str {
     match &h.verdict.culprit {
         Culprit::Itself if h.victim.trim().is_empty() => lang.pick("停了一下", "stopped for a moment"),
         _ if is_itself(h) => match h.verdict.how {
-            How::OwnWait => lang.pick("自己停下来等", "stopped to wait for itself"),
-            How::OwnWork => lang.pick("自己埋头在忙", "was busy with its own work"),
-            How::KeptHelperBusy => lang.pick("自己派了太多活", "asked a helper for too much at once"),
-            _ => lang.pick("自己卡住了", "got stuck by itself"),
+            How::OwnWait => lang.pick("里面停下来等", "stopped to wait on the inside"),
+            How::OwnWork => lang.pick("里面在忙", "was busy on the inside"),
+            How::KeptHelperBusy => lang.pick("里面派了太多活", "asked a helper for too much at once"),
+            _ => lang.pick("里面卡住了", "got stuck on the inside"),
         },
         Culprit::SlowDisk { .. } => lang.pick("自己慢了半拍", "was slow by itself"),
         Culprit::Memory { .. } => lang.pick("不够用了", "ran short"),
@@ -291,42 +301,41 @@ pub fn explain(h: &Hiccup, lang: Lang) -> String {
     }
 }
 
+/// The trouble came from inside the frozen program. That is as far as we can see: an add-on, a right-click entry
+/// or an input method loaded into it looks the same, so the text says so every time.
 fn itself(how: How, me: Option<&str>, likely: bool, lang: Lang) -> String {
     let Some(me) = me else {
         return match (lang, likely) {
-            (Lang::Zh, false) => "是 Windows 自己停了一下，没有哪个软件在拖累它。".into(),
-            (Lang::Zh, true) => "多半是 Windows 自己停了一下，没看到哪个软件在拖累它。".into(),
-            (Lang::En, false) => "Windows itself stopped for a moment. No program held it up.".into(),
-            (Lang::En, true) => "Probably Windows itself stopped for a moment. We saw no program holding it up.".into(),
+            (Lang::Zh, false) => "没看到是哪个软件造成的。是 Windows、驱动还是硬件，现在还看不出来。".into(),
+            (Lang::Zh, true) => "多半不是哪个软件造成的。是 Windows、驱动还是硬件，现在还看不出来。".into(),
+            (Lang::En, false) => "We saw no program causing it. We cannot tell yet whether it was Windows, a driver or the hardware.".into(),
+            (Lang::En, true) => "Probably not caused by a program. We cannot tell yet whether it was Windows, a driver or the hardware.".into(),
         };
     };
     if lang == Lang::Zh {
         let what = match how {
-            How::OwnWork => "在埋头忙，顾不上理你",
-            How::OwnWait => "停下来等了一会儿，比如等它自己的文件",
-            How::KeptHelperBusy => "一口气给帮手派了太多活，只好等着做完",
-            _ => "卡住的",
+            How::OwnWork => "它在埋头忙，顾不上理你",
+            How::OwnWait => "它停下来等了一会儿，比如等文件",
+            How::KeptHelperBusy => "它一口气给帮手派了太多活，只好等着做完",
+            _ => "它卡住了",
         };
-        return spaced(&match likely {
-            false => format!("是{me}自己{what}。别的软件没有拖累它。"),
-            true => format!("多半是{me}自己{what}。没看到别的软件拖累它。"),
-        });
+        let place = if likely { "多半出在" } else { "出在" };
+        return spaced(&format!("问题{place}{me}里面：{what}。是它自己，还是装在它里面的插件，现在还看不出来。"));
     }
     let what = match how {
-        How::OwnWork => "was busy with its own work and had no time for you",
-        How::OwnWait => "stopped to wait for something of its own, such as its files",
-        How::KeptHelperBusy => "asked a helper for too much at once and had to wait for it",
-        _ => "got stuck all by itself",
+        How::OwnWork => "it was busy and had no time for you",
+        How::OwnWait => "it stopped to wait for something, such as a file",
+        How::KeptHelperBusy => "it asked a helper for too much at once and had to wait",
+        _ => "it got stuck",
     };
-    match likely {
-        false => format!("{} {what}. No other program held it up.", starting(me)),
-        true => format!("Probably its own doing: {me} {what}. We saw no other program holding it up."),
-    }
+    let place = if likely { "probably " } else { "" };
+    format!("The trouble was {place}inside {me}: {what}. We cannot tell yet whether it was the program or an add-on in it.")
 }
 
 /// How sure we are, as a short phrase of its own.
 pub fn sureness(h: &Hiccup, lang: Lang) -> &'static str {
     match sure(h) {
+        Sure::Certain if is_itself(h) => lang.pick("只能查到这一步", "This is as far as we can see"),
         Sure::Certain => lang.pick("查清楚了", "We are sure about this"),
         Sure::Likely => lang.pick("多半是这样，但不敢打包票", "This is likely, not certain"),
         Sure::Unsure => lang.pick("这次没查清", "We are not sure about this one"),
@@ -405,8 +414,8 @@ pub fn menu(lang: Lang) -> Menu {
             quit: "退出",
             watching: "正在留意卡顿",
             paused: "已暂停，不会记录",
-            nothing_yet: "还没卡过",
-            needs_admin: "电脑卡住时，告诉你是谁干的。\n\n接下来 Windows 会问你是否允许，请点“是”：只有管理员才能看到各个软件在互相等谁。\n\n记录只留在这台电脑上，从不联网。哪天不想要了，在“设置 > 应用”里就能卸载。",
+            nothing_yet: "还没发现卡顿",
+            needs_admin: "软件卡住时，帮你查是谁干的。\n\n接下来 Windows 会问你是否允许，请点“是”：只有管理员才能看到各个软件在互相等谁。\n\n记录只留在这台电脑上，从不联网。哪天不想要了，在“设置 > 应用”里就能卸载。",
             cannot_record: "没能开始记录，现在查不出是谁卡的",
         },
         Lang::En => Menu {
@@ -420,8 +429,8 @@ pub fn menu(lang: Lang) -> Menu {
             quit: "Quit",
             watching: "Watching for freezes",
             paused: "Paused, nothing is recorded",
-            nothing_yet: "No freezes yet",
-            needs_admin: "Tells you who did it when your computer freezes.\n\nWindows will now ask for permission. Please choose Yes: only an administrator can see which program is waiting for which.\n\nThe records stay on this computer, and nothing is ever sent anywhere. To remove it, go to Settings > Apps.",
+            nothing_yet: "No freezes noticed yet",
+            needs_admin: "When a program freezes, this looks for who did it.\n\nWindows will now ask for permission. Please choose Yes: only an administrator can see which program is waiting for which.\n\nThe records stay on this computer, and nothing is ever sent anywhere. To remove it, go to Settings > Apps.",
             cannot_record: "Could not start recording, so we cannot tell who causes freezes",
         },
     }
@@ -493,6 +502,31 @@ pub(crate) mod tests {
             }
         }
         out
+    }
+
+    /// An add-on, a right-click entry or an input method inside a program looks to us like the program itself.
+    /// (That was so in 10 of 75 real cases.) So "it came from inside" never reads as "the program did it".
+    #[test]
+    fn a_program_is_not_accused_of_what_an_add_on_may_have_done() {
+        let mut n = 0;
+        for h in all().iter().filter(|h| is_itself(h) && sure(h) != Sure::Unsure) {
+            n += 1;
+            let (zh, en) = (explain(h, Lang::Zh), explain(h, Lang::En));
+            assert!(zh.contains("还看不出来") && en.contains("We cannot tell yet"), "{zh} {en}");
+            if victim(h, Lang::Zh).is_some() {
+                assert!(zh.contains("插件") && en.contains("add-on"), "{zh} {en}");
+                assert!(suspect(h, Lang::Zh).unwrap().ends_with("里面") && suspect(h, Lang::En).unwrap().starts_with("Inside "));
+            }
+            for (text, bad) in [(zh, ["别的软件没有", "自己在埋头", "自己卡住"]), (en, ["No other program", "all by itself", "its own doing"])] {
+                assert!(!bad.iter().any(|b| text.contains(b)), "{text}");
+            }
+            for lang in [Lang::Zh, Lang::En] {
+                let short = did_by(h, lang);
+                assert!(!short.contains("自己") && !short.contains("itself") && !short.contains("own"), "{short}");
+                assert_ne!(sureness(h, lang), lang.pick("查清楚了", "We are sure about this"));
+            }
+        }
+        assert!(n > 10, "{n}");
     }
 
     #[test]
@@ -583,13 +617,13 @@ pub(crate) mod tests {
         assert_eq!(zh(&b), "多半不是微信的错：看样子是 Windows 安全中心的扫描把硬盘堵住了，它只好在后面排队。");
         assert_eq!(en(&b), "Probably not WeChat's fault: it looks like the Windows Security scan kept the disk busy and it had to wait in line.");
         let c = h(Culprit::Itself, How::OwnWork, Sure::Certain, &[]);
-        assert_eq!(zh(&c), "是微信自己在埋头忙，顾不上理你。别的软件没有拖累它。");
+        assert_eq!(zh(&c), "问题出在微信里面：它在埋头忙，顾不上理你。是它自己，还是装在它里面的插件，现在还看不出来。");
         let d = hiccup("", Culprit::Driver { module: "nvlddmkm.sys".into() }, How::DriverHeldCpu, Sure::Certain, &[]);
         assert_eq!(headline_now(&d, Lang::En), "The whole computer just froze for 1.2 seconds");
         assert_eq!(zh(&d), "NVIDIA 显卡驱动占着处理器不放，别的都得停下来等。");
         // Another process of the frozen program is the program itself.
         let e = h(program("WeChatAppEx.exe"), How::TookProcessor, Sure::Certain, &[]);
-        assert_eq!(zh(&e), "是微信自己卡住的。别的软件没有拖累它。");
+        assert_eq!(zh(&e), "问题出在微信里面：它卡住了。是它自己，还是装在它里面的插件，现在还看不出来。");
         assert_eq!(mute_key(&e), "itself:wechat");
     }
 

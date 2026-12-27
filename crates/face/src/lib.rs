@@ -140,8 +140,8 @@ pub fn hello(lang: Lang, notes_per_day: usize) -> Note {
     Note {
         title: lang.pick("好了，开始替你留意了", "All set, we are watching now").into(),
         body: match lang {
-            Lang::Zh => format!("电脑卡住时，有把握说出是谁干的，就在这里告诉你，一天最多 {notes_per_day} 次。平时不出声，没消息就是好消息。记录只留在这台电脑上。"),
-            Lang::En => format!("When the computer freezes and we can say who did it, a note here tells you, at most {notes_per_day} times a day. Otherwise we keep quiet: no news is good news. Nothing leaves this computer."),
+            Lang::Zh => format!("软件卡住时，有把握说出是谁干的，就在这里告诉你，一天最多 {notes_per_day} 次。其他时候不出声。鼠标迟钝、游戏掉帧、开机慢，现在还发现不了。记录只留在这台电脑上。"),
+            Lang::En => format!("When a program freezes and we can say who did it, a note here tells you, at most {notes_per_day} times a day. A slow mouse, game stutter and a slow start go unnoticed for now. Nothing leaves this computer."),
         },
         action: Some((lang.pick("看个例子", "Show me an example").into(), None)),
         mute: String::new(),
