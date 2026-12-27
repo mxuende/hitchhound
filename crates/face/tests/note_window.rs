@@ -2,7 +2,8 @@
 //! for a minute, so it only runs when asked for:
 //! `cargo test -p lagcam-face --test note_window -- --ignored --nocapture --test-threads=1`.
 #![cfg(windows)]
-use lagcam_face::{hello, note, Choice, Lang, Note, PRODUCT};
+use lagcam_core::model::{Culprit, How, Sure, Verdict};
+use lagcam_face::{hello, note, note_for, Choice, Hiccup, Lang, Note, PRODUCT};
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use std::sync::mpsc;
@@ -261,7 +262,14 @@ fn the_note_can_be_read() {
         asked: true,
     };
     let long = Note { title: "刚才 AcmeCorporation…Helper64 卡了 1 分 15 秒".into(), body: "多半不是 AcmeCorporation…Helper64 的错：看样子它在等 Windows 搜索，Windows 搜索又在等 ThirdPartyDocum…onWorker，而 AnotherVeryLong…ease_x64 让帮手忙不过来。".into(), ..example() };
-    let cases = [("zh-light", example(), 1, 100), ("zh-dark", example(), 0, 100), ("en-light", english.clone(), 1, 100), ("en-dark", english, 0, 100), ("hello-zh-light", hello(Lang::Zh, 3), 1, 100), ("hello-en-dark", hello(Lang::En, 3), 0, 100), ("long-zh-dark", long.clone(), 0, 100), ("long-zh-large-light", long, 1, 200)];
+    // From the words the program really uses: one of them once lost its second sentence.
+    let real = |lang, victim: &str, culprit: &str, sure, how| {
+        let culprit = if culprit.is_empty() { Culprit::Itself } else { Culprit::Program { name: culprit.into(), pid: 1 } };
+        let verdict = Verdict { culprit, how, sure, chain: vec![], shares: vec![], took: 1_240_000_000 };
+        Note { asked: true, ..note_for(&Hiccup { at: 0, victim: victim.into(), verdict, complete: true }, lang, &[]) }
+    };
+    let itself = |lang, victim| real(lang, victim, "", Sure::Certain, How::OwnWork);
+    let cases = [("itself-zh-light", itself(Lang::Zh, "修图软件.exe"), 1, 100), ("itself-en-dark", itself(Lang::En, "Photo Editor.exe"), 0, 100), ("itself-explorer-zh", itself(Lang::Zh, "explorer.exe"), 1, 100), ("itself-word-zh", itself(Lang::Zh, "WINWORD.EXE"), 1, 100), ("disk-zh", real(Lang::Zh, "聊天软件.exe", "网盘.exe", Sure::Likely, How::FloodedDisk), 1, 100), ("zh-light", example(), 1, 100), ("zh-dark", example(), 0, 100), ("en-light", english.clone(), 1, 100), ("en-dark", english, 0, 100), ("hello-zh-light", hello(Lang::Zh, 3), 1, 100), ("hello-en-dark", hello(Lang::En, 3), 0, 100), ("long-zh-dark", long.clone(), 0, 100), ("long-zh-large-light", long, 1, 200)];
     let mut bad = vec![];
     for (name, n, theme, letters) in cases {
         setting(themes, "AppsUseLightTheme", theme);
@@ -294,6 +302,19 @@ fn the_note_can_be_read() {
                 DrawTextW(dc, wide(&words).as_ptr(), -1, &mut need, 0x400 | 0x800 | if is_button { 0x20 } else { 0x10 | 0x40 });
                 SelectObject(dc, old);
                 ReleaseDC(part, dc);
+            }
+            // How long it is in one piece: measured with the function that also draws, a lost sentence would go unnoticed.
+            let mut whole = [0, 0, 0, 0];
+            unsafe {
+                let dc = GetDC(part);
+                let old = SelectObject(dc, SendMessageW(part, 0x31, 0, 0) as Handle);
+                DrawTextW(dc, wide(&words).as_ptr(), -1, &mut whole, 0x400 | 0x800 | 0x20);
+                SelectObject(dc, old);
+                ReleaseDC(part, dc);
+            }
+            let lines = (b[3] - b[1]) / whole[3].max(1);
+            if !is_cross && lines * (b[2] - b[0]) < whole[2] {
+                bad.push(format!("{name}: '{words}' is {} long, but has only {lines} lines of {}", whole[2], b[2] - b[0]));
             }
             let face = String::from_utf16_lossy(&face).trim_end_matches('\0').to_string();
             let fits = is_cross || need[2] <= b[2] - b[0] && need[3] <= b[3] - b[1];
