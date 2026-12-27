@@ -122,7 +122,11 @@ impl Day {
         }
         // Real notes: only after a freeze that somebody felt, at most three a day, never in the way.
         for n in &self.seen {
-            let felt = self.said.iter().filter(|s| (n.at - s.to - s.after_ms).abs() < 5_000.0).any(|s| self.silences.iter().any(|x| x.ms() >= 0.9 * FREEZE_MS && x.present && !about(x, std::slice::from_ref(s)).is_empty()));
+            let felt = self.said.iter().filter(|s| (n.at - s.to - s.after_ms).abs() < 5_000.0).any(|s| {
+                let seen = self.silences.iter().any(|x| x.ms() >= 0.9 * FREEZE_MS && x.present && !about(x, std::slice::from_ref(s)).is_empty());
+                // Or somebody switched to that window and had to wait until it came: it was not in front yet, so nobody asked it.
+                seen || self.in_front(s.from, s.to + 500.0).split(" > ").skip(1).any(|w| w == s.hiccup.victim.to_lowercase())
+            });
             if !felt {
                 out.push(format!("note without a felt freeze: at {} over {} during {}", time(n.at), n.front, n.doing));
             }
@@ -314,6 +318,10 @@ mod tests {
         assert_eq!(broke(&|d| d.off.push((9e4, 2e5))), ["spoke while paused"]);
         assert_eq!(broke(&|d| d.seen[0].at = 4e5), ["note without a felt freeze"]);
         assert_eq!(broke(&|d| d.silences[0].present = false), ["note without a felt freeze"]);
+        // Somebody switched to it and waited.
+        let switched = |d: &mut Day, to: &str| (d.silences[0].present, d.fronts) = (false, vec![(0.0, "b.exe".into()), (1.002e5, to.into())]);
+        assert_eq!(broke(&|d| switched(d, "cashbook.exe")), Vec::<String>::new());
+        assert_eq!(broke(&|d| switched(d, "c.exe")), ["note without a felt freeze"]);
         assert_eq!(broke(&|d| d.seen[0].took_front = true), ["note took the keyboard"]);
         assert_eq!(broke(&|d| d.seen[0].full = 1), ["note over a full screen"]);
         assert_eq!(broke(&|d| (0..3).for_each(|_| d.seen.push(d.seen[0].clone()))), ["too many notes"]);
