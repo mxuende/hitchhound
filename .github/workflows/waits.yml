@@ -11,7 +11,7 @@ on:
         description: Rounds of each kind
         default: "20"
       job:
-        description: waits (who ended a wait) or stacks (which DLL inside a program holds it up)
+        description: waits (who ended a wait), stacks (which DLL inside a program holds it up) or locked (who holds a file)
         default: waits
 
 permissions:
@@ -146,3 +146,34 @@ jobs:
         if: always()
         timeout-minutes: 3
         run: ./stacks.exe --cost
+
+  # A program tries a locked file again and again. Can we prove who holds it?
+  locked:
+    if: inputs.job == 'locked'
+    strategy:
+      fail-fast: false
+      matrix:
+        windows: ${{ fromJSON(inputs.windows) }}
+    runs-on: ${{ matrix.windows }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        timeout-minutes: 5
+        working-directory: .
+        run: |
+          cargo build --release --locked --manifest-path crates/etl/Cargo.toml --example locked
+          mkdir -p waits
+          cp target/release/examples/locked.exe waits/
+
+      - name: Who holds the file?
+        timeout-minutes: 8
+        run: ./locked.exe $ROUNDS 2>&1 | cut -c1-420
+
+      - name: What the recording costs others
+        if: always()
+        timeout-minutes: 3
+        run: ./locked.exe --cost
