@@ -147,7 +147,8 @@ fn play(o: &Orders, start: i64, mut act: Action, w: HWND, screen: &mut Screen) {
         })
         .collect();
     // From when to when the culprit means to be at it.
-    let windows: Vec<(i64, i64)> = moments.iter().map(|(begin, end)| (begin - ticks(f64::from(2 * LEAD_MS)), *end)).collect();
+    let before = 2 * LEAD_MS + if o.plan.cause == Cause::Memory { PRESSURE_MS } else { 0 };
+    let windows: Vec<(i64, i64)> = moments.iter().map(|(begin, end)| (begin - ticks(f64::from(before)), *end)).collect();
     let mut next = 0;
     let mut acted: Option<usize> = None;
     pump();

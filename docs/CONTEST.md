@@ -27,7 +27,7 @@ All of them get their orders once at the start. Nobody is prompted during a free
 | hung-window | the victim sends a message to a window that does not answer | the culprit |
 | chain-2 | lock holder waits for the culprit | the culprit (holder = middleman) |
 | chain-3 | lock holder waits for a second program, that one for the culprit | the culprit (others = middlemen) |
-| memory | takes all free memory and uses all of it again during the freeze | the culprit |
+| memory | takes nearly all free memory, and 1.5 GB more than there is around the freeze | the culprit |
 | slow-net | a server on this computer answers late | the server's name, or "network" |
 | own-work | the victim calculates | the victim itself |
 | own-wait | the victim waits for its own second thread | the victim itself |
@@ -64,7 +64,7 @@ One planted freeze is one point to win. The answer is sorted into exactly one bo
 A second score counts **right anywhere**: the right program is named as a suspect anywhere in what the contestant wrote about this freeze.
 
 How each program's answer is read, always in the rival's favour where there is doubt:
-* **LagCam**: the first line in the log that overlaps the freeze and has the victim's process number. `Unsure` counts as nothing, even if a name is given.
+* **LagCam**: the first line in the log that overlaps the freeze and has the victim's process number; without one, the first line about another window that stood still at the same time. `Unsure` counts as nothing, even if a name is given.
 * **WTFIsStalling**: right if the first finding of the RESULT names the culprit, in title *or* evidence, *or* if the paragraph in its event log for this moment names it in the verdict or in "woken by"/"while ... held that processor". Innocent only if the *title* of a first finding rated medium or high names another program as cause; naming the victim as having been held up is not an accusation. For own fault, "look inside the app" counts as right.
 * **Stuttometer**: reports whose trigger lies between 50 ms before the freeze and 500 ms after it. Right if the attributed process or the first explanation's evidence is the culprit. For own fault, blaming the target program counts as right.
 
@@ -86,3 +86,8 @@ Same noise, no planted freeze, the mouse is moved. A fixed job runs (calculation
   * high-burst did freeze the window (440 to 1200 ms), but before the victim reached its planned moment, so the freeze was booked as unplanned. Every long silence while the culprit is at work now belongs to the planned freeze.
   * memory: the culprit used all its memory without a pause and the whole computer stood still for up to 93 s. It now does so only around the planned moments.
   * A lone Alt key, pressed to bring the window to the front, opened the window's menu and stopped it (5 s, until the menu was closed from outside). The window now comes to the front without it.
+* 2026-12-27, after the second run (hog, high-burst, child-swarm, disk-flood, memory; seeds 3000 to 3004):
+  * GitHub starts programs with less processor, disk and memory priority than somebody at home does, and they hand that on. The runner now gives itself the usual values first, for the cast and for every contestant.
+  * The hand that moves the mouse was itself held up by the busy processors. It now has the priority of a device.
+  * memory still stopped the whole computer for up to 109 s. The culprit now takes the last 1.5 GB only around the freeze and gives it back.
+  * Scoring: a verdict about another window that stood still at the same time now counts, for good or bad, because the user sees it. The rivals were read that way from the start.

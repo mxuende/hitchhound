@@ -223,6 +223,7 @@ fn lagcam(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
     let judge = |j: &Json| {
         let top = match j.get("culprit").str() {
             _ if j.get("sure").str() == "Unsure" => Nothing,
+            "itself" if s.part_of("", j.get("victim").get("pid").int()) != Some(s.frozen()) => Innocent,
             "itself" => by_part(s.frozen()),
             // A program that is not even in the play is innocent.
             "program" => s.part_of(j.get("name").str(), j.get("pid").int()).map_or(Innocent, by_part),
@@ -248,7 +249,10 @@ fn lagcam(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
             let near = |j: &&Json| times(j).0 < s.after(gap.to, 500.0) && times(j).1 > gap.from;
             others.iter().filter(near).map(|j| format!("{}: {}{} ", j.get("t").str(), j.get("why").str(), j.get("text").str())).collect()
         };
-        lines.iter().find(mine).map_or_else(|| Answer { said: short(&passed_over()), ..silent() }, judge)
+        // No word about the victim, but about another window that stood still at the same time: the
+        // reader sees that verdict, so it counts. "Itself" then blames that other program.
+        let another = |j: &&Json| times(j).0 < gap.to && times(j).1 > gap.from;
+        lines.iter().find(mine).or_else(|| lines.iter().find(another)).map_or_else(|| Answer { said: short(&passed_over()), ..silent() }, judge)
     };
     let alarms = lines.iter().filter(|j| s.quiet(times(j).0, times(j).1) && judge(j).top == Innocent).count();
     ((0..planned).map(answer).collect(), alarms)
@@ -260,7 +264,8 @@ fn in_words(j: &Json) -> String {
     let share = |l: &Json| format!("{} {} {:.0}", l.get("kind").str(), l.get("name").str(), l.get("ms").num());
     let list = |k: &str, f: &dyn Fn(&Json) -> String| j.get(k).arr().iter().take(8).map(f).collect::<Vec<_>>().join(", ");
     format!(
-        "{} {}, {}, {} | chain: {} | shares: {} | by {}, {:.0} ms, lost {}",
+        "[{}] {} {}, {}, {} | chain: {} | shares: {} | by {}, {:.0} ms, lost {}",
+        j.get("victim").get("name").str(),
         j.get("culprit").str(),
         j.get("name").str(),
         j.get("sure").str(),
@@ -538,7 +543,12 @@ mod tests {
         // The answer to another freeze, or about another window, does not count for this one.
         let l = line("program", "culpriba.exe", 20, "Certain");
         assert_eq!(ask("mutex", l.replace("100000", "80000").replace("110000", "90000")).0, Nothing);
-        assert_eq!(ask("mutex", l.replace("\"pid\":10", "\"pid\":20")).0, Nothing);
+        // Another window stood still at the same time: the reader sees that verdict too.
+        assert_eq!(ask("mutex", l.replace("\"pid\":10", "\"pid\":77")).0, Right);
+        assert_eq!(ask("mutex", line("itself", "", 0, "Likely").replace("\"pid\":10", "\"pid\":77")).0, Innocent);
+        // The victim's own line goes first.
+        let two = format!("{}\n{l}", line("program", "decoyabc.exe", 40, "Certain").replace("\"pid\":10", "\"pid\":77"));
+        assert_eq!(ask("mutex", two).0, Right);
     }
 
     #[test]

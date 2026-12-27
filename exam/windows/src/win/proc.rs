@@ -179,6 +179,40 @@ pub fn need_console() {
     }
 }
 
+/// Programs started by GitHub's runner get less of the processor, the disk and the memory than
+/// programs somebody starts at home, and hand that on to everything they start. Gives this program
+/// the usual values, before the cast and the contestants are started. Says what it was and is:
+/// processor class (0x20 = normal), disk priority (2 = normal), memory priority (5 = normal).
+pub fn like_at_home() -> Result<String, String> {
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtSetInformationProcess(process: HANDLE, class: i32, data: *const core::ffi::c_void, size: u32) -> i32;
+        fn NtQueryInformationProcess(process: HANDLE, class: i32, data: *mut core::ffi::c_void, size: u32, got: *mut u32) -> i32;
+    }
+    const DISK: i32 = 33;
+    unsafe {
+        let me = GetCurrentProcess();
+        let now = || {
+            let (mut disk, mut memory) = (u32::MAX, MEMORY_PRIORITY_INFORMATION { MemoryPriority: u32::MAX });
+            NtQueryInformationProcess(me, DISK, (&raw mut disk).cast(), 4, null_mut());
+            GetProcessInformation(me, ProcessMemoryPriority, (&raw mut memory).cast(), 4);
+            (GetPriorityClass(me), disk, memory.MemoryPriority)
+        };
+        let before = now();
+        SetPriorityClass(me, NORMAL_PRIORITY_CLASS);
+        let (disk, memory) = (2u32, 5u32);
+        NtSetInformationProcess(me, DISK, (&raw const disk).cast(), 4);
+        SetProcessInformation(me, ProcessMemoryPriority, (&raw const memory).cast(), 4);
+        let after = now();
+        let text = format!("processor {:#x}, disk {}, memory {}; now {:#x}, {}, {}", before.0, before.1, before.2, after.0, after.1, after.2);
+        if (after.0, after.1, after.2) == (NORMAL_PRIORITY_CLASS, 2, 5) {
+            Ok(text)
+        } else {
+            Err(format!("the usual priorities could not be set: {text}"))
+        }
+    }
+}
+
 /// Is this process allowed to start kernel recordings?
 pub fn elevated() -> bool {
     use windows_sys::Win32::Security::*;

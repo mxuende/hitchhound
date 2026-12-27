@@ -1,6 +1,6 @@
 //! Runs the contest: the same rounds for everybody, one after the other.
 
-use super::proc::need_console;
+use super::proc::{like_at_home, need_console};
 use super::stage::{play, Round};
 use super::sys::*;
 use crate::contestants::*;
@@ -35,6 +35,7 @@ pub fn exe_of<'a>(programs: &'a [(Family, PathBuf)], c: &Contestant) -> Option<&
 
 pub fn run(o: &Options) -> Result<(), String> {
     need_console();
+    println!("priorities we were started with: {}", like_at_home()?);
     let out = std::path::absolute(o.text("out").ok_or("--out DIR is missing")?).map_err(|e| e.to_string())?;
     let programs = programs(o)?;
     let seeds = o.seeds("seeds")?;
@@ -120,10 +121,11 @@ fn line(s: &Json) -> String {
 /// is void is only known at the end, from the control round.
 fn case(plan: &Plan, dir: &Path) {
     let guilty = if plan.cause.own_fault() { Role::Victim } else { Role::Culprit };
+    let mut unnoticed = false;
     match crate::score::read_round(dir) {
         Err(e) => println!("::warning::{}: {e}", dir.display()),
         Ok(r) => r.rows(true).into_iter().for_each(|w| {
-            let unnoticed = w.result() == "not noticed" && w.contestant == "lagcam";
+            unnoticed |= w.result() == "not noticed" && w.contestant == "lagcam";
             let line = Json::obj([
                 ("case", (w.seed).into()),
                 ("cause", w.cause.key().into()),
@@ -139,11 +141,13 @@ fn case(plan: &Plan, dir: &Path) {
                 ("said", w.said.as_str().into()),
             ]);
             println!("{line}");
-            if unnoticed {
-                // Everything it wrote in this round, for finding out why.
-                let raw = std::fs::read_to_string(dir.join("answer.jsonl")).unwrap_or_default();
-                raw.lines().filter(|l| !l.contains("\"t\":\"stall\"")).take(12).for_each(|l| println!("  raw {}", l.chars().take(500).collect::<String>()));
-            }
         }),
+    }
+    if unnoticed {
+        // Everything it wrote in this round and when the silences were, for finding out why.
+        let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+        let round = Json::parse(&read("round.json")).unwrap_or(Json::Null);
+        println!("  mouse moved: {}; silences: {}", round.get("hand"), round.get("silences"));
+        read("answer.jsonl").lines().take(12).for_each(|l| println!("  raw {}", l.chars().take(420).collect::<String>()));
     }
 }

@@ -8,6 +8,7 @@ use crate::json::Json;
 use crate::plan::*;
 use crate::rng::Rng;
 use std::path::{Path, PathBuf};
+use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
 /// The programs of one round, on stage and waiting for the start.
@@ -155,6 +156,8 @@ fn time_of_day() -> i64 {
 /// Somebody moves the mouse, a little and often, until `end`.
 pub fn hand(seed: u64, end: i64) {
     std::thread::spawn(move || {
+        // A real mouse does not wait for a free processor.
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
         let mut r = Rng::new(seed ^ 99);
         while qpc() < end {
             sleep_ms(r.range(40, 120));

@@ -51,6 +51,7 @@ impl Work {
 
 pub fn run(o: &Options) -> Result<(), String> {
     need_console();
+    println!("priorities we were started with: {}", like_at_home()?);
     let out = std::path::absolute(o.text("out").ok_or("--out DIR is missing")?).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let reps = o.number("reps", 8)?;

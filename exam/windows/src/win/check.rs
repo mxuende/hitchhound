@@ -74,6 +74,7 @@ pub fn run() -> Result<(), String> {
     let (all, free) = memory_mb();
     println!("{} processors, {all} MB memory, {free} MB free", processors());
     println!("administrator: {}", elevated());
+    println!("priorities we were started with: {}", like_at_home()?);
     let taken: Vec<String> = sessions().into_iter().map(|(n, mb)| format!("{n} ({mb:.0} MB)")).collect();
     println!("recordings already running: {}", taken.join(", "));
     if !elevated() {

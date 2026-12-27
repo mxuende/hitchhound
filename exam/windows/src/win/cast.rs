@@ -337,7 +337,7 @@ fn culprit(o: Orders) -> Result<Play, String> {
         }
         Cause::Memory => from_start(move |start| {
             if !o.silent {
-                let greedy = |s: &Planned| (start + ticks(f64::from(s.at_ms)) - ticks(500.0), start + ticks(f64::from(s.at_ms + s.hold_ms)));
+                let greedy = |s: &Planned| (start + ticks(f64::from(s.at_ms)) - ticks(f64::from(PRESSURE_MS)), start + ticks(f64::from(s.at_ms + s.hold_ms)));
                 eat_memory(o.memory_cap_mb, o.plan.stalls.iter().map(greedy).collect());
             }
         }),
@@ -345,35 +345,57 @@ fn culprit(o: Orders) -> Result<Play, String> {
     })
 }
 
-/// Takes all free memory but a little. In the given times it uses every page of it again; if it
-/// did so all the time, the whole computer would stand still for a minute (first run: 93 s).
-fn eat_memory(cap_mb: u64, greedy: Vec<(i64, i64)>) {
-    let eaten = Arc::new(AtomicU64::new(0));
+/// Free memory the culprit leaves at first, and what it takes on top of that during a stall.
+const LEFT_MB: u64 = 600;
+const BURST_MB: u64 = 1_536;
+
+/// Takes nearly all free memory and keeps using it. In the given times it takes more than there is,
+/// so that Windows has to send what others have not used for a while to the disk; afterwards it
+/// gives that part back. Without the giving back the whole computer stood still for minutes.
+fn eat_memory(cap_mb: u64, bursts: Vec<(i64, i64)>) {
+    let (eaten, more) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+    let burst_mb = BURST_MB.min(cap_mb);
     for _ in 0..processors() {
-        let (eaten, greedy) = (eaten.clone(), greedy.clone());
+        let (eaten, more, bursts) = (eaten.clone(), more.clone(), bursts.clone());
+        let new = |mb: usize| {
+            // Different contents, so that Windows can neither share nor squeeze them well.
+            let mut b = Block::new(mb << 20)?;
+            let mut r = Rng::new(qpc() as u64);
+            b.bytes().chunks_mut(8).for_each(|c| c.copy_from_slice(&r.next().to_le_bytes()));
+            Some(b)
+        };
         std::thread::spawn(move || {
-            let mut mine: Vec<Block> = Vec::new();
+            let in_burst = || bursts.iter().any(|(from, to)| (*from..*to).contains(&qpc()));
+            let (mut mine, mut extra): (Vec<Block>, Vec<Block>) = (Vec::new(), Vec::new());
+            let mut full = false;
             loop {
-                // 64 MB at a time, until almost nothing is left; more again when some comes free.
-                if memory_mb().1 > 150 && eaten.load(Ordering::Relaxed) + 64 <= cap_mb {
-                    eaten.fetch_add(64, Ordering::Relaxed);
-                    let Some(mut b) = Block::new(64 << 20) else {
-                        sleep_ms(200);
-                        continue;
-                    };
-                    // Different contents, so that Windows can neither share nor squeeze them well.
-                    let mut r = Rng::new(mine.len() as u64 ^ qpc() as u64);
-                    b.bytes().chunks_mut(8).for_each(|c| c.copy_from_slice(&r.next().to_le_bytes()));
-                    mine.push(b);
-                } else {
-                    for b in &mut mine {
-                        if !greedy.iter().any(|(from, to)| (*from..*to).contains(&qpc())) {
-                            break;
-                        }
-                        b.bytes().iter_mut().step_by(4096).for_each(|x| *x = x.wrapping_add(1));
-                    }
-                    sleep_ms(20);
+                let burst = in_burst();
+                if !burst && !extra.is_empty() {
+                    extra.clear();
+                    more.store(0, Ordering::Relaxed);
                 }
+                if burst && more.load(Ordering::Relaxed) + 16 <= burst_mb {
+                    more.fetch_add(16, Ordering::Relaxed);
+                    extra.extend(new(16));
+                    continue;
+                }
+                full |= memory_mb().1 <= LEFT_MB || eaten.load(Ordering::Relaxed) + 64 > cap_mb;
+                if !full && !burst {
+                    eaten.fetch_add(64, Ordering::Relaxed);
+                    mine.extend(new(64));
+                    continue;
+                }
+                // Uses every page again. Stops at once when the time is over: a page that has gone
+                // to the disk costs a thousand times as much.
+                'all: for b in mine.iter_mut().chain(&mut extra) {
+                    for piece in b.bytes().chunks_mut(1 << 20) {
+                        piece.iter_mut().step_by(4096).for_each(|x| *x = x.wrapping_add(1));
+                        if burst && !in_burst() {
+                            break 'all;
+                        }
+                    }
+                }
+                sleep_ms(if burst { 5 } else { 300 });
             }
         });
     }

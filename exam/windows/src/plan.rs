@@ -6,6 +6,8 @@ use crate::rng::Rng;
 /// The culprit starts at a planned moment; those in the middle of a chain follow after `LEAD_MS`,
 /// the victim after twice that. So the trap is always shut before the victim walks into it.
 pub const LEAD_MS: u32 = 40;
+/// The memory culprit needs this long before the stall to drive the victim's memory to the disk.
+pub const PRESSURE_MS: u32 = 3_000;
 /// A silence of the victim this long is a stall; anything shorter is not.
 pub const STALL_MS: f64 = 100.0;
 
@@ -80,7 +82,7 @@ impl Cause {
             Cause::HungWindow => "the victim sends a message to another program's window, which does not answer",
             Cause::Chain2 => "the victim waits for a program that waits for the culprit",
             Cause::Chain3 => "the victim waits for a program that waits for a program that waits for the culprit",
-            Cause::Memory => "another program eats nearly all memory; the victim's own memory went to disk",
+            Cause::Memory => "another program takes more memory than there is; the victim's own memory went to disk",
             Cause::OwnWork => "the victim itself calculates for too long",
             Cause::OwnWait => "the victim waits for its own second thread",
             Cause::SlowNet => "the victim waits for a slow network answer from another program on this computer",
