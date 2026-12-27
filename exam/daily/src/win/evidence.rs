@@ -3,6 +3,7 @@
 //! * the sampler: Windows' own table of all threads ten times a second while a window is silent (did the frozen thread run,
 //!   want to run, or wait? who used the processors?) and Windows' own wait chains (who has what it waits for?).
 use super::sys::*;
+use super::view::{BUSY, CLASS, LAST};
 use crate::judge::Evidence;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicIsize, Ordering::Relaxed};
@@ -17,6 +18,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 pub struct Gap {
     pub w: Window,
     pub from: i64,
+    /// The key of its evidence.
+    asked: i64,
     pub to: i64,
     /// Since when nobody had touched mouse or keyboard when the silence began.
     pub input_ago_ms: u32,
@@ -34,13 +37,20 @@ struct Shared {
     seen: Mutex<HashMap<i64, Evidence>>,
     /// The watcher itself was not woken in time: from, to.
     late: Mutex<Vec<(i64, i64)>>,
+    /// Which programs were there from when to when.
+    alive: Mutex<HashMap<String, Vec<(i64, i64)>>>,
     stop: AtomicBool,
 }
 pub struct Watch(Arc<Shared>);
+pub struct Seen {
+    pub gaps: Vec<Gap>,
+    pub late: Vec<(i64, i64)>,
+    pub alive: HashMap<String, Vec<(i64, i64)>>,
+}
 
 impl Watch {
     pub fn new() -> Watch {
-        let s = Arc::new(Shared { open: 0.into(), asked: 0.into(), gaps: Mutex::new(vec![]), seen: Mutex::new(HashMap::new()), late: Mutex::new(vec![]), stop: false.into() });
+        let s = Arc::new(Shared { open: 0.into(), asked: 0.into(), gaps: Mutex::new(vec![]), seen: Mutex::new(HashMap::new()), late: Mutex::new(vec![]), alive: Mutex::default(), stop: false.into() });
         let t = s.clone();
         std::thread::spawn(move || watcher(&t));
         let t = s.clone();
@@ -54,25 +64,26 @@ impl Watch {
             t => ms(qpc() - t),
         }
     }
-    pub fn stop(&self) -> (Vec<Gap>, Vec<(i64, i64)>) {
+    pub fn stop(&self) -> Seen {
         self.0.stop.store(true, Relaxed);
         sleep(700);
         let mut g = self.0.gaps.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let seen = self.0.seen.lock().unwrap_or_else(|e| e.into_inner());
         for x in &mut g {
-            if let Some(e) = seen.get(&x.from) {
+            if let Some(e) = seen.get(&x.asked) {
                 x.evidence = e.clone();
             }
         }
-        (g, self.0.late.lock().unwrap_or_else(|e| e.into_inner()).clone())
+        Seen { gaps: g, late: self.0.late.lock().unwrap_or_else(|e| e.into_inner()).clone(), alive: std::mem::take(&mut *self.0.alive.lock().unwrap_or_else(|e| e.into_inner())) }
     }
 }
 
 fn watcher(s: &Shared) {
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+    let (busy, last_from, last_to) = (wide(BUSY), wide(LAST[0]), wide(LAST[1]));
     let mut last = qpc();
     while !s.stop.load(Relaxed) {
-        sleep(15);
+        sleep(20);
         let now = qpc();
         if ms(now - last) > 150.0 {
             s.late.lock().unwrap_or_else(|e| e.into_inner()).push((last, now));
@@ -83,16 +94,32 @@ fn watcher(s: &Shared) {
             continue;
         }
         let ago = input_ago();
-        let from = qpc();
+        let h = w.hwnd as HWND;
+        // Our own small program says itself that it is busy: no need to wake it with a question. Any other has to be asked.
+        let says = unsafe { GetPropW(h, busy.as_ptr()) } as i64;
+        let mut from = if says != 0 { says } else { qpc() };
         s.asked.store(w.hwnd, Relaxed);
         s.open.store(from, Relaxed);
-        let mut r = 0;
-        unsafe { SendMessageTimeoutW(w.hwnd as HWND, WM_NULL, 0, 0, SMTO_NORMAL, 90_000, &mut r) };
+        let to = if says != 0 {
+            while unsafe { GetPropW(h, busy.as_ptr()) } as i64 == says && !s.stop.load(Relaxed) {
+                sleep(5);
+            }
+            let end = unsafe { [&last_from, &last_to].map(|n| GetPropW(h, n.as_ptr()) as i64) };
+            if end[0] == says { end[1] } else { qpc() } // or it was ended in the middle of its work
+        } else {
+            let mut r = 0;
+            unsafe { SendMessageTimeoutW(h, WM_NULL, 0, 0, SMTO_NORMAL, 90_000, &mut r) };
+            qpc()
+        };
+        let asked = from;
+        if says == 0 && ms(to - from) >= 100.0 && class_of(h) == CLASS {
+            from = from.min(unsafe { GetPropW(h, last_from.as_ptr()) } as i64).max(from - freq() / 10);
+        }
         s.open.store(0, Relaxed);
-        let to = qpc();
-        last = to;
+        last = qpc();
         if ms(to - from) >= 100.0 {
-            s.gaps.lock().unwrap_or_else(|e| e.into_inner()).push(Gap { w, from, to, input_ago_ms: ago, name: name_of(w.pid), age_ms: age_of(w.pid).saturating_sub(ms(qpc() - from) as u64), evidence: Evidence::default() });
+            let mut all = s.gaps.lock().unwrap_or_else(|e| e.into_inner());
+            all.push(Gap { w, from, asked, to, input_ago_ms: ago, name: name_of(w.pid), age_ms: age_of(w.pid).saturating_sub(ms(qpc() - from) as u64), evidence: Evidence::default() });
         }
     }
 }
@@ -176,6 +203,20 @@ fn wait_chain(session: *const core::ffi::c_void, tid: u32) -> (String, Option<St
     (words.join(" > "), if words.len() > 1 { end } else { None })
 }
 
+/// Notes who is there. Somebody seen twice within three seconds was there all the time between.
+fn register(s: &Shared, t: &Table) {
+    let mut all = s.alive.lock().unwrap_or_else(|e| e.into_inner());
+    for (name, _, _) in t.programs.values() {
+        match all.get_mut(name) {
+            Some(v) => match v.last_mut() {
+                Some(l) if ms(t.at - l.1) < 3_000.0 => l.1 = t.at,
+                _ => v.push((t.at, t.at)),
+            },
+            None => drop(all.insert(name.clone(), vec![(t.at, t.at)])),
+        }
+    }
+}
+
 fn sampler(s: &Shared) {
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
     let session = unsafe { OpenThreadWaitChainSession(0, None) };
@@ -189,6 +230,7 @@ fn sampler(s: &Shared) {
             quiet += 1;
             if quiet % 12 == 0 {
                 before = table(&mut buffer, owner(s.asked.load(Relaxed) as HWND).tid);
+                before.iter().for_each(|t| register(s, t));
             }
             continue;
         }
@@ -197,6 +239,7 @@ fn sampler(s: &Shared) {
         let (mut samples, mut chain, mut states): (Vec<Table>, (String, Option<String>), HashMap<String, usize>) = (vec![], Default::default(), HashMap::new());
         while s.open.load(Relaxed) == from {
             if let Some(t) = table(&mut buffer, w.tid) {
+                register(s, &t);
                 if let Some((_, state, reason)) = t.thread {
                     let word = match state {
                         2 => "running",

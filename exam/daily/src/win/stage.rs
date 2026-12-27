@@ -5,11 +5,13 @@ use super::crew::Crew;
 use super::evidence::Watch;
 use super::play::{say, Player, DOING, FULL};
 use super::sys::*;
-use crate::day::{self, Person};
+use crate::day;
 use crate::json::Json;
-use crate::judge::{said, Silence};
-use crate::report::{Cost, Day as Paper, Seen};
+use crate::judge::{said, Silence, Truth};
+use crate::life::Life;
+use crate::report::{Cost, Day as Paper, Seen, Verdict, Weight};
 use crate::rng::Rng;
+use lagcam_face::PRODUCT;
 use std::io::Write;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -22,14 +24,11 @@ use windows_sys::Win32::Security::*;
 use windows_sys::Win32::System::Memory::*;
 use windows_sys::Win32::System::ProcessStatus::*;
 use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_RETURN};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub struct Day {
-    pub person: Person,
-    pub seed: u64,
-    /// The length of the play, and how long a day it stands for.
-    pub minutes: u64,
-    pub hours: u64,
+    pub life: Life,
     pub program: PathBuf,
     pub root: PathBuf,
 }
@@ -54,21 +53,39 @@ fn picture(path: &Path, side: u32) -> Result<(), String> {
     std::fs::write(path, b).map_err(|e| e.to_string())
 }
 
-/// The program under test, in a box that counts everything it and its helpers use.
+/// The program under test, in a box that counts everything it and its helpers use. It may be started late, paused, killed and
+/// started again: `off` says when it was not watching.
 struct Tested {
-    child: Child,
+    exe: PathBuf,
+    dir: PathBuf,
+    child: Option<Child>,
     job: Job,
-    log: PathBuf,
-    memory: Arc<Mutex<Vec<(u64, u64)>>>,
+    logs: Vec<PathBuf>,
+    off: Vec<(i64, i64)>,
+    /// Every half minute, per start.
+    weight: Vec<Vec<Weight>>,
+    own_ms: f64,
+    said_wrong: Vec<String>,
+}
+fn hub() -> HWND {
+    unsafe { FindWindowW(wide(&format!("{PRODUCT}Hub")).as_ptr(), null()) }
 }
 impl Tested {
-    fn start(exe: &Path, dir: &Path) -> Result<Tested, String> {
-        step("starting our program", 60);
-        let log = dir.join("answers.jsonl");
+    fn new(exe: &Path, dir: &Path) -> Tested {
+        Tested { exe: exe.into(), dir: dir.into(), child: None, job: Job::new(), logs: vec![], off: vec![(i64::MIN, i64::MAX)], weight: vec![], own_ms: 0.0, said_wrong: vec![] }
+    }
+    fn run(&self, log: &Path) -> Result<Child, String> {
         // As on every day: with the icon and with real notes. Only the limit on looks per hour is off, because this hour stands for many.
-        let child = Command::new(exe).args(["tray", "--no-limit", "--log"]).arg(&log).creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::inherit()).spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
-        let job = Job::new();
-        job.take(&child);
+        let c = Command::new(&self.exe).args(["tray", "--no-limit", "--log"]).arg(log).creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::inherit()).spawn().map_err(|e| format!("{}: {e}", self.exe.display()))?;
+        self.job.take(&c);
+        Ok(c)
+    }
+    fn start(&mut self) -> Result<(), String> {
+        step("starting our program", 60);
+        let log = self.dir.join(format!("answers{}.jsonl", self.logs.len()));
+        self.child = Some(self.run(&log)?);
+        self.logs.push(log.clone());
+        self.weight.push(vec![]);
         for i in 0.. {
             if std::fs::read_to_string(&log).is_ok_and(|t| t.contains("\"state\"")) {
                 break;
@@ -79,61 +96,147 @@ impl Tested {
             nudge(1, 0);
             sleep(100);
         }
-        Ok(Tested { child, job, log, memory: Arc::default() })
+        self.on();
+        Ok(())
     }
-    fn weigh(&self) {
+    fn on(&mut self) {
+        if let Some(l) = self.off.last_mut().filter(|l| l.1 == i64::MAX) {
+            l.1 = qpc() + freq(); // it needs a moment
+        }
+    }
+    /// Things that happen to it. `what` comes from the life of the person.
+    fn event(&mut self, what: &str) {
+        say(&format!("our program: {what}"));
+        match what {
+            "start" => {
+                if let Err(e) = self.start() {
+                    self.said_wrong.push(e);
+                }
+            }
+            "pause" | "resume" => {
+                if what == "pause" {
+                    self.off.push((qpc() - freq() / 2, i64::MAX));
+                }
+                // The menu of the icon, by keyboard: third entry.
+                unsafe {
+                    let w = hub();
+                    PostMessageW(w, WM_APP + 3, 0, WM_RBUTTONUP as isize);
+                    sleep(900);
+                    for k in [VK_DOWN, VK_DOWN, VK_DOWN, VK_RETURN] {
+                        PostMessageW(w, WM_KEYDOWN, usize::from(k), 0);
+                        sleep(80);
+                    }
+                }
+                sleep(1_500);
+                let records = !ps(&format!("logman query -ets | Select-String '{PRODUCT}.*Recorder'")).is_empty();
+                if records == (what == "pause") {
+                    self.said_wrong.push(format!("after '{what}' in the menu the recording {}", if records { "goes on" } else { "has not begun again" }));
+                }
+                if what == "resume" {
+                    self.on();
+                }
+            }
+            "kill" => {
+                self.off.push((qpc() - freq() / 2, i64::MAX));
+                self.own_ms += self.own_ms_now();
+                if let Some(mut c) = self.child.take() {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+            }
+            "again" => {
+                // Somebody double-clicks it a second time: the second copy must go away, the first must stay.
+                let log = self.dir.join("second.jsonl");
+                if let Ok(mut c) = self.run(&log) {
+                    let mut gone = false;
+                    for _ in 0..100 {
+                        sleep(100);
+                        if matches!(c.try_wait(), Ok(Some(_))) {
+                            gone = true;
+                            break;
+                        }
+                    }
+                    if !gone {
+                        self.said_wrong.push("a second copy stayed for 10 s".into());
+                        let _ = c.kill();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    fn weigh(&mut self, start: i64) {
         use std::os::windows::io::AsRawHandle;
+        let (Some(c), Some(list)) = (&self.child, self.weight.last_mut()) else { return };
+        if list.last().is_some_and(|w| ms(qpc() - start) - w.at < 20_000.0) {
+            return;
+        }
         unsafe {
+            let h = c.as_raw_handle();
             let mut m: PROCESS_MEMORY_COUNTERS_EX = std::mem::zeroed();
             m.cb = std::mem::size_of_val(&m) as u32;
-            if GetProcessMemoryInfo(self.child.as_raw_handle(), (&raw mut m).cast(), m.cb) != 0 {
-                self.memory.lock().unwrap_or_else(|e| e.into_inner()).push((m.PrivateUsage as u64 >> 10, m.WorkingSetSize as u64 >> 10));
+            let mut handles = 0;
+            if GetProcessMemoryInfo(h, (&raw mut m).cast(), m.cb) != 0 && GetProcessHandleCount(h, &mut handles) != 0 {
+                list.push(Weight { at: ms(qpc() - start), private_kb: m.PrivateUsage as u64 >> 10, working_kb: m.WorkingSetSize as u64 >> 10, handles, drawings: GetGuiResources(h, 0) + GetGuiResources(h, 1) });
             }
         }
     }
-    fn own_ms(&self) -> f64 {
+    fn own_ms_now(&self) -> f64 {
         use std::os::windows::io::AsRawHandle;
+        let Some(c) = &self.child else { return 0.0 };
         unsafe {
             let mut t: [FILETIME; 4] = std::mem::zeroed();
-            let [a, b, c, d] = &mut t;
-            GetProcessTimes(self.child.as_raw_handle(), a, b, c, d);
+            let [a, b, k, u] = &mut t;
+            GetProcessTimes(c.as_raw_handle(), a, b, k, u);
             let n = |f: &FILETIME| (u64::from(f.dwHighDateTime) << 32 | u64::from(f.dwLowDateTime)) as f64 / 10_000.0;
             n(&t[2]) + n(&t[3])
         }
     }
-    fn stop(mut self, trouble: &mut Vec<String>) -> (Vec<Json>, Cost) {
+    /// Ends it as its menu would. What it leaves behind is somebody else's trouble for ever, so look for it.
+    fn stop(&mut self, evening: i64) -> (Vec<Json>, Cost) {
         step("stopping our program", 90);
         let (all_ms, written, programs) = self.job.used();
-        let memory = self.memory.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let cost = Cost { own_ms: self.own_ms(), all_ms, written, looks: programs.saturating_sub(1), private_kb: memory.iter().map(|m| m.0).max().unwrap_or(0), working_kb: memory.iter().map(|m| m.1).max().unwrap_or(0) };
-        if let Ok(Some(s)) = self.child.try_wait() {
-            trouble.push(format!("our program had already ended: {s}"));
-        }
-        for i in 0..300 {
-            let w = unsafe { FindWindowW(wide("LagCamHub").as_ptr(), null()) };
-            if !w.is_null() && i % 50 == 0 {
-                unsafe { PostMessageW(w, WM_CLOSE, 0, 0) };
+        let max = |f: fn(&Weight) -> u64| self.weight.iter().flatten().map(f).max().unwrap_or(0);
+        let cost = Cost { own_ms: self.own_ms + self.own_ms_now(), all_ms, written, looks: programs.saturating_sub(self.logs.len() as u32), private_kb: max(|w| w.private_kb), working_kb: max(|w| w.working_kb), handles: max(|w| w.handles.into()) };
+        if let Some(mut c) = self.child.take() {
+            if let Ok(Some(s)) = c.try_wait() {
+                self.said_wrong.push(format!("it had ended by itself: {s}"));
             }
-            if let Ok(Some(s)) = self.child.try_wait() {
-                if !s.success() {
-                    trouble.push(format!("our program ended with {s}"));
+            for i in 0..200 {
+                if i % 50 == 0 {
+                    unsafe { PostMessageW(hub(), WM_CLOSE, 0, 0) };
                 }
-                break;
+                if let Ok(Some(s)) = c.try_wait() {
+                    if !s.success() {
+                        self.said_wrong.push(format!("it ended with {s}"));
+                    }
+                    break;
+                }
+                if i == 199 {
+                    self.said_wrong.push("it did not stop within 20 s".into());
+                    let _ = c.kill();
+                }
+                sleep(100);
             }
-            if i == 299 {
-                trouble.push("our program did not stop within 30 s".into());
-                let _ = self.child.kill();
-                ps("logman query -ets | select-string 'LagCam' | % { logman stop ($_.Line -split '  ')[0] -ets }");
-            }
-            sleep(100);
         }
-        (std::fs::read_to_string(&self.log).unwrap_or_default().lines().filter_map(|l| Json::parse(l).ok()).collect(), cost)
+        sleep(1_500);
+        let exe = self.exe.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let left = ps(&format!(
+            "(logman query -ets | Select-String '{PRODUCT}').Line; Get-Process '{exe}' -ErrorAction SilentlyContinue | % {{ 'still runs: ' + $_.Id }}; (Get-ChildItem C:\\Windows\\Temp -Filter '{PRODUCT}-*').FullName; Get-WinEvent -FilterHashtable @{{ LogName = 'Application'; Id = 1000, 1002; StartTime = (Get-Date).AddMilliseconds(-{}) }} -ErrorAction SilentlyContinue | ? {{ $_.Message -match '{exe}' }} | % {{ 'crash: ' + $_.Message.Split([char]10)[0] }}",
+            ms(qpc() - evening) as u64 + 3_600_000
+        ));
+        if !left.trim().is_empty() {
+            self.said_wrong.push(format!("left behind: {}", left.replace(['\r', '\n'], " ")));
+            ps(&format!("logman query -ets | Select-String '{PRODUCT}' | % {{ logman stop ($_.Line -split '  ')[0] -ets }}; Remove-Item -Recurse -Force C:\\Windows\\Temp\\{PRODUCT}-*"));
+        }
+        let lines = self.logs.iter().flat_map(|l| std::fs::read_to_string(l).unwrap_or_default().lines().filter_map(|l| Json::parse(l).ok()).collect::<Vec<_>>()).collect();
+        (lines, cost)
     }
 }
 
 /// Watches the corner of the screen: when did a note appear, and what was the person doing at that moment?
 fn notes(stop: Arc<AtomicBool>, out: Arc<Mutex<Vec<(i64, Seen)>>>) {
-    let class = wide("LagCamNote");
+    let class = wide(&format!("{PRODUCT}Note"));
     let mut open: Option<usize> = None;
     let mut last_front = front();
     while !stop.load(Relaxed) {
@@ -189,64 +292,129 @@ pub fn balloon(mb: usize) {
     sleep(u32::MAX);
 }
 
-/// Two processors and 4 GB, all programs that make a good start in the morning, the search indexer at work.
-fn old_computer(dir: &Path) {
-    let exe = dir.join("ramlimit.exe");
-    let _ = std::env::current_exe().map(|e| std::fs::copy(e, &exe));
-    let before = free_mb();
-    let take = before.saturating_sub(3_300);
-    say(&ps(&format!(
-        "schtasks /create /f /tn dayballoon /sc once /st 00:00 /ru SYSTEM /tr '{} balloon {take}' | Out-Null; schtasks /run /tn dayballoon | Out-Null; Set-Service WSearch -StartupType Manual; Start-Service WSearch; (Get-Service WSearch).Status",
-        exe.display()
-    )));
-    sleep(6_000);
+/// Makes this computer the one the person has. What cannot be undone by ending programs is undone in `new_again`.
+fn computer(life: &Life, dir: &Path) {
+    let old = life.old_computer();
+    let leave = if old { 3_300 } else { [0, 3_300, 1_600][usize::from(life.level("memory"))] };
+    if leave > 0 {
+        let exe = dir.join("ramlimit.exe");
+        let _ = std::env::current_exe().map(|e| std::fs::copy(e, &exe));
+        let before = free_mb();
+        ps(&format!("schtasks /create /f /tn dayballoon /sc once /st 00:00 /ru SYSTEM /tr '{} balloon {}'; schtasks /run /tn dayballoon", exe.display(), before.saturating_sub(leave)));
+        sleep(6_000);
+        say(&format!("memory: {} MB free of {before}", free_mb()));
+    }
+    if old {
+        say(&format!("search: {}", ps("Set-Service WSearch -StartupType Manual; Start-Service WSearch; (Get-Service WSearch).Status")));
+    }
+    let two = old || life.level("processors") == 1;
     unsafe {
-        SetProcessAffinityMask(GetCurrentProcess(), 0b11);
+        let mask = if two { 0b11 } else { usize::MAX >> (usize::BITS - GetActiveProcessorCount(0).clamp(1, 63)) };
+        SetProcessAffinityMask(GetCurrentProcess(), mask);
         for w in windows() {
             if let Some(h) = Handle::new(OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_INFORMATION, 0, w.pid)) {
-                SetProcessAffinityMask(h.0, 0b11);
+                SetProcessAffinityMask(h.0, mask);
             }
         }
     }
-    say(&format!("an old computer: 2 processors, {} MB free of {before}", free_mb()));
+    let room = [0u64, 400, 40][usize::from(life.level("disk"))];
+    if room > 0 {
+        say(&format!("disk: {}", ps(&format!("$f = (Get-PSDrive C).Free; fsutil file createnew C:\\dayfill.bin ($f - {room}MB) | Out-Null; [string][int]((Get-PSDrive C).Free / 1MB) + ' MB left on C:'"))));
+    }
+    if life.level("desktop") > 0 {
+        ps("$d = [Environment]::GetFolderPath('Desktop'); New-Item -Force -ItemType Directory $d | Out-Null; 1..4000 | % { [IO.File]::WriteAllText(\"$d\\day $_.txt\", 'x') }");
+    }
+    if life.level("recorder") > 0 {
+        say(&format!("another recorder: {}", ps("wpr -start CPU; if ($?) { 'runs' }")));
+    }
+    if life.level("scanner") == 1 {
+        ps("Set-MpPreference -DisableRealtimeMonitoring $true");
+    }
+    if life.level("network") > 0 {
+        let d = dir.join("links").display().to_string();
+        ps(&format!("New-Item -Force -ItemType Directory '{d}' | Out-Null; $s = New-Object -ComObject WScript.Shell; 1..12 | % {{ $l = $s.CreateShortcut(\"{d}\\old $_.lnk\"); $l.TargetPath = \"\\\\192.0.2.$_\\files\\a.exe\"; $l.IconLocation = \"\\\\192.0.2.$_\\files\\a.ico,0\"; $l.Save() }}"));
+    }
+}
+fn new_again() {
+    unsafe {
+        let mask = usize::MAX >> (usize::BITS - GetActiveProcessorCount(0).clamp(1, 63));
+        SetProcessAffinityMask(GetCurrentProcess(), mask);
+    }
+    ps("schtasks /end /tn dayballoon; schtasks /delete /f /tn dayballoon; Stop-Process -Name ramlimit -Force; Remove-Item C:\\dayfill.bin; wpr -cancel; Remove-Item ([Environment]::GetFolderPath('Desktop') + '\\day *.txt'); & 'C:\\Program Files\\Windows Defender\\MpCmdRun.exe' -Scan -Cancel; Set-MpPreference -DisableRealtimeMonitoring $false");
 }
 
 impl Day {
-    pub fn play(&self) -> Result<(), String> {
+    pub fn play(&self) -> Result<Verdict, String> {
         let started = qpc();
-        println!("== a day of the {}, seed {}, {} minutes for {} hours", self.person.key(), self.seed, self.minutes, self.hours);
-        let dir = self.root.join(format!("{}-{}", self.person.key(), self.seed));
+        let life = &self.life;
+        println!("== {}: {}", life.name(), life.words());
+        println!("LIFE {}", life.text());
+        // Folder names in the person's own script, too.
+        let place = ["", "用户", "Пользователь", "مستخدم"][usize::from(life.level("names"))];
+        let dir = self.root.join(format!("{}{place}", life.name()));
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         self.morning(&dir)?;
-        let tested = Tested::start(&self.program, &dir)?;
-        if self.person == Person::Parent {
-            old_computer(&dir);
+        step("the computer", 240);
+        new_again();
+        // Every person is a new user with a day of his own.
+        let settings = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join(PRODUCT);
+        let _ = std::fs::remove_dir_all(&settings);
+        if life.word("ours") == "in Chinese" {
+            let _ = std::fs::create_dir_all(&settings).and_then(|()| std::fs::write(settings.join("settings.txt"), "lang=zh\n"));
         }
+        let mut tested = Tested::new(&self.program, &dir);
+        let total = life.minutes * 60_000;
+        let events: Vec<(u64, &str)> = match life.word("ours") {
+            "started late" => vec![(total / 6, "start")],
+            "paused and resumed" => vec![(total * 3 / 10, "pause"), (total / 2, "resume")],
+            "killed and started again" => vec![(total * 4 / 10, "kill"), (total * 4 / 10 + 5_000, "start")],
+            "started twice" => vec![(total * 3 / 10, "again")],
+            _ => vec![],
+        };
+        if events.first().is_none_or(|e| e.1 != "start") {
+            tested.start()?;
+        }
+        computer(life, &dir);
         let job = Job::new();
         step("starting the household programs", 90);
-        let crew = Crew::start(&dir, self.seed, &job)?;
+        let noise = if life.fixed.is_some() { 4 } else { [4, 0, 9][usize::from(life.level("background"))] };
+        let crew = Crew::start(&dir, life.seed, usize::from(life.level("names")), noise, &job)?;
         say(&format!("cast: {}", crew.list()));
         let watch = Watch::new();
         let (stop, seen) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(vec![])));
         let t = (stop.clone(), seen.clone());
         std::thread::spawn(move || notes(t.0, t.1));
 
-        let plants = day::plants(self.person, self.seed, self.minutes);
-        let mut habits = Rng::new(self.seed, "habits");
-        let mut p = Player::new(self.person, self.seed, &dir, crew, job);
+        let (plants, all_habits) = (life.plants(), life.habits());
+        let mut habits = Rng::new(life.seed, "habits");
+        let scans = life.level("scanner") == 2;
+        let mut p = Player::new(life.clone(), &dir, crew, job);
         let start = qpc();
-        let end = start + self.minutes as i64 * 60 * freq();
-        let (mut due, mut last) = (plants.iter().peekable(), "");
+        let end = start + total as i64 * freq() / 1000;
+        let (mut due, mut last, mut events) = (plants.iter().peekable(), "", events.into_iter().peekable());
+        if life.level("breaks") > 0 {
+            say("a long break is planned");
+        }
+        let long_break = total / 2;
+        let mut rested = life.level("breaks") == 0 || life.minutes < 8;
         p.book();
         while qpc() < end {
-            tested.weigh();
-            if let Some(x) = due.next_if(|x| ms(qpc() - start) >= x.at_ms as f64) {
-                p.trouble(x, &watch);
+            let now = ms(qpc() - start);
+            tested.weigh(start);
+            if let Some((_, what)) = events.next_if(|e| now >= e.0 as f64) {
+                tested.event(what);
+            }
+            if scans && p.side.active() == 0 {
+                p.scan();
+            }
+            if let Some((i, x)) = due.next_if(|x| now >= x.1.at_ms as f64) {
+                p.trouble(*i, x, &watch);
                 if day::needs_window(x.kind) {
                     continue;
                 }
             }
-            let next = day::next(self.person, &mut habits, last);
+            let next = if !rested && now >= long_break as f64 { "long-break" } else { day::next(&all_habits, &mut habits, last) };
+            rested |= next == "long-break";
             // Nobody feels a freeze while he is away: trouble that is due waits until he is back.
             let next = if next == "coffee" && p.planted.last().is_some_and(|x| qpc() < x.to) { "read" } else { next };
             p.activity(next);
@@ -258,7 +426,7 @@ impl Day {
         sleep(3_500); // the last verdict may still be on its way
         stop.store(true, Relaxed);
         let left = due.count();
-        let (gaps, late) = watch.stop();
+        let look = watch.stop();
         let mut trouble = std::mem::take(&mut p.trouble);
         let gone = p.crew.gone();
         if !gone.is_empty() {
@@ -267,25 +435,37 @@ impl Day {
         if left > 0 {
             trouble.push(format!("no time left for {left} known freezes"));
         }
-        let (log, cost) = tested.stop(&mut trouble);
-        let births: Vec<(i64, String)> = std::mem::take(&mut p.diary);
+        for (_, what) in events {
+            tested.event(what);
+        }
+        let (log, cost) = tested.stop(start);
+        let diary: Vec<(i64, String)> = std::mem::take(&mut p.diary);
         let planted = std::mem::take(&mut p.planted);
         p.side.kill();
         p.job.kill();
         drop(p);
+        step("cleaning the computer", 200);
+        new_again();
 
         // ---- the two lists on one clock ----
-        let clock = |q: i64| ms(q - start);
-        let doing = |q: i64| births.iter().rev().find(|d| d.0 <= q).map_or(String::new(), |d| d.1.clone());
+        let clock = |q: i64| ms(q.saturating_sub(start));
+        let doing = |q: i64| diary.iter().rev().find(|d| d.0 <= q).map_or(String::new(), |d| d.1.clone());
         let mut silences: Vec<Silence> = vec![];
-        for g in &gaps {
+        for g in &look.gaps {
             if g.from < start || g.from > end {
                 continue;
             }
-            let truth = planted.iter().find(|x| match x.pid {
+            // More than one trouble at the same moment: each of them may be named.
+            let mut truth: Option<Truth> = None;
+            for x in planted.iter().filter(|x| match x.pid {
                 Some(pid) => pid == g.w.pid && g.to > x.from && g.from < x.to,
                 None => g.to > x.from && g.from >= x.from - freq() / 10 && g.from < x.to,
-            });
+            }) {
+                match &mut truth {
+                    None => truth = Some(Truth { index: x.index, ..x.truth.clone() }),
+                    Some(t) => t.right.extend(x.truth.right.iter().cloned()),
+                }
+            }
             silences.push(Silence {
                 pid: i64::from(g.w.pid),
                 name: g.name.clone(),
@@ -294,40 +474,52 @@ impl Day {
                 doing: doing(g.from),
                 present: g.input_ago_ms < 20_000,
                 starting: g.age_ms < 10_000,
-                truth: truth.map(|t| t.truth.clone()),
+                unwatched: tested.off.iter().any(|o| g.from < o.1 && g.to > o.0),
+                truth,
                 evidence: g.evidence.clone(),
             });
         }
         let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
-        births.iter().for_each(|d| *counts.entry(d.1.clone()).or_default() += 1);
+        diary.iter().for_each(|d| *counts.entry(d.1.clone()).or_default() += 1);
+        let ours = [self.program.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default(), format!("{}.exe", PRODUCT.to_lowercase())];
         let paper = Paper {
-            title: format!("{} {}", self.person.key(), self.seed),
+            title: life.name(),
             minutes: ms(end - start) / 60_000.0,
-            hours: self.hours as f64,
+            // The four people of the first round live 8 hours in 45 minutes; the others live their minutes.
+            hours: if life.fixed.is_some() { 8.0 } else { ms(end - start) / 3_600_000.0 },
             silences,
             said: log.iter().filter(|j| j.get("t").str() == "stall").map(|j| said(j, clock)).collect(),
             skipped: log.iter().filter(|j| j.get("t").str() == "skip").map(|j| (j.get("victim").get("pid").int(), clock(j.get("from_qpc").int()), clock(j.get("to_qpc").int()), j.get("why").str().to_string())).collect(),
             seen: seen.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(t, s)| Seen { at: clock(*t), ..s.clone() }).collect(),
-            planted: planted.iter().map(|x| (x.truth.kind.clone(), clock(x.from), clock(x.to))).collect(),
+            planted: planted.iter().map(|x| (x.index, x.truth.kind.clone(), clock(x.from), clock(x.to), x.hold_ms)).collect(),
             activities: counts.iter().map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", "),
             errors: log.iter().filter(|j| j.get("t").str() == "error").map(|j| format!("our program: {}", j.get("text").str())).chain(trouble).collect(),
-            late: late.iter().map(|(a, b)| ms(b - a)).collect(),
+            late: look.late.iter().map(|(a, b)| ms(b - a)).collect(),
             cost,
+            ours: ours.to_vec(),
+            alive: look.alive.into_iter().map(|(n, v)| (n, v.into_iter().map(|(a, b)| (clock(a), clock(b))).collect())).collect(),
+            off: tested.off.iter().map(|o| (clock(o.0), clock(o.1))).collect(),
+            weight: std::mem::take(&mut tested.weight),
+            said_wrong: std::mem::take(&mut tested.said_wrong),
         };
-        paper.print();
+        let verdict = paper.print();
         println!("== took {:.1} minutes", ms(qpc() - started) / 60_000.0);
         let _ = std::io::stdout().flush();
-        Ok(())
+        Ok(verdict)
     }
 
     /// Everything the person has on the computer already.
     fn morning(&self, dir: &Path) -> Result<(), String> {
         step("making files", 500);
         let f = |n: &str| dir.join(n);
+        if f("ready").exists() {
+            return Ok(()); // the same person again
+        }
         let w = |n: &str, t: String| std::fs::write(dir.join(n), t).map_err(|e| format!("{n}: {e}"));
-        random_file(&f("records.bin"), 900, self.seed)?;
-        random_file(&f("flood.bin"), 400, self.seed + 1)?;
-        random_file(&f("report.bin"), 260, self.seed + 2)?;
+        let seed = self.life.seed;
+        random_file(&f("records.bin"), 900, seed)?;
+        random_file(&f("flood.bin"), 400, seed + 1)?;
+        random_file(&f("report.bin"), 260, seed + 2)?;
         w("shared.dat", "shared".into())?;
         w("told.txt", "cpu 5".into())?;
         w("notes.txt", "Notes\r\n".into())?;
@@ -350,6 +542,6 @@ impl Day {
         } else {
             say("no office on this computer");
         }
-        Ok(())
+        std::fs::write(f("ready"), "").map_err(|e| e.to_string())
     }
 }

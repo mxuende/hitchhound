@@ -4,6 +4,7 @@ use super::evidence::Watch;
 use super::sys::*;
 use super::{view, web};
 use crate::day::{self, Person, Plant};
+use crate::life::Life;
 use crate::judge::Truth;
 use crate::rng::Rng;
 use std::collections::HashMap;
@@ -19,6 +20,9 @@ pub static DOING: Mutex<String> = Mutex::new(String::new());
 
 /// A freeze we caused: whose window (none = whatever is in front) and in which time.
 pub struct Planted {
+    /// Its number in the day of this person.
+    pub index: usize,
+    pub hold_ms: u64,
     pub truth: Truth,
     pub pid: Option<u32>,
     pub from: i64,
@@ -26,7 +30,7 @@ pub struct Planted {
 }
 
 pub struct Player {
-    pub person: Person,
+    pub life: Life,
     pub r: Rng,
     pub dir: PathBuf,
     pub crew: Crew,
@@ -54,29 +58,38 @@ const SAYINGS: &[&str] = &[
 ];
 
 impl Player {
-    pub fn new(person: Person, seed: u64, dir: &Path, crew: Crew, job: Job) -> Player {
+    pub fn new(life: Life, dir: &Path, crew: Crew, job: Job) -> Player {
         let office = [r"C:\Program Files\LibreOffice\program\soffice.exe"].into_iter().find(|p| Path::new(p).exists()).map(str::to_string);
-        Player { person, r: Rng::new(seed, "person"), dir: dir.into(), crew, job, side: Job::new(), windows: HashMap::new(), planted: vec![], diary: vec![], trouble: vec![], office, n: 0 }
+        Player { r: Rng::new(life.seed, "person"), life, dir: dir.into(), crew, job, side: Job::new(), windows: HashMap::new(), planted: vec![], diary: vec![], trouble: vec![], office, n: 0 }
     }
     fn path(&self, f: &str) -> String {
         self.dir.join(f).display().to_string()
     }
     fn browser(&self) -> (&'static str, &'static str) {
-        if matches!(self.person, Person::Office | Person::Parent) { (EDGE, "msedge.exe") } else { (CHROME, "chrome.exe") }
+        let edge = match (self.life.fixed, self.life.level("browser")) {
+            (Some(p), _) => matches!(p, Person::Office | Person::Parent),
+            (None, 2) => self.n % 2 == 0,
+            (None, b) => b == 0,
+        };
+        if edge { (EDGE, "msedge.exe") } else { (CHROME, "chrome.exe") }
     }
 
     // ---- hands and eyes ----------------------------------------------------------------
 
     /// Reads, thinks, looks around: some movement of the mouse, sometimes none for a while.
     pub fn think(&mut self, a: u64, b: u64) {
-        let until = qpc() + self.r.skewed(a, b) as i64 * freq() / 1000;
+        let pace = [100, 35, 180][usize::from(self.life.level("pace"))];
+        let until = qpc() + (self.r.skewed(a, b) * pace / 100) as i64 * freq() / 1000;
         while qpc() < until {
-            if self.r.chance(30) {
+            if self.mouse() && self.r.chance(30) {
                 nudge(self.r.range(0, 60) as i32 - 30, self.r.range(0, 40) as i32 - 20);
             }
             let left = ms((until - qpc()).max(0)) as u64 + 1;
             sleep(self.r.range(150, 900).min(left) as u32);
         }
+    }
+    fn mouse(&self) -> bool {
+        self.life.level("keys") == 0
     }
     fn write(&mut self, sentences: u64) {
         for _ in 0..sentences {
@@ -87,6 +100,13 @@ impl Player {
     }
     fn look_around(&mut self, w: &Window, turns: u64) {
         for _ in 0..turns {
+            if !self.mouse() {
+                for _ in 0..self.r.range(1, 4) {
+                    press(&[*self.r.pick(&[VK_NEXT, VK_NEXT, VK_DOWN, VK_UP, VK_PRIOR])]);
+                    self.think(300, 2_500);
+                }
+                continue;
+            }
             let (x, y) = (self.r.range(25, 70) as f64 / 100.0, self.r.range(35, 75) as f64 / 100.0);
             point_at(w, x, y);
             for _ in 0..self.r.range(1, 6) {
@@ -120,10 +140,32 @@ impl Player {
             self.trouble.push(format!("{key}: no window of {exe} appeared"));
             return None;
         };
+        self.arrange(&w);
         to_front(&w);
         self.windows.insert(key.into(), (w, qpc()));
         self.think(800, 3_000);
+        self.tidy(key);
         Some(w)
+    }
+    fn arrange(&mut self, w: &Window) {
+        unsafe {
+            match self.life.level("layout") {
+                1 => drop(ShowWindow(w.hwnd as _, SW_MAXIMIZE)),
+                2 => {
+                    let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) - 50);
+                    SetWindowPos(w.hwnd as _, std::ptr::null_mut(), if self.windows.len() % 2 == 0 { 0 } else { sw / 2 }, 0, sw / 2, sh, SWP_NOZORDER | SWP_ASYNCWINDOWPOS);
+                }
+                _ => {}
+            }
+        }
+    }
+    /// Tidy people close what they do not need any more.
+    fn tidy(&mut self, but: &str) {
+        self.windows.retain(|_, (w, _)| alive(w));
+        while self.life.fixed.is_none() && self.life.level("windows") == 0 && self.windows.len() > 4 {
+            let Some(k) = self.windows.iter().filter(|(k, _)| *k != but && *k != "book").min_by_key(|(_, x)| x.1).map(|(k, _)| k.clone()) else { return };
+            self.shut(&k);
+        }
     }
     fn shut(&mut self, key: &str) {
         if let Some((w, _)) = self.windows.remove(key) {
@@ -133,6 +175,9 @@ impl Player {
     }
     /// Uses the window until it is `seconds` old: our program leaves out programs that are still starting.
     fn until_old(&mut self, key: &str, seconds: f64) {
+        if self.life.fixed.is_none() {
+            return;
+        }
         while self.windows.get(key).is_some_and(|(_, t)| ms(qpc() - t) < seconds * 1000.0) {
             self.think(400, 1500);
         }
@@ -148,7 +193,11 @@ impl Player {
     }
     fn tabs(&mut self) -> Option<Window> {
         let many: Vec<String> = ["mail", "news", "article", "sheet", "news", "article", "news", "sheet", "article", "news", "mail", "article"].iter().map(|k| self.url(k)).collect();
-        let n = if self.person == Person::Office { 12 } else { 7 };
+        let n = match (self.life.fixed, self.life.level("tabs")) {
+            (Some(Person::Office), _) | (None, 2) => 12,
+            (None, 1) => 1,
+            _ => 7,
+        };
         self.browse("tabs", &many[..n])
     }
     /// Types an address into the browser that is in front.
@@ -162,7 +211,7 @@ impl Player {
         press(&[VK_RETURN]);
         self.think(800, 3_000);
     }
-    pub fn book(&mut self) -> Option<Window> {
+    fn book_line(&self) -> String {
         let name = self.crew.book.clone();
         let c = &self.crew;
         let (d, net) = (self.dir.display().to_string(), "192.0.2.#");
@@ -182,8 +231,10 @@ impl Player {
             format!("fetch|{net}|2500"),
             format!(r"insist|{d}\report.bin"),
         ];
-        let line = format!("\"{}\" view {name} {}", self.crew.exe(&name), works.iter().map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(" "));
-        let exe = format!("{}.exe", name.to_lowercase());
+        format!("\"{}\" view {name} {}", self.crew.exe(&name), works.iter().map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(" "))
+    }
+    pub fn book(&mut self) -> Option<Window> {
+        let (line, exe) = (self.book_line(), format!("{}.exe", self.crew.book.to_lowercase()));
         self.window("book", &line, &exe, view::CLASS)
     }
     fn notes(&mut self) -> Option<Window> {
@@ -208,6 +259,9 @@ impl Player {
         *DOING.lock().unwrap_or_else(|e| e.into_inner()) = name.into();
         step(name, 420);
         let zip_dir = self.path(&format!("out{}", self.n));
+        if self.life.level("together") == 1 && self.r.chance(45) {
+            self.several();
+        }
         match name {
             "tabs" => {
                 let Some(w) = self.tabs() else { return };
@@ -321,6 +375,18 @@ impl Player {
                 press(&[VK_CONTROL, b'S' as u16]);
                 self.think(500, 3_000);
             }
+            "desktop" => {
+                press(&[VK_LWIN, b'D' as u16]);
+                self.think(600, 2_000);
+                for _ in 0..self.r.range(4, 9) {
+                    press(&[*self.r.pick(&[VK_F5, VK_DOWN, VK_RIGHT, VK_END, VK_HOME])]);
+                    self.think(300, 2_500);
+                }
+            }
+            "dead-links" => {
+                let p = self.path("links");
+                self.folder(&p);
+            }
             "folders" => {
                 let p = *self.r.pick(&[r"C:\Windows\System32", r"C:\Program Files", r"C:\Users", r"C:\Windows\WinSxS", ""]);
                 let p = if p.is_empty() { self.path("many") } else { p.into() };
@@ -382,6 +448,14 @@ impl Player {
                     self.write(1);
                 }
             }
+            "long-break" => {
+                sleep(325_000);
+                nudge(20, 10);
+            }
+            "coffee" if self.life.fixed.is_none() => {
+                sleep(self.r.range(12_000, 40_000) as u32);
+                nudge(20, 10);
+            }
             "coffee" => {
                 // Nobody there. Once a day long enough for the program to stop watching.
                 let long = self.r.chance(25);
@@ -394,21 +468,67 @@ impl Player {
     fn activity_quietly(&mut self, name: &'static str) {
         self.activity(name);
     }
+    /// The virus scanner goes through everything.
+    pub fn scan(&mut self) {
+        let line = format!("\"C:\\Program Files\\Windows Defender\\MpCmdRun.exe\" -Scan -ScanType 3 -DisableRemediation -File {}", self.dir.display());
+        self.aside(&line, None);
+    }
+    /// Several things at the same moment, as after coming home or in a hurry.
+    fn several(&mut self) {
+        let (d, n) = (self.dir.display().to_string(), self.n);
+        let mut all = vec![
+            format!("{ZIP} a -mx3 {d}\\side{n}.7z {d}\\many"),
+            format!("robocopy.exe {d}\\many {d}\\copy{n} /E /MT:8 /NFL /NDL"),
+            format!("git.exe clone -q --no-local {d}\\src {d}\\clone{n}"),
+            format!("\"C:\\Program Files\\Windows Defender\\MpCmdRun.exe\" -Scan -ScanType 3 -DisableRemediation -File {d}\\many"),
+            format!("{ZIP} x -y -o{d}\\side{n} {d}\\many.7z"),
+        ];
+        self.r.shuffle(&mut all);
+        // Not without end: what is still at work from before counts.
+        for line in all.iter().take(self.r.range(2, 3) as usize) {
+            if self.side.active() < 6 {
+                self.aside(line, None);
+            }
+        }
+    }
+    /// Opens a folder as people do: Windows key and E, then the address. Explorer has been running since the morning.
+    fn open_folder(&mut self, path: &str) -> Option<Window> {
+        let before = windows();
+        press(&[VK_LWIN, b'E' as u16]);
+        let w = new_window(&before, |w| class_of(w.hwnd as _).starts_with("CabinetWClass"), 12)?;
+        self.arrange(&w);
+        to_front(&w);
+        self.think(400, 1_200);
+        press(&[VK_CONTROL, b'L' as u16]);
+        sleep(400);
+        typing(path);
+        press(&[VK_RETURN]);
+        self.windows.insert(format!("folder {}", self.n), (w, qpc()));
+        self.think(500, 2_000);
+        Some(w)
+    }
     fn folder(&mut self, path: &str) {
         let key = format!("folder {}", self.n);
-        if self.window(&key, &format!("explorer.exe {path}"), "explorer.exe", "CabinetWClass").is_some() {
+        let there = match self.life.fixed {
+            Some(_) => self.window(&key, &format!("explorer.exe {path}"), "explorer.exe", "CabinetWClass"),
+            None => self.open_folder(path).or_else(|| self.window(&key, &format!("explorer.exe {path}"), "explorer.exe", "CabinetWClass")),
+        };
+        if there.is_some() {
             for _ in 0..self.r.range(6, 16) {
                 press(&[*self.r.pick(&[VK_DOWN, VK_DOWN, VK_NEXT, VK_UP, VK_END, VK_F5])]);
                 self.think(150, 1_800);
             }
-            self.shut(&key);
+            if self.life.level("windows") == 0 {
+                self.shut(&key);
+            }
         }
     }
 
     // ---- known freezes -----------------------------------------------------------------------
 
     /// Lets it happen. `watch` tells when the window answers again.
-    pub fn trouble(&mut self, p: &Plant, watch: &Watch) {
+    pub fn trouble(&mut self, index: usize, p: &Plant, watch: &Watch) {
+        let (index, hold_ms) = (index, p.hold_ms);
         self.diary.push((qpc(), format!("trouble: {}", p.kind)));
         *DOING.lock().unwrap_or_else(|e| e.into_inner()) = p.kind.into();
         step(p.kind, 300);
@@ -422,31 +542,37 @@ impl Player {
             self.crew.order(strong, p.kind, from, to, true, &child);
             let right: &[&str] = if p.kind == "swarm" { &[strong, "child"] } else { &[strong] };
             let truth = self.crew.truth(p.kind, right, &["csrss.exe", "conhost.exe"]);
-            self.planted.push(Planted { truth, pid: None, from, to: at(to, 400) });
+            self.planted.push(Planted { index, hold_ms, truth, pid: None, from, to: at(to, 400) });
             return;
         }
         if matches!(p.kind, "notepad-wrap" | "paint-invert" | "share-gone") {
-            return self.real_trouble(p, watch);
+            return self.real_trouble(index, p, watch);
         }
         if p.kind == "memory" {
             let from = at(qpc(), 1_200);
             let to = at(from, 45_000);
             self.crew.order(strong, "memory", from, to, true, "150");
             let truth = self.crew.truth(p.kind, &[strong, "+memory"], &["system", "memcompression"]);
-            self.planted.push(Planted { truth, pid: None, from, to: at(to, 3_000) });
+            self.planted.push(Planted { index, hold_ms, truth, pid: None, from, to: at(to, 3_000) });
             for a in ["tabs", "notes"] {
                 self.activity(a);
             }
             return;
         }
+        if p.starting {
+            self.shut("book");
+            sleep(500);
+        }
         let Some(w) = self.book() else { return };
         self.until_old("book", 11.0);
-        self.write(1);
+        if !p.starting {
+            self.write(1);
+        }
         let told = self.path("told.txt");
         let from = at(qpc(), 1_300);
         let to = at(from, p.hold_ms + 60);
         let locks = [self.crew.lock(1), self.crew.lock(2)];
-        let (key, truth) = match p.kind {
+        let (key, mut truth) = match p.kind {
             "own-work" | "own-wait" => {
                 let _ = std::fs::write(&told, format!("{} {}", if p.kind == "own-work" { "cpu" } else { "rest" }, p.hold_ms));
                 (3, self.crew.truth(p.kind, &["itself"], &[]))
@@ -490,6 +616,7 @@ impl Player {
             }
             x => return self.trouble.push(format!("no trouble {x}")),
         };
+        truth.right.extend(self.second(p, from, to));
         let press_at = at(from, if matches!(p.kind, "disk-flood" | "helper-flood") { 250 } else { 60 });
         while qpc() < press_at {
             sleep(5);
@@ -499,8 +626,8 @@ impl Player {
         }
         let from = qpc();
         press(&[VK_F1 + key]);
-        self.awaits(watch);
-        self.planted.push(Planted { truth, pid: Some(w.pid), from, to: qpc() });
+        self.awaits(watch, &w, Some(VK_F1 + key));
+        self.planted.push(Planted { index, hold_ms, truth, pid: Some(w.pid), from, to: qpc() });
         let _ = std::fs::write(&told, "cpu 5");
         self.think(400, 2_000);
         if self.r.chance(60) {
@@ -508,22 +635,80 @@ impl Player {
         }
     }
 
-    /// Waits as a person would: moves the mouse impatiently until the window answers again.
-    fn awaits(&mut self, watch: &Watch) {
+    /// A second trouble over the first one. Returns who did it.
+    fn second(&mut self, p: &Plant, from: i64, to: i64) -> Option<String> {
+        let (kind, role) = (p.also?, *self.r.pick(&["two", "three"]));
+        let f = self.path("flood.bin");
+        self.crew.order(role, if kind == "disk-flood" { "disk" } else { kind }, from, to, true, &f);
+        Some(self.crew.name(role))
+    }
+
+    /// Waits until the window answers again, and does meanwhile what this person does when nothing happens.
+    fn awaits(&mut self, watch: &Watch, w: &Window, key: Option<u16>) {
         let start = qpc();
         let mut calm = qpc();
+        let patience = f64::from(self.r.range(500, 1_600) as u32);
+        let mut reacted = false;
         while ms(qpc() - calm) < 600.0 && ms(qpc() - start) < 90_000.0 || ms(qpc() - start) < 900.0 {
             if watch.silent() > 60.0 {
                 calm = qpc();
             }
-            if self.r.chance(15) {
+            if self.mouse() && self.r.chance(15) {
                 nudge(self.r.range(0, 30) as i32 - 15, self.r.range(0, 30) as i32 - 15);
+            }
+            if !reacted && watch.silent() > patience {
+                reacted = true;
+                self.react(w, key);
             }
             sleep(50);
         }
+        // What was opened three times is closed again.
+        for x in windows().into_iter().filter(|x| class_of(x.hwnd as _) == view::CLASS && x.pid != w.pid) {
+            close(&x);
+        }
+        self.windows.retain(|_, (w, _)| alive(w));
+    }
+    fn react(&mut self, w: &Window, key: Option<u16>) {
+        match self.life.level("react") {
+            1 => {
+                for _ in 0..self.r.range(4, 12) {
+                    match key {
+                        Some(k) if self.r.chance(25) => press(&[k]),
+                        _ if self.mouse() => {
+                            point_at(w, 0.5, 0.5);
+                            click();
+                        }
+                        _ => press(&[VK_SPACE]),
+                    }
+                    sleep(self.r.range(90, 300) as u32);
+                }
+            }
+            2 => self.write(1),
+            3 => {
+                if let Some(o) = self.windows.values().map(|x| x.0).find(|o| o.hwnd != w.hwnd && alive(o)) {
+                    to_front(&o);
+                    self.think(700, 3_000);
+                    to_front(w);
+                }
+            }
+            4 => {
+                let line = self.book_line();
+                for _ in 0..3 {
+                    if let Ok(c) = start(&line, &self.dir, 0) {
+                        self.job.take(&c);
+                    }
+                    sleep(self.r.range(200, 700) as u32);
+                }
+            }
+            5 => {
+                sleep(1_800);
+                self.end(w);
+            }
+            _ => {}
+        }
     }
 
-    fn real_trouble(&mut self, p: &Plant, watch: &Watch) {
+    fn real_trouble(&mut self, index: usize, p: &Plant, watch: &Watch) {
         let (key, line, exe, class) = match p.kind {
             "notepad-wrap" => ("huge", format!("notepad.exe {}", self.path("huge.txt")), "notepad.exe", "Notepad"),
             "paint-invert" => ("big picture", format!("mspaint.exe {}", self.path("big.bmp")), "mspaint.exe", "MSPaintApp"),
@@ -533,7 +718,8 @@ impl Player {
         self.until_old(key, 12.0);
         to_front(&w);
         let mut from = qpc();
-        let truth = match p.kind {
+        let second = self.second(p, from + freq() / 2, from + freq() / 2 + p.hold_ms as i64 * freq() / 1000);
+        let mut truth = match p.kind {
             "notepad-wrap" => {
                 unsafe { PostMessageW(w.hwnd as _, WM_COMMAND, 32, 0) };
                 self.crew.truth(p.kind, &["itself"], &[])
@@ -552,8 +738,9 @@ impl Player {
                 self.crew.truth(p.kind, &["network"], &["system", "svchost.exe"])
             }
         };
-        self.awaits(watch);
-        self.planted.push(Planted { truth, pid: Some(w.pid), from, to: qpc() });
+        truth.right.extend(second);
+        self.awaits(watch, &w, None);
+        self.planted.push(Planted { index, hold_ms: p.hold_ms, truth, pid: Some(w.pid), from, to: qpc() });
         if p.kind == "share-gone" {
             for _ in 0..3 {
                 press(&[VK_ESCAPE]);

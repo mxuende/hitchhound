@@ -311,6 +311,13 @@ pub fn close(w: &Window) {
 }
 
 impl Job {
+    pub fn active(&self) -> u32 {
+        unsafe {
+            let mut a: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
+            QueryInformationJobObject(self.0 .0, JobObjectBasicAccountingInformation, (&raw mut a).cast(), std::mem::size_of_val(&a) as u32, std::ptr::null_mut());
+            a.ActiveProcesses
+        }
+    }
     /// Processor time in ms, bytes written, and how many programs, of everybody who was ever in the box.
     pub fn used(&self) -> (f64, u64, u32) {
         unsafe {

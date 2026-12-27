@@ -2,7 +2,7 @@
 //! the words the user would see.
 use crate::judge::*;
 use lagcam_face::Lang;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Debug, Default)]
 pub struct Cost {
@@ -13,6 +13,29 @@ pub struct Cost {
     pub looks: u32,
     pub private_kb: u64,
     pub working_kb: u64,
+    pub handles: u64,
+}
+
+/// What the program itself weighs at one moment.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Weight {
+    pub at: f64,
+    pub private_kb: u64,
+    pub working_kb: u64,
+    pub handles: u32,
+    /// Windows, icons, brushes.
+    pub drawings: u32,
+}
+
+/// What the day was good for.
+#[derive(Clone, Debug, Default)]
+pub struct Verdict {
+    /// Rules that must always hold and did not: `rule: what happened`.
+    pub broken: Vec<String>,
+    /// Wrong answers about freezes with a known cause: `mark kind number`.
+    pub wrong: Vec<String>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub total: String,
 }
 
 /// A real note on the screen.
@@ -37,11 +60,22 @@ pub struct Day {
     /// pid, from, to, why
     pub skipped: Vec<(i64, f64, f64, String)>,
     pub seen: Vec<Seen>,
-    pub planted: Vec<(String, f64, f64)>,
+    /// Number, kind, from, to, planned length.
+    pub planted: Vec<(usize, String, f64, f64, u64)>,
     pub activities: String,
     pub errors: Vec<String>,
     pub late: Vec<f64>,
     pub cost: Cost,
+    /// File names of the program under test.
+    pub ours: Vec<String>,
+    /// Which programs were there from when to when.
+    pub alive: HashMap<String, Vec<(f64, f64)>>,
+    /// When it was not watching.
+    pub off: Vec<(f64, f64)>,
+    /// Every half minute, per start of the program.
+    pub weight: Vec<Vec<Weight>>,
+    /// What went wrong while starting, pausing, stopping it.
+    pub said_wrong: Vec<String>,
 }
 
 fn time(ms: f64) -> String {
@@ -51,27 +85,94 @@ fn time(ms: f64) -> String {
 impl Day {
     /// A freeze a person feels: 200 ms or more, somebody there.
     fn felt(&self) -> Vec<&Silence> {
-        self.silences.iter().filter(|s| s.ms() >= FREEZE_MS && s.present).collect()
+        self.silences.iter().filter(|s| s.ms() >= FREEZE_MS && s.present && !s.unwatched).collect()
     }
     fn why_not(&self, x: &Silence) -> String {
         let v: Vec<&str> = self.skipped.iter().filter(|s| s.1 < x.to + 20.0 && s.2 > x.from - 20.0 && s.0 == x.pid).map(|s| s.3.as_str()).collect();
         if v.is_empty() { "never seen".into() } else { v.join("; ") }
     }
 
-    /// Returns the line with the totals, too.
-    pub fn print(&self) -> String {
+    /// What must hold whatever happens. Every line begins with the name of the rule.
+    fn broken(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.said_wrong.iter().map(|w| format!("life of the program: {w}")).collect();
+        for s in &self.said {
+            let who = s.who();
+            let name = who.strip_prefix("memory ").unwrap_or(&who);
+            let at = time(s.from);
+            // Our own program: not as the culprit, not in the chain, not even when unsure.
+            let in_chain = s.hiccup.verdict.chain.iter().any(|l| self.ours.contains(&l.on.to_lowercase()));
+            if self.ours.iter().any(|o| o == name) || in_chain {
+                out.push(format!("own program named: at {at} {who} {:?}; {}", s.hiccup.verdict.sure, s.chain()));
+            }
+            if s.quiet() {
+                continue;
+            }
+            // Whoever is named was running at that moment, or a moment before.
+            if name.ends_with(".exe") {
+                let there = self.alive.get(name).is_some_and(|v| v.iter().any(|a| a.0 < s.to + 1_000.0 && a.1 > s.from - 1_500.0));
+                if !there {
+                    out.push(format!("named somebody who was not there: at {at} {name}, seen {:?}", self.alive.get(name).map(|v| v.iter().map(|a| (time(a.0), time(a.1))).collect::<Vec<_>>())));
+                }
+            }
+            if self.off.iter().any(|o| s.from > o.0 + 3_000.0 && s.to < o.1 - 1_000.0) {
+                out.push(format!("spoke while paused: at {at}"));
+            }
+        }
+        // Real notes: only after a freeze that somebody felt, at most three a day, never in the way.
+        for n in &self.seen {
+            let felt = self.said.iter().filter(|s| (n.at - s.to - s.after_ms).abs() < 5_000.0).any(|s| self.silences.iter().any(|x| x.ms() >= 0.9 * FREEZE_MS && x.present && !about(x, std::slice::from_ref(s)).is_empty()));
+            if !felt {
+                out.push(format!("note without a felt freeze: at {} over {} during {}", time(n.at), n.front, n.doing));
+            }
+            if n.took_front {
+                out.push(format!("note took the keyboard: at {} from {}", time(n.at), n.front));
+            }
+            if n.full != 0 {
+                out.push(format!("note over a full screen: at {} during {}", time(n.at), n.doing));
+            }
+        }
+        if self.seen.len() > 3 {
+            out.push(format!("too many notes: {} in a day", self.seen.len()));
+        }
+        // Flat: the last third of its life like the first.
+        for w in self.weight.iter().filter(|w| w.len() >= 9) {
+            let third = w.len() / 3;
+            let middle = |f: &dyn Fn(&Weight) -> u64, part: &[Weight]| {
+                let mut v: Vec<u64> = part.iter().map(f).collect();
+                v.sort_unstable();
+                v[v.len() / 2]
+            };
+            for (what, f, more) in [("memory in KB", (|w: &Weight| w.private_kb) as fn(&Weight) -> u64, 1_500), ("handles", |w: &Weight| w.handles.into(), 15), ("windows and drawings", |w: &Weight| w.drawings.into(), 10)] {
+                let (a, b) = (middle(&f, &w[..third]), middle(&f, &w[w.len() - third..]));
+                if b > a + more {
+                    out.push(format!("grows: {what} from {a} to {b}"));
+                }
+            }
+        }
+        if self.cost.private_kb > 10_240 {
+            out.push(format!("heavy: {} KB of memory", self.cost.private_kb));
+        }
+        out.extend(self.errors.iter().filter(|e| e.contains("the helper failed") || e.contains("panicked")).map(|e| format!("crash: {e}")));
+        out
+    }
+
+    pub fn print(&self) -> Verdict {
         let felt = self.felt();
         println!("== {}: {:.1} minutes; {}", self.title, self.minutes, self.activities);
         let mut table: BTreeMap<String, BTreeMap<Mark, usize>> = BTreeMap::new();
         let mut used = vec![false; self.said.len()];
+        let mut wrong = vec![];
         for x in &self.silences {
             about(x, &self.said).iter().filter(|_| x.ms() >= 150.0).for_each(|(i, _)| used[*i] = true);
         }
         for x in &felt {
             let (m, i) = worst(x, &self.said);
             let kind = x.truth.as_ref().map_or("natural", |t| t.kind.as_str());
-            let group = if x.starting { "starting" } else { kind };
-            *table.entry(group.into()).or_default().entry(m).or_default() += 1;
+            let group = if x.starting { format!("{kind} (starting)") } else { kind.to_string() };
+            *table.entry(group.clone()).or_default().entry(m).or_default() += 1;
+            if let (Some(t), Mark::Innocent | Mark::WrongKind) = (&x.truth, m) {
+                wrong.push(format!("{m:?} {} {}", t.kind, t.index));
+            }
             let a = i.map(|i| &self.said[i]);
             let truth = x.truth.as_ref().map_or_else(|| format!("evidence says {:?}", guess(&x.evidence, &x.name)), |t| format!("truth {:?}", t.right));
             println!(
@@ -93,11 +194,12 @@ impl Day {
         for (k, v) in &table {
             println!("  {k:<14} {}", v.iter().map(|(m, n)| format!("{m:?} {n}")).collect::<Vec<_>>().join(", "));
         }
-        for (kind, from, to) in &self.planted {
-            if !felt.iter().any(|x| x.from < *to && x.to > *from) {
-                println!("  planted {kind} at {} froze nothing", time(*from));
+        for (i, kind, from, to, hold) in &self.planted {
+            if !self.silences.iter().any(|x| x.from < *to && x.to > *from && x.ms() >= FREEZE_MS) {
+                println!("  planted {i} {kind} of {hold} ms at {} froze nothing", time(*from));
             }
         }
+        let unwatched = self.silences.iter().filter(|s| s.unwatched && s.ms() >= FREEZE_MS).count();
 
         // ---- notes ----
         let would = notes(&self.said, self.minutes, self.hours);
@@ -123,21 +225,24 @@ impl Day {
             println!("  a real note was on the screen at {} for {:.1} s, {moment}, during '{}' over {}{}", time(n.at), n.stayed_ms / 1000.0, n.doing, n.front, if n.took_front { ", AND TOOK THE KEYBOARD" } else { "" });
         }
         self.errors.iter().for_each(|e| println!("  !! {e}"));
+        let broken = self.broken();
+        broken.iter().for_each(|b| println!("BROKEN {b}"));
+        wrong.iter().for_each(|w| println!("WRONG {w}"));
 
         // ---- one line that can be added up ----
         let c = &self.cost;
         let planted = felt.iter().filter(|x| x.truth.is_some()).count();
         let after: Vec<f64> = self.said.iter().map(|s| s.after_ms).collect();
         let total = format!(
-            "TOTAL {{\"day\":\"{}\",\"minutes\":{:.1},\"felt\":{},\"starting\":{},\"planted\":{planted},\"right\":{},\"unsure\":{},\"missed\":{},\"half\":{},\"wrong_kind\":{},\"innocent\":{},\"natural\":{},\"agrees\":{},\"n_unsure\":{},\"n_missed\":{},\"unexplained\":{},\"false_alarms\":{false_alarms},\"verdicts\":{},\"notes\":{},\"notes_right\":{},\"notes_no_freeze\":{},\"real_notes\":{},\"bad_moment\":{},\"slowest_verdict_ms\":{:.0},\"cpu_own_percent\":{:.4},\"cpu_all_percent\":{:.4},\"looks\":{},\"private_kb\":{},\"working_kb\":{},\"written_mb\":{:.1},\"watcher_late\":{}}}",
+            "TOTAL {{\"day\":\"{}\",\"minutes\":{:.1},\"felt\":{},\"starting\":{},\"planted\":{planted},\"right\":{},\"unsure\":{},\"missed\":{},\"half\":{},\"wrong_kind\":{},\"innocent\":{},\"natural\":{},\"agrees\":{},\"n_unsure\":{},\"n_missed\":{},\"unexplained\":{},\"false_alarms\":{false_alarms},\"verdicts\":{},\"notes\":{},\"notes_right\":{},\"notes_no_freeze\":{},\"real_notes\":{},\"bad_moment\":{},\"slowest_verdict_ms\":{:.0},\"cpu_own_percent\":{:.4},\"cpu_all_percent\":{:.4},\"looks\":{},\"private_kb\":{},\"working_kb\":{},\"written_mb\":{:.1},\"watcher_late\":{},\"handles\":{},\"unwatched\":{unwatched},\"broken\":{}}}",
             self.title, self.minutes, felt.len(), felt.iter().filter(|x| x.starting).count(),
             count(&[Mark::Right], true), count(&[Mark::Unsure], true), count(&[Mark::Missed], true), count(&[Mark::Half], true), count(&[Mark::WrongKind], true), count(&[Mark::Innocent], true),
             felt.len() - planted, count(&[Mark::Agrees], false), count(&[Mark::Unsure], false), count(&[Mark::Missed], false), count(&[Mark::Unexplained], false),
             self.said.len(), shown[0], shown[1], shown[2], self.seen.len(), shown[3], after.iter().copied().fold(0.0, f64::max),
-            c.own_ms / (self.minutes * 600.0), c.all_ms / (self.minutes * 600.0), c.looks, c.private_kb, c.working_kb, c.written as f64 / 1048576.0, self.late.len()
+            c.own_ms / (self.minutes * 600.0), c.all_ms / (self.minutes * 600.0), c.looks, c.private_kb, c.working_kb, c.written as f64 / 1048576.0, self.late.len(), c.handles, broken.len()
         );
         println!("{total}");
-        total
+        Verdict { broken, wrong, total }
     }
 }
 
@@ -147,7 +252,7 @@ mod tests {
     use crate::json::Json;
     #[test]
     fn a_small_day_adds_up() {
-        let t = |k: &str, r: &str| Some(Truth { kind: k.into(), right: vec![r.into()], through: vec![] });
+        let t = |k: &str, r: &str| Some(Truth { kind: k.into(), index: 0, right: vec![r.into()], through: vec![] });
         let s = |from: f64, ms: f64, truth| Silence { pid: 7, name: "cashbook.exe".into(), from, to: from + ms, doing: "x".into(), present: true, truth, ..Silence::default() };
         let v = |from: i64, ms: i64, who: &str| {
             let j = format!(r#"{{"victim":{{"name":"cashbook.exe","pid":7}},"from_qpc":{from},"to_qpc":{},"culprit":"program","name":"{who}","sure":"Certain","how":"HeldLock","chain":[],"shares":[],"took_ms":{ms}.0,"complete":true,"verdict_after_ms":900}}"#, from + ms);
@@ -157,11 +262,48 @@ mod tests {
             title: "x 1".into(), minutes: 45.0, hours: 8.0,
             silences: vec![s(1e5, 500.0, t("lock", "a.exe")), s(2e5, 900.0, t("lock", "a.exe")), s(3e5, 300.0, None), s(4e5, 190.0, None), s(5e5, 700.0, t("lock", "a.exe"))],
             said: vec![v(100_000, 500, "a.exe"), v(200_000, 900, "b.exe"), v(900_000, 800, "c.exe")],
-            skipped: vec![], seen: vec![Seen { full: 1, ..Seen::default() }], planted: vec![("lock".into(), 7e5, 8e5)], activities: String::new(), errors: vec![], late: vec![], cost: Cost::default(),
+            skipped: vec![], seen: vec![Seen { full: 1, ..Seen::default() }], planted: vec![(3, "lock".into(), 7e5, 8e5, 900)], activities: String::new(), errors: vec![], late: vec![], cost: Cost::default(),
+            ours: vec!["lagcam.exe".into()], alive: ["a.exe", "b.exe", "c.exe"].map(|n| (n.to_string(), vec![(0.0, 9.5e5)])).into(), off: vec![], weight: vec![], said_wrong: vec![],
         };
-        let t = Json::parse(d.print().trim_start_matches("TOTAL ")).unwrap();
+        let t = Json::parse(d.print().total.trim_start_matches("TOTAL ")).unwrap();
         let n = |k: &str| t.get(k).int();
         assert_eq!([n("felt"), n("planted"), n("right"), n("innocent"), n("missed"), n("natural"), n("n_missed")], [4, 3, 1, 1, 1, 1, 1]);
         assert_eq!([n("verdicts"), n("false_alarms"), n("notes"), n("notes_right"), n("notes_no_freeze"), n("real_notes"), n("bad_moment")], [3, 1, 3, 1, 1, 1, 1]);
+    }
+    /// Every rule can be broken, and a good day breaks none.
+    #[test]
+    fn what_must_always_hold() {
+        let v = |from: i64, who: &str, kind: &str, sure: &str| {
+            let j = format!(r#"{{"victim":{{"name":"cashbook.exe","pid":7}},"from_qpc":{from},"to_qpc":{},"culprit":"{kind}","name":"{who}","sure":"{sure}","how":"HeldLock","chain":[{{"who":"cashbook.exe","on":"{who}","how":"HeldLock","took_ms":500.0}}],"shares":[],"took_ms":500.0,"complete":true,"verdict_after_ms":900}}"#, from + 500);
+            said(&Json::parse(&j).unwrap(), |q| q as f64)
+        };
+        let flat = |n: u64| (0..12).map(|i| Weight { at: 3e4 * i as f64, private_kb: 1800 + n * i, working_kb: 2000, handles: 90 + (n / 100 * i) as u32, drawings: 5 }).collect::<Vec<_>>();
+        let day = || Day {
+            title: "x".into(), minutes: 12.0, hours: 0.2,
+            silences: vec![Silence { pid: 7, name: "cashbook.exe".into(), from: 1e5, to: 1.005e5, present: true, ..Silence::default() }],
+            said: vec![v(100_000, "a.exe", "program", "Certain")],
+            skipped: vec![], seen: vec![Seen { at: 101_500.0, ..Seen::default() }], planted: vec![], activities: String::new(), errors: vec![], late: vec![], cost: Cost::default(),
+            ours: vec!["lagcam.exe".into()], alive: [("a.exe".to_string(), vec![(0.0, 2e5)])].into(), off: vec![(-1e9, 5e3)], weight: vec![flat(1)], said_wrong: vec![],
+        };
+        assert_eq!(day().broken(), Vec::<String>::new());
+        let broke = |f: &dyn Fn(&mut Day)| {
+            let mut d = day();
+            f(&mut d);
+            d.broken().iter().map(|b| b.split(':').next().unwrap().to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(broke(&|d| d.said.push(v(300_000, "LagCam.exe", "program", "Unsure"))), ["own program named"]);
+        assert_eq!(broke(&|d| d.said.push(v(300_000, "ghost.exe", "program", "Likely"))), ["named somebody who was not there"]);
+        assert_eq!(broke(&|d| d.said.push(v(300_000, "a.exe", "program", "Likely"))), ["named somebody who was not there"]); // it had ended
+        assert_eq!(broke(&|d| d.said.push(v(300_000, "", "network", "Certain"))), Vec::<String>::new());
+        assert_eq!(broke(&|d| d.off.push((9e4, 2e5))), ["spoke while paused"]);
+        assert_eq!(broke(&|d| d.seen[0].at = 4e5), ["note without a felt freeze"]);
+        assert_eq!(broke(&|d| d.silences[0].present = false), ["note without a felt freeze"]);
+        assert_eq!(broke(&|d| d.seen[0].took_front = true), ["note took the keyboard"]);
+        assert_eq!(broke(&|d| d.seen[0].full = 1), ["note over a full screen"]);
+        assert_eq!(broke(&|d| (0..3).for_each(|_| d.seen.push(d.seen[0].clone()))), ["too many notes"]);
+        assert_eq!(broke(&|d| d.weight = vec![flat(400)]), ["grows", "grows"]);
+        assert_eq!(broke(&|d| d.cost.private_kb = 11_000), ["heavy"]);
+        assert_eq!(broke(&|d| d.errors.push("our program: the helper failed: exit code 3".into())), ["crash"]);
+        assert_eq!(broke(&|d| d.said_wrong.push("left behind: x".into())), ["life of the program"]);
     }
 }

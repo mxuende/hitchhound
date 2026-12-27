@@ -65,6 +65,10 @@ pub struct Plant {
     pub hold_ms: u64,
     /// The culprit works while it is in the way, instead of sleeping.
     pub busy: bool,
+    /// A second trouble at the same moment.
+    pub also: Option<&'static str>,
+    /// The program was opened just before.
+    pub starting: bool,
 }
 
 /// Kinds that need the person to do something in a certain window; the others hit whatever is in front.
@@ -85,14 +89,14 @@ pub fn plants(person: Person, seed: u64, minutes: u64) -> Vec<Plant> {
                 r.shuffle(&mut deck);
             }
             let kind = deck.pop().unwrap_or("own-work");
-            Plant { at_ms: i * slot + r.range(slot / 10, slot * 9 / 10), kind, hold_ms: r.skewed(280, 5_000), busy: r.chance(50) }
+            Plant { at_ms: i * slot + r.range(slot / 10, slot * 9 / 10), kind, hold_ms: r.skewed(280, 5_000), busy: r.chance(50), also: None, starting: false }
         })
         .collect()
 }
 
 /// The next thing the person does: by habit, not the same twice running.
-pub fn next(person: Person, r: &mut Rng, before: &str) -> &'static str {
-    let all: Vec<_> = person.habits().iter().filter(|h| h.0 != before).collect();
+pub fn next(habits: &[(&'static str, u64)], r: &mut Rng, before: &str) -> &'static str {
+    let all: Vec<_> = habits.iter().filter(|h| h.0 != before).collect();
     let mut n = r.range(1, all.iter().map(|h| h.1).sum());
     for h in &all {
         if n <= h.1 {
@@ -124,7 +128,7 @@ mod tests {
             let mut seen = std::collections::BTreeSet::new();
             let mut last = "";
             for _ in 0..2000 {
-                let a = next(p, &mut r, last);
+                let a = next(p.habits(), &mut r, last);
                 assert_ne!(a, last);
                 last = a;
                 seen.insert(a);

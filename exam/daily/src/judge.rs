@@ -12,6 +12,8 @@ pub const FREEZE_MS: f64 = 200.0;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Truth {
     pub kind: String,
+    /// Its number in the day.
+    pub index: usize,
     pub right: Vec<String>,
     /// Programs that only pass the delay on. Naming them is wrong; listed to be recognised.
     pub through: Vec<String>,
@@ -43,6 +45,8 @@ pub struct Silence {
     pub present: bool,
     /// The program had been started less than 10 s before.
     pub starting: bool,
+    /// Our program was paused, killed or not yet started.
+    pub unwatched: bool,
     pub truth: Option<Truth>,
     pub evidence: Evidence,
 }
@@ -267,7 +271,7 @@ mod tests {
         Silence { pid: 7, name: "cashbook.exe".into(), from: 1000.0, to: 1600.0, present: true, truth, ..Silence::default() }
     }
     fn planted(right: &str, through: &str) -> Option<Truth> {
-        Some(Truth { kind: "lock".into(), right: vec![right.into()], through: vec![through.into()] })
+        Some(Truth { index: 0, kind: "lock".into(), right: vec![right.into()], through: vec![through.into()] })
     }
 
     #[test]

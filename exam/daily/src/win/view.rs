@@ -1,6 +1,7 @@
 //! The small program every household has: a cash book, a timetable, recipes. Takes notes, and does its work on the window's
 //! own thread, as such programs do. view TITLE WORK1 WORK2 ...   the keys F1, F2 ... start WORK1, WORK2 ...
 //! A piece of work is `verb|argument|argument`; several are joined by `+`.
+//! It writes on its own window from when to when it was busy. So the watcher need not wake it to know, and the truth is exact.
 use super::act::{ask, mutex, with_lock};
 use super::sys::*;
 use std::io::Write;
@@ -16,6 +17,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_F1;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const CLASS: &str = "HouseholdBook";
+/// Since when it is busy (absent = it is not), and from when to when it was the last time.
+pub const BUSY: &str = "busy";
+pub const LAST: [&str; 2] = ["last from", "last to"];
 static WORK: OnceLock<Vec<String>> = OnceLock::new();
 static TEXT: Mutex<String> = Mutex::new(String::new());
 static TURN: Mutex<u64> = Mutex::new(0);
@@ -112,7 +116,12 @@ unsafe extern "system" fn procedure(w: HWND, m: u32, a: WPARAM, b: LPARAM) -> LR
                 *t
             };
             let work = WORK.get().and_then(|x| x.get(a - VK_F1 as usize)).cloned().unwrap_or_default();
+            let from = qpc();
+            SetPropW(w, wide(BUSY).as_ptr(), from as HANDLE);
             work.split('+').for_each(|x| one(x, turn));
+            SetPropW(w, wide(LAST[0]).as_ptr(), from as HANDLE);
+            SetPropW(w, wide(LAST[1]).as_ptr(), qpc() as HANDLE);
+            RemovePropW(w, wide(BUSY).as_ptr());
             InvalidateRect(w, null(), 1);
         }
         WM_CHAR => {

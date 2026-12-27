@@ -8,11 +8,19 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 /// Names nobody can guess the role from. They are dealt anew for every day.
-const NAMES: &[&str] = &[
-    "CloudSync", "DriverHelper", "GameLauncher", "PhotoBackup", "ChatNow", "MusicBox", "PdfAssistant", "MousePanel", "SoundCenter", "VpnClient", "WeatherBar", "PrinterMonitor", "ScreenGrab", "FontManager",
-    "ClipboardPlus", "TorrentBox", "BatteryCare", "KeyboardLights", "StoreUpdater", "MailNotifier",
+const NAMES: [&[&str]; 4] = [
+    &[
+        "CloudSync", "DriverHelper", "GameLauncher", "PhotoBackup", "ChatNow", "MusicBox", "PdfAssistant", "MousePanel", "SoundCenter", "VpnClient", "WeatherBar", "PrinterMonitor", "ScreenGrab", "FontManager",
+        "ClipboardPlus", "TorrentBox", "BatteryCare", "KeyboardLights", "StoreUpdater", "MailNotifier",
+    ],
+    &["云同步", "驱动助手", "游戏加速器", "相册备份", "聊天宝", "音乐盒子", "看图王", "鼠标设置", "声音中心", "天气预报", "打印监视", "截图工具", "字体管家", "剪贴板增强", "下载大师", "电池医生", "键盘灯", "商店更新", "邮件提醒", "壁纸引擎(2)"],
+    &[
+        "Облако", "Драйверы", "Игры", "Фотоархив", "Болталка", "Музыка", "ЧтениеПДФ", "Мышь", "Звук", "Погода", "Печать", "Снимок", "Шрифты", "БуферОбмена", "Загрузчик", "Батарея", "Клавиатура", "Обновление", "Почта",
+        "ОченьДлинноеНазваниеПрограммыКотороеНикудаНеПомещается",
+    ],
+    &["مزامنة", "ألعاب", "صور", "دردشة", "موسيقى", "قارئ", "فأرة", "صوت", "طقس", "طابعة", "Ünïcödé", "naïve-app", "app.v2.0", "play🎵er", "日本語ツール", "한국어도구", "a", "x&y", "100%", "it's"],
 ];
-const BOOKS: &[&str] = &["Cashbook", "Recipes", "Timetable", "Invoices", "SongList", "StampAlbum"];
+const BOOKS: [&[&str]; 4] = [&["Cashbook", "Recipes", "Timetable", "Invoices", "SongList", "StampAlbum"], &["记账本", "菜谱", "课程表"], &["Рецепты", "Расписание"], &["دفتر", "café"]];
 
 pub struct Crew {
     pub dir: PathBuf,
@@ -24,19 +32,20 @@ pub struct Crew {
 }
 
 /// Roles: `one` and `two` do whatever is ordered, the others serve.
-const ROLES: &[&str] = &["one", "two", "three", "helper", "relay", "single", "neighbour", "child", "noise1", "noise2", "noise3", "noise4", "web"];
+const ROLES: &[&str] = &["one", "two", "three", "helper", "relay", "single", "neighbour", "child", "web", "noise1", "noise2", "noise3", "noise4", "noise5", "noise6", "noise7", "noise8", "noise9"];
 
 impl Crew {
-    pub fn start(dir: &Path, seed: u64, job: &Job) -> Result<Crew, String> {
+    /// `script`: which alphabet the names are written in; `noise`: how many programs are just there.
+    pub fn start(dir: &Path, seed: u64, script: usize, noise: usize, job: &Job) -> Result<Crew, String> {
         let mut r = Rng::new(seed, "crew");
-        let mut names = NAMES.to_vec();
+        let mut names = NAMES[script].to_vec();
         r.shuffle(&mut names);
-        let names: HashMap<_, _> = ROLES.iter().zip(&names).map(|(r, n)| (*r, n.to_string())).collect();
-        let mut c = Crew { dir: dir.into(), names, children: HashMap::new(), book: r.pick(BOOKS).to_string(), tag: format!("{:x}", r.next() >> 40) };
+        let names: HashMap<_, _> = ROLES[..9 + noise].iter().zip(&names).map(|(r, n)| (*r, n.to_string())).collect();
+        let mut c = Crew { dir: dir.into(), names, children: HashMap::new(), book: r.pick(BOOKS[script]).to_string(), tag: format!("{:x}", r.next() >> 40) };
         let (book, child) = (c.book.clone(), c.names["child"].clone());
         c.place(&book)?;
         c.place(&child)?;
-        for role in ROLES.iter().filter(|r| **r != "child") {
+        for role in ROLES[..9 + noise].iter().filter(|r| **r != "child") {
             let exe = c.place(&c.names[role])?;
             let args: Vec<String> = match *role {
                 "web" => vec!["web".into()],
@@ -68,20 +77,20 @@ impl Crew {
         self.exe(&self.names["child"])
     }
     pub fn pipe(&self, role: &str) -> String {
-        format!("{}.{}", self.names[role], self.tag)
+        format!("{role}.{}", self.tag)
     }
     pub fn lock(&self, n: u32) -> String {
         format!("Shared.{}.{n}", self.tag)
     }
     pub fn title(&self) -> String {
-        format!("{} {}", self.names["neighbour"], self.tag)
+        format!("Panel {}", self.tag)
     }
     pub fn name(&self, role: &str) -> String {
         format!("{}.exe", self.names[role]).to_lowercase()
     }
     pub fn truth(&self, kind: &str, right: &[&str], through: &[&str]) -> Truth {
         let f = |l: &[&str]| l.iter().map(|r| if self.names.contains_key(r) { self.name(r) } else { r.to_string() }).collect();
-        Truth { kind: kind.into(), right: f(right), through: f(through) }
+        Truth { kind: kind.into(), index: 0, right: f(right), through: f(through) }
     }
     /// Tells a program what to do from when to when. Always well in advance.
     pub fn order(&mut self, role: &str, verb: &str, from: i64, to: i64, busy: bool, word: &str) {

@@ -114,7 +114,7 @@ fn one_worker() -> impl Fn() + Send + Sync {
             n = w.1.wait(n).unwrap_or_else(|e| e.into_inner());
         }
         drop(n);
-        spin_until(qpc() + freq() / 250);
+        spin_until(qpc() + freq() / 125);
         w.0.lock().unwrap_or_else(|e| e.into_inner()).1 += 1;
         w.1.notify_all();
     });
