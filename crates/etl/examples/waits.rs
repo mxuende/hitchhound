@@ -1,11 +1,11 @@
-//! waits <list.txt> [rounds] [--record=x.etl] [--more] [--load]
+//! waits <list.txt> [rounds] [--record=x.etl] [--more[=mask]] [--load]
 //!
 //! Waits on purpose, in ways whose cause is known, one kind after the
 //! other, each in a thread of its own. Writes when each wait began and ended, so that
 //! `etlinfo x.etl --rounds=list.txt` can show what the reader made of it. Windows only.
 //!
 //! --record: also records it (administrators only), --more: with the kernel's timer and network
-//! events, --load: while twice as many threads as processors are computing.
+//! events (the groups in the hexadecimal mask, 20000 = timers), --load: while twice as many threads as processors are computing.
 #[cfg(not(windows))]
 fn main() {
     eprintln!("this program only does something on Windows");
@@ -89,20 +89,20 @@ mod real {
     const SESSION: &str = "Hitchhound known waits";
 
     /// Starts a recording into `file`; `more` = with timer and network events.
-    fn record(file: &str, more: bool) -> Result<(), String> {
+    fn record(file: &str, more: Option<u32>) -> Result<(), String> {
         stop();
         let (mut h, mut p) = (0, properties(file));
-        p.n[18] |= if more { 0x1_0000 } else { 0 }; // EVENT_TRACE_FLAG_NETWORK_TCPIP
+        p.n[18] |= if more.is_some() { 0x1_0000 } else { 0 }; // EVENT_TRACE_FLAG_NETWORK_TCPIP
         let rc = unsafe { StartTraceW(&mut h, wide(SESSION).as_ptr(), &mut p) };
         if rc != 0 {
             return Err(format!("StartTrace: {rc}"));
         }
-        if more {
-            // The kernel's extra groups: PERF_TIMER, PERF_CLOCK_INTERRUPT, PERF_CLOCK_TIMER.
+        if let Some(more) = more {
+            // The kernel's extra groups: PERF_TIMER 20000, PERF_CLOCK_INTERRUPT 40000, PERF_CLOCK_TIMER 100000.
             let mut mask = [0u32; 8];
             let q = unsafe { TraceQueryInformation(h, 4, &mut mask, 32, std::ptr::null_mut()) };
             let before = mask;
-            mask[2] |= 0x2_0000 | 0x4_0000 | 0x10_0000;
+            mask[2] |= more;
             let s = unsafe { TraceSetInformation(h, 4, &mask, 32) };
             println!("extra events: query {q}, set {s}, mask was {before:x?}");
         }
@@ -211,7 +211,8 @@ mod real {
         let Some(out) = plain.first() else { return eprintln!("waits <list.txt> [rounds] [--record=x.etl] [--more] [--load]") };
         let n = plain.get(1).and_then(|n| n.parse().ok()).unwrap_or(20);
         let etl = options.iter().find_map(|a| a.strip_prefix("--record="));
-        if let Some(e) = etl.map(|f| record(f, has("--more"))).and_then(|r| r.err()) {
+        let more = options.iter().find_map(|a| a.strip_prefix("--more")).map(|m| u32::from_str_radix(m.trim_start_matches('='), 16).unwrap_or(0x2_0000));
+        if let Some(e) = etl.map(|f| record(f, more)).and_then(|r| r.err()) {
             eprintln!("{e}");
             std::process::exit(1);
         }
@@ -373,10 +374,8 @@ mod real {
         unsafe {
             let h = WinHttpOpen(wide("waits").as_ptr(), 0, 0, 0, 0);
             let c = WinHttpConnect(h, wide("github.com").as_ptr(), 443, 0);
-            r.kind("https by WinHTTP", |_| {
-                let q = WinHttpOpenRequest(c, wide("HEAD").as_ptr(), wide("/robots.txt").as_ptr(), 0, 0, 0, 0x80_0000);
-                (WinHttpSendRequest(q, 0, 0, 0, 0, 0, 0) != 0).then_some(q)
-            }, |q| {
+            r.kind("https by WinHTTP", |_| Some(WinHttpOpenRequest(c, wide("HEAD").as_ptr(), wide("/robots.txt").as_ptr(), 0, 0, 0, 0x80_0000)), |q| {
+                WinHttpSendRequest(q, 0, 0, 0, 0, 0, 0);
                 WinHttpReceiveResponse(q, 0);
                 WinHttpCloseHandle(q);
             });

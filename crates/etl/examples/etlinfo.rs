@@ -140,8 +140,11 @@ fn waits(path: &str, tids: &[Tid]) -> Result<(), Box<dyn std::error::Error>> {
 struct Planted {
     kind: String,
     what: String,
+    tid: Tid,
+    from: Ns,
+    to: Ns,
     /// The end of the wait, if there was one.
-    woken: Option<(Tid, Ns)>,
+    woken: Option<Ns>,
 }
 
 /// The list has lines of "from to thread kind", times as clock values. What counts in a round
@@ -160,7 +163,7 @@ fn planted(r: &Recording, list: &str) -> Result<Vec<Planted>, Box<dyn std::error
     let one = |&(from, to, tid, kind): &(Ns, Ns, Tid, &str)| {
         let w = all.iter().filter(|w| w.tid == tid && w.from >= from && w.to <= to).max_by_key(|w| w.to - w.from);
         let none = if from == 0 { "before the recording" } else { "did not wait" };
-        Planted { kind: kind.into(), what: w.map_or(none.into(), |w| w.what.clone()), woken: w.map(|w| (w.tid, w.to)) }
+        Planted { kind: kind.into(), what: w.map_or(none.into(), |w| w.what.clone()), tid, from, to, woken: w.map(|w| w.to) }
     };
     Ok(lines.iter().map(one).collect())
 }
@@ -177,8 +180,9 @@ fn rounds(path: &str, list: &str) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// For each kind: what was recorded on the same processor just before and after the wake-up,
-/// and the neighbourhood of the first one in full.
+/// For each kind: what was recorded on the same processor just before and after the wake-up.
+/// For each different result one round in full: all that happened to the thread, and the
+/// neighbourhood of the wake-up on its processor.
 fn around(path: &str, list: &str) -> Result<(), Box<dyn std::error::Error>> {
     let bytes = std::fs::read(path)?;
     let r = open(path, &bytes)?;
@@ -195,14 +199,24 @@ fn around(path: &str, list: &str) -> Result<(), Box<dyn std::error::Error>> {
         }
     })?;
     let module = |a: u64| drivers.range(..=a).next_back().filter(|(b, d)| d.0 == 0 || a < *b + d.0).map_or("?", |(_, d)| &d.1);
+    // A thread sets the timer that ends its own wait.
+    let mut owner: BTreeMap<u64, u32> = BTreeMap::new();
+    let mut running: BTreeMap<u16, u32> = BTreeMap::new();
+    for &(_, cpu, hook, a, b) in &events {
+        match hook {
+            0x0524 => drop(running.insert(cpu, a as u32)),
+            0x0f54 => drop(owner.insert(b, running.get(&cpu).copied().unwrap_or(0))),
+            _ => {}
+        }
+    }
     let label = |&(ts, _, hook, a, b): &(u64, u16, u16, u64, u64)| match hook {
-        0x0524 => format!("switch({}<-{})", a as u32, a >> 32),
+        0x0524 => format!("switch({}<-{} state {} reason {})", a as u32, a >> 32, b >> 48 & 255, b >> 32 & 255),
         0x0532 => format!("ready({}{})", a as u32, if a >> 48 & 1 == 1 { ",dpc" } else { "" }),
         0x0f44 | 0x0f45 | 0x0f42 => format!("{}({},{:.1}us)", ["", "threaded", "", "dpc", "timerdpc"][hook as usize - 0x0f41], module(b), (r.ns(ts) - r.ns(a)) as f64 / 1e3),
         0x0f43 | 0x0f32 => format!("isr({},{:.1}us)", module(b), (r.ns(ts) - r.ns(a)) as f64 / 1e3),
         0x0f4f => "clock".into(),
         0x0f50 => "timers".into(),
-        0x0f51 => format!("expired({:05x})", b & 0xfffff),
+        0x0f51 => format!("expired({})", owner.get(&b).map_or(format!("{:05x}", b & 0xfffff), |t| format!("wait of {t}"))),
         0x0f52..=0x0f54 => format!("{}({:05x})", ["set-periodic", "set", "set-thread"][hook as usize - 0x0f52], b & 0xfffff),
         0x0f55 => format!("cancel({:05x})", a & 0xfffff),
         0x0f68 => "set2".into(),
@@ -221,18 +235,21 @@ fn around(path: &str, list: &str) -> Result<(), Box<dyn std::error::Error>> {
     println!("around the wake-ups in {path}");
     for p in planted(&r, list)?.chunk_by(|a, b| a.kind == b.kind) {
         println!("{}:", p[0].kind);
-        let mut shown = false;
+        let mut shown: Vec<&str> = vec![];
         let patterns = p.iter().filter_map(|p| {
-            let (tid, t) = p.woken?;
+            let (tid, t) = (p.tid, p.woken?);
             let i = events.iter().position(|e| e.2 == 0x0532 && e.3 as u32 == tid && r.ns(e.0) == t)?;
             let same = |e: &&(u64, u16, u16, u64, u64)| e.1 == events[i].1;
             let at = |e: &(u64, u16, u16, u64, u64)| (r.ns(e.0) as f64 - t as f64) / 1e3;
-            let before: Vec<_> = events[..i].iter().rev().filter(same).take(7).collect();
+            let before: Vec<_> = events[..i].iter().rev().filter(same).take(9).collect();
             let after: Vec<_> = events[i + 1..].iter().filter(same).take(3).collect();
-            if !shown {
-                shown = true;
+            if !shown.contains(&p.what.as_str()) {
+                shown.push(&p.what);
+                let own = events.iter().filter(|e| (p.from..=p.to).contains(&r.ns(e.0)) && matches!(e.2, 0x0524 | 0x0532) && (e.3 as u32 == tid || (e.2 == 0x0524 && e.3 >> 32 == tid as u64)));
+                let own: Vec<String> = own.take(12).map(|e| format!("{:.2}ms cpu{} {}", (r.ns(e.0) - p.from) as f64 / 1e6, e.1, label(e))).collect();
+                println!("  thread {tid}, {}: {}", p.what.split(", during").next().unwrap(), own.join(" | "));
                 let all: Vec<String> = before.iter().rev().chain([&&events[i]]).chain(&after).map(|e| format!("{:.1} {}", at(e), label(e))).collect();
-                println!("  first: {}", all.join(" | "));
+                println!("  there: {}", all.join(" | "));
             }
             let bucket = |d: f64| [1.0, 3.0, 10.0, 30.0, 100.0].iter().find(|b| d.abs() < **b).map_or("far".into(), |b| format!("<{b}us"));
             let last = before.iter().find(|e| e.2 != 0x0532);
