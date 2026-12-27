@@ -43,3 +43,19 @@ Run: https://github.com/mxuende/hitchhound/actions/runs/52028572598 and https://
 * Known waits, 20 rounds each: clock, disk, own thread and other process are told apart correctly 20 of 20 times. **Failed: an answer from the internet is taken for a clock in 15 of 20 cases**, an answer from the same computer in 2 of 20. Being fixed.
 * C2 **not passed** this time: 0.77% slowdown ± 0.82% (2 standard errors); the error bar must be under 0.5%.
 * The first try of the 15-cause test on 5 machines did not start: its own self-check hung.
+
+## 2026-12-27: secret exam, round 1 (baseline): failed
+Engine feb3f0c, Linux. 636 stalls from 503 separate incidents, 22 causes and traps the engine's author was not told about. Saved recordings, so A5 is not tested here.
+
+| Pass line | Result | |
+| --- | --- | --- |
+| A1 right when it names a cause, at least 99% | 496 of 518, 95.8% (the true rate could be as low as 93.7%) | **failed** |
+| A2 innocents named, 0 | 9 of 636, 1.4% | **failed** |
+| A3 "not sure", at most 20% | 108 of 636, 17.0% | passed, narrowly |
+| A4 self-freezes blamed on others, 0; said so in at least 95% | 7 of 78; 88.5% | **failed** |
+
+6 of the 9 false accusations were made with full certainty. "Likely" was right in only 20 of 26 cases.
+
+Same stalls, other methods: busiest program right in 28.1% and an innocent named in 71.9%; our old prototype 62.1% and 37.6%.
+
+Correction made during marking: the examiner found an error in the truth rule for one cause (a flooded helper keeps working through its queue after the flood has stopped) and applied one new rule to all recordings; 13 stalls changed. Before it: 491 of 513, 9 innocents, 8 of 79 self-freezes. The verdict is the same either way.
