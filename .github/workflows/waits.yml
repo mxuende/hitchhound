@@ -11,7 +11,7 @@ on:
         description: Rounds of each kind
         default: "20"
       job:
-        description: waits (who ended a wait), stacks (which DLL holds a program up), locked (who holds a file) or closer (both, as built in)
+        description: waits (who ended a wait), stacks (which DLL holds a program up), locked (who holds a file), closer (both, as built in) or whole (the whole program against all of that)
         default: waits
 
 permissions:
@@ -231,3 +231,48 @@ jobs:
         if: "!cancelled()"
         timeout-minutes: 4
         run: timeout 200 ./closer.exe scenes 'theirs\stacks.exe' 'C:\planted' 1 --switching 2>&1 | cut -c1-500
+
+  whole:
+    if: inputs.job == 'whole'
+    strategy:
+      fail-fast: false
+      matrix:
+        windows: ${{ fromJSON(inputs.windows) }}
+    runs-on: ${{ matrix.windows }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        timeout-minutes: 8
+        working-directory: .
+        run: |
+          cargo build --release --locked --manifest-path crates/etl/Cargo.toml --example whole
+          cargo build --release --locked --manifest-path crates/win/Cargo.toml
+          mkdir -p waits/others/{app,netapp} /c/planted
+          cp target/release/lagcam.exe target/release/examples/whole.exe waits/
+          for n in holder reader switcher app/app; do cp target/release/examples/whole.exe waits/others/$n.exe; done
+          for d in sleeper cruncher through hooker; do
+            rustc --edition 2021 -O --crate-type cdylib --crate-name $d -o /c/planted/$d.dll crates/etl/examples/planted/planted.rs
+          done
+          cp /c/planted/sleeper.dll waits/others/app/own.dll
+          cp /c/planted/sleeper.dll /c/Windows/System32/hhplant.ime
+          csc=$(ls -d /c/Windows/Microsoft.NET/Framework*64/v4*/csc.exe | head -1); echo "$csc"
+          cd waits
+          MSYS2_ARG_CONV_EXCL='*' "$csc" /nologo /target:exe /out:others\\netapp\\netapp.exe ..\\crates\\etl\\examples\\planted\\net.cs
+          MSYS2_ARG_CONV_EXCL='*' "$csc" /nologo /target:library /define:ADDON /out:C:\\planted\\NetAddOn.dll ..\\crates\\etl\\examples\\planted\\net.cs
+
+      # No pipe: whatever is still alive at the end would keep it open.
+      - name: The whole program
+        timeout-minutes: 18
+        run: timeout 1000 ./whole.exe "$PWD/lagcam.exe" 'C:\planted' others $ROUNDS || echo "exit code $?" | tee failed
+
+      - name: Its log, and what is left of it
+        if: "!cancelled()"
+        timeout-minutes: 2
+        run: |
+          sleep 2; logman query -ets | grep -i "hitchhound" && echo "a session is left" || true
+          grep -v '"t":"stall"' whole.jsonl | cut -c1-400 | head -40
+          test ! -e failed

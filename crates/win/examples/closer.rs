@@ -484,7 +484,7 @@ mod real {
                 if victim != 0 {
                     let _ = Command::new("taskkill").args(["/f", "/pid", &victim.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
                 }
-                names().iter().for_each(|n| drop(etw::stop(n)));
+                names().iter().for_each(|n| { let _ = etw::stop(n); });
             }
         }
         // The guard alone is killed: the next look brings a new one. A normal end: nothing stays, and at once.

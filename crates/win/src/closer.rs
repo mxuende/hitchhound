@@ -218,7 +218,7 @@ pub fn guard(args: &[String]) -> Result<Vec<String>, String> {
     for _ in 0..20 {
         let m = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(one).as_ptr()) };
         if m.is_null() {
-            names.iter().for_each(|n| drop(etw::stop(n)));
+            names.iter().for_each(|n| { let _ = etw::stop(n); });
             break;
         }
         drop(Handle(m));
