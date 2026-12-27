@@ -108,7 +108,7 @@ const FROM: usize = 2;
 unsafe fn run(note: &Note, lang: Lang, before: u32) -> Choice {
     let front = GetForegroundWindow();
     let Some(m) = screen(front) else { return Choice::NotShown };
-    if in_the_way(front, &m).is_some() {
+    if in_the_way(front, &m, note.asked).is_some() {
         return Choice::NotShown;
     }
 
@@ -197,12 +197,12 @@ unsafe fn talk(mut w: Window, note: &Note, work: Rect, keys: bool, before: u32) 
     w.choice.get().or((!hwnd.is_null()).then_some(Choice::Closed))
 }
 
-/// Why a note would not come up now, in plain words for a log. `None`: it would.
+/// Why a note nobody asked for would not come up now, in plain words for a log. `None`: it would.
 pub fn obstacle() -> Option<String> {
     unsafe {
         let old = SetThreadDpiAwarenessContext(-4isize as Handle);
         let front = GetForegroundWindow();
-        let r = screen(front).map_or(Some("no screen".into()), |m| in_the_way(front, &m));
+        let r = screen(front).map_or(Some("no screen".into()), |m| in_the_way(front, &m, false));
         SetThreadDpiAwarenessContext(old);
         r
     }
@@ -214,7 +214,7 @@ unsafe fn screen(front: Handle) -> Option<MonitorInfo> {
     (GetMonitorInfoW(MonitorFromWindow(front, MONITOR_DEFAULTTOPRIMARY), &mut m) != 0).then_some(m)
 }
 
-unsafe fn in_the_way(front: Handle, m: &MonitorInfo) -> Option<String> {
+unsafe fn in_the_way(front: Handle, m: &MonitorInfo, asked: bool) -> Option<String> {
     let mut state = 0;
     let known = SHQueryUserNotificationState(&mut state) >= 0;
     let why = match state {
@@ -222,7 +222,7 @@ unsafe fn in_the_way(front: Handle, m: &MonitorInfo) -> Option<String> {
         2 => "a full-screen program (Windows says so)",
         3 => "a full-screen game",
         4 => "a presentation",
-        6 => "the quiet first hour of a new Windows",
+        6 if !asked => "the quiet first hour of a new Windows",
         _ => "",
     };
     if known && !why.is_empty() {

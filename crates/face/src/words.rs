@@ -135,6 +135,7 @@ pub fn did_by(h: &Hiccup, lang: Lang) -> &'static str {
         _ if is_itself(h) => match h.verdict.how {
             How::OwnWait => lang.pick("自己停下来等", "stopped to wait for itself"),
             How::OwnWork => lang.pick("自己埋头在忙", "was busy with its own work"),
+            How::KeptHelperBusy => lang.pick("自己派了太多活", "asked a helper for too much at once"),
             _ => lang.pick("自己卡住了", "got stuck by itself"),
         },
         Culprit::SlowDisk { .. } => lang.pick("自己慢了半拍", "was slow by itself"),
@@ -201,7 +202,7 @@ pub fn seen(how: How, lang: Lang) -> Option<&'static str> {
         How::TookProcessor => lang.pick("当时处理器一直没空下来", "the processor had no time to spare"),
         How::FloodedDisk => lang.pick("当时硬盘特别忙", "the disk was very busy"),
         How::HeldLock => lang.pick("它在等别人放手", "it was waiting for something in use"),
-        How::KeptHelperBusy | How::SlowAnswer => lang.pick("它在等别人回话", "it was waiting for an answer"),
+        How::KeptHelperBusy | How::SlowAnswer => lang.pick("它在等别处回话", "it was waiting for an answer from elsewhere"),
         How::AteMemory => lang.pick("当时内存很紧张", "memory was short"),
         How::DriverHeldCpu => lang.pick("当时处理器被硬件占着", "some hardware kept the processor busy"),
         How::OwnWork => lang.pick("它自己一直在忙", "it was busy itself"),
@@ -303,6 +304,7 @@ fn itself(how: How, me: Option<&str>, likely: bool, lang: Lang) -> String {
         let what = match how {
             How::OwnWork => "在埋头忙，顾不上理你",
             How::OwnWait => "停下来等了一会儿，比如等它自己的文件",
+            How::KeptHelperBusy => "一口气给帮手派了太多活，只好等着做完",
             _ => "卡住的",
         };
         return spaced(&match likely {
@@ -313,6 +315,7 @@ fn itself(how: How, me: Option<&str>, likely: bool, lang: Lang) -> String {
     let what = match how {
         How::OwnWork => "was busy with its own work and had no time for you",
         How::OwnWait => "stopped to wait for something of its own, such as its files",
+        How::KeptHelperBusy => "asked a helper for too much at once and had to wait for it",
         _ => "got stuck all by itself",
     };
     match likely {

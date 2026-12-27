@@ -134,6 +134,7 @@ fn example() -> Note {
         action: Some(("怎么办".into(), None)),
         mute: "不再提醒这个".into(),
         close: "关闭".into(),
+        asked: true,
     }
 }
 
@@ -257,6 +258,7 @@ fn the_note_can_be_read() {
         action: Some(("What can I do?".into(), None)),
         mute: "Don't show this again".into(),
         close: "Close".into(),
+        asked: true,
     };
     let long = Note { title: "刚才 AcmeCorporation…Helper64 卡了 1 分 15 秒".into(), body: "多半不是 AcmeCorporation…Helper64 的错：看样子它在等 Windows 搜索，Windows 搜索又在等 ThirdPartyDocum…onWorker，而 AnotherVeryLong…ease_x64 让帮手忙不过来。".into(), ..example() };
     let cases = [("zh-light", example(), 1, 100), ("zh-dark", example(), 0, 100), ("en-light", english.clone(), 1, 100), ("en-dark", english, 0, 100), ("hello-zh-light", hello(Lang::Zh, 3), 1, 100), ("hello-en-dark", hello(Lang::En, 3), 0, 100), ("long-zh-dark", long.clone(), 0, 100), ("long-zh-large-light", long, 1, 200)];
@@ -338,10 +340,15 @@ fn the_note_behaves() {
         assert_eq!(text(part), name);
         assert!(p[0] >= r[0] && p[1] >= r[1] && p[2] <= r[2] && p[3] <= r[3] && p[2] - p[0] > 20, "{name} at {p:?} sticks out of {r:?}");
     }
+    // Unasked, it stays quiet in the first hour of a new Windows. (Test machines are always new.)
+    println!("in the way of an unasked note: {:?}", note::obstacle());
     // One at a time, and any thread can close it.
     assert_eq!(note::show(&example(), Lang::Zh), Choice::NotShown);
     note::close();
     assert_eq!(t.join().unwrap(), Choice::Closed);
+    if note::obstacle().is_some_and(|o| o.contains("first hour")) {
+        assert_eq!(note::show(&Note { asked: false, ..example() }, Lang::Zh), Choice::NotShown);
+    }
     println!("comes up quietly: ok, {}x{}, {} from the right and {} from the bottom of the free screen", r[2] - r[0], r[3] - r[1], work[2] - r[2], work[3] - r[3]);
 
     // The mouse.

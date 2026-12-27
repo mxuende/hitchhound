@@ -99,6 +99,9 @@ pub struct Note {
     pub mute: String,
     /// Spoken name of the close button, which only shows a cross.
     pub close: String,
+    /// The user has just done something to see this (installed us, chose it in the menu), so it may also come up
+    /// in the first hour of a new Windows, when programs should not speak unasked.
+    pub asked: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,6 +131,7 @@ pub fn note_for(h: &Hiccup, lang: Lang, can_do: &[Act]) -> Note {
         action: done.or_else(|| (!tips.is_empty()).then(read)),
         mute: words::mute_label(h, lang).to_string(),
         close: lang.pick("关闭", "Close").to_string(),
+        asked: false,
     }
 }
 
@@ -142,5 +146,6 @@ pub fn hello(lang: Lang, notes_per_day: usize) -> Note {
         action: Some((lang.pick("看个例子", "Show me an example").into(), None)),
         mute: String::new(),
         close: lang.pick("关闭", "Close").into(),
+        asked: true,
     }
 }
