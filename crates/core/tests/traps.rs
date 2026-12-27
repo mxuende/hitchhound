@@ -548,6 +548,33 @@ fn whoever_ends_a_hanging_program_is_not_the_reason_that_it_hung() {
 }
 
 #[test]
+fn a_dying_thread_may_take_many_short_steps() {
+    // as seen on Windows: 90 short runs in 8 ms, woken by the window system and others, then it is gone
+    for gone in [true, false] {
+        let mut d = Draw::new(3);
+        let (app, killer, shell) = (d.program("app.exe"), d.program("taskmgr.exe"), d.program("explorer.exe"));
+        d.run(0, app, 0.0, 1.0, WAIT).run(1, killer, 0.5, 601.0, WAIT).wake(600.0, app, killer);
+        for i in 0..90 {
+            let t = 600.01 + i as f64 * 0.09;
+            d.run(0, app, t, t + 0.04, if i == 89 && gone { Off::Wait(Why::Exited) } else { WAIT });
+            if i < 89 {
+                d.wake(t + 0.08, app, shell);
+            }
+        }
+        d.run(2, shell, 599.0, 900.0, WAIT);
+        let v = d.ask(app, 1.0, 600.0);
+        // the counter-test: whoever goes on was held up by whoever let it go
+        assert_eq!(v.sure == Unsure, gone, "{v:#?}");
+    }
+    // the recording ends before the end is seen
+    let mut d = Draw::new(2);
+    let (app, killer) = (d.program("app.exe"), d.program("taskmgr.exe"));
+    d.run(0, app, 0.0, 1.0, WAIT).run(1, killer, 0.5, 603.0, WAIT).wake(600.0, app, killer).run(0, app, 600.1, 600.2, WAIT);
+    assert_eq!(d.ask_cut(app, 1.0, 600.0).sure, Unsure);
+    assert_ne!(d.ask(app, 1.0, 600.0).sure, Unsure);
+}
+
+#[test]
 fn a_helper_is_not_held_up_by_its_next_customer() {
     // Both programs keep asking the helper. Our last question is missing in the recording, so the helper seems to
     // idle until music.exe asks again. That does not make music.exe the reason.

@@ -43,7 +43,7 @@ fn lock_held_by_a_sleeper() {
     d.run(1, holder, 0.0, 1.0, SLEEP);
     d.run(0, app, 2.0, 3.0, WAIT);
     d.interrupt(400.0, holder).run(1, holder, 400.0, 400.2, WAIT);
-    d.wake(400.1, app, holder).run(0, app, 400.15, 401.0, WAIT);
+    d.wake(400.1, app, holder).run(0, app, 400.15, 402.0, WAIT);
     let v = d.ask(app, 2.0, 401.0);
     expect(&v, "backup.exe", How::HeldLock, Certain);
 }
@@ -58,7 +58,7 @@ fn four_programs_in_a_row() {
     d.interrupt(300.0, e).run(1, e, 300.0, 300.2, WAIT);
     d.wake(300.1, c, e).run(1, c, 300.2, 300.4, WAIT);
     d.wake(300.3, b, c).run(1, b, 300.4, 300.6, WAIT);
-    d.wake(300.5, app, b).run(0, app, 300.55, 301.0, WAIT);
+    d.wake(300.5, app, b).run(0, app, 300.55, 302.0, WAIT);
     let v = d.ask(app, 1.0, 301.0);
     expect(&v, "d.exe", How::HeldLock, Certain);
     let names: Vec<&str> = v.chain.iter().map(|l| l.on.as_str()).collect();
@@ -195,7 +195,7 @@ fn network_behind_a_helper() {
     d.run(0, app, 0.0, 1.0, WAIT).wake(0.9, dns, app);
     d.run(1, dns, 1.0, 1.5, WAIT).driver(1, 499.9, 500.02, "tcpip.sys").interrupt(500.0, dns);
     d.run(1, dns, 500.05, 500.5, WAIT).wake(500.4, app, dns);
-    d.run(0, app, 500.5, 501.0, WAIT);
+    d.run(0, app, 500.5, 502.0, WAIT);
     let v = d.ask(app, 0.0, 501.0);
     expect(&v, "network", How::SlowAnswer, Likely);
     assert_eq!(v.chain[0].on, "dnscache.exe");
@@ -316,7 +316,7 @@ fn whoever_only_slept_while_others_waited_is_the_culprit() {
     let mut d = Draw::new(2);
     let (app, b) = (d.program("app.exe"), d.program("b.exe"));
     d.run(1, b, 0.0, 1.0, WAIT).run(0, app, 1.0, 2.0, WAIT);
-    d.woken_by(400.0, b, Waker::Timer).run(1, b, 400.0, 400.3, WAIT).wake(400.2, app, b).run(0, app, 400.3, 401.0, WAIT);
+    d.woken_by(400.0, b, Waker::Timer).run(1, b, 400.0, 400.3, WAIT).wake(400.2, app, b).run(0, app, 400.3, 402.0, WAIT);
     expect(&d.ask(app, 1.0, 401.0), "b.exe", How::HeldLock, Likely);
 }
 
@@ -380,4 +380,27 @@ fn a_driver_that_waits_for_a_starved_helper() {
     d.run(1, app, 0.0, 1.0, WAIT).run(0, busy, 0.0, 600.0, READY).woken_by(500.6, app, gpu).run(1, app, 500.6, 501.0, WAIT);
     let v = d.ask(app, 1.0, 500.6);
     assert_eq!(v.sure, Unsure, "{v:#?}");
+}
+
+#[test]
+fn many_answers_are_many_questions() {
+    // app asks a pool of two threads through a third one, forty times in a row, 10 ms each
+    let play = |answers: usize| {
+        let mut d = Draw::new(4);
+        let (app, post) = (d.program("app.exe"), d.program("answers.exe"));
+        let pool = [d.thread(post), d.thread(post)];
+        let each = 400.0 / answers as f64;
+        for i in 0..answers {
+            let t = 1.0 + i as f64 * each;
+            let w = pool[i % 2];
+            d.run(0, app, t - 0.1, t, WAIT).wake(t - 0.05, post, app).run(1, post, t - 0.04, t, WAIT);
+            d.wake(t - 0.02, w, post).run(2, w, t, t + each - 0.1, WAIT).wake(t + each - 0.15, app, w);
+        }
+        d.run(0, app, 400.9, 420.0, WAIT);
+        d.ask(app, 0.9, 401.0)
+    };
+    expect(&play(40), "itself", How::KeptHelperBusy, Sure::Likely);
+    // one late answer is the helper's; but it worked on our own order, which may have been huge
+    let one = play(1);
+    assert!(name(&one.culprit) == "answers.exe", "{one:#?}");
 }

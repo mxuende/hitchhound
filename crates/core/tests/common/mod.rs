@@ -133,6 +133,15 @@ impl Draw {
         t
     }
     pub fn ask(&self, victim: Tid, from: f64, to: f64) -> Verdict {
+        // the computer goes on after what was drawn
+        let mut t = self.trace();
+        if let Some(e) = t.events.last().copied().filter(|e| e.t >= ms(to)) {
+            t.events.push(Event { t: e.t + ms(60.0), kind: Kind::Wake { target: 1, by: Waker::Interrupt } });
+        }
+        check(&explain(&t, &Stall { victim, from: ms(from), to: ms(to) }))
+    }
+    /// The recording ends where the drawing ends.
+    pub fn ask_cut(&self, victim: Tid, from: f64, to: f64) -> Verdict {
         check(&explain(&self.trace(), &Stall { victim, from: ms(from), to: ms(to) }))
     }
 }

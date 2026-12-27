@@ -46,11 +46,13 @@ fn server(ch: usize, dev: u32, lock: Option<usize>, extra: (Ns, Ns, Vec<Op>)) ->
     })
 }
 
-const CAUSES: [&str; 33] = [
+const CAUSES: [&str; 42] = [
     "high burst", "swarm of children", "hung window", "own window timer", "own sleeping worker", "tries again and again",
     "hog", "pinned hog", "disk flood", "lock asleep", "lock computing", "lock reading", "chain of locks", "long chain of locks", "flood with answers", "flood without answers",
     "flood that reads", "helper needs a lock", "slow helper", "sleepy helper", "own computing", "own sleep", "own reading", "own worker", "network", "network behind helper", "slow disk",
     "memory", "driver", "writes by a kernel worker", "starved lock holder", "helper asks a flooded helper", "pipe from a slow program",
+    "own questions", "own questions at once", "own questions to a pool", "own questions to a resting helper", "own questions to a reading helper",
+    "own questions through a helper", "own questions, a word on the way", "own questions, another thread asks", "every answer slow",
 ];
 
 struct Case {
@@ -108,6 +110,70 @@ fn world(seed: u64, cause: &str) -> Case {
     let (clock, hung) = (s.chan(8), s.chan(8));
     s.thread(csrss, normal + 5, start, server(clock, 0, None, (0, end, vec![Op::Sleep(r.range(120, 400) * MS)])));
     let pipe = s.chan(4);
+    // a helper nobody but this program uses; the program asks it for far too much
+    let quiz = s.process("answers.exe", false);
+    let (q1, q2) = (s.chan(400), s.chan(400));
+    let each = r.pick(&[30 * US, 200 * US, MS, 5 * MS, 15 * MS]);
+    let many = (r.range(200, 500) * MS / each).min(2500);
+    let rest = match cause {
+        "own questions to a resting helper" => vec![Op::Sleep(r.range(200, 2500) * US)],
+        "own questions, a word on the way" => vec![Op::Send { to: q2, cost: 20 * US, kb: 0, reply: false }],
+        _ => vec![],
+    };
+    let many = if cause == "own questions to a resting helper" { many.min(150) } else { many };
+    match cause {
+        "own questions to a pool" => {
+            // one thread takes the questions, others answer them
+            let who = std::rc::Rc::new(std::cell::RefCell::new(std::collections::VecDeque::<usize>::new()));
+            let w = who.clone();
+            s.thread(quiz, normal, start, Box::new(move |_, _, m| match m {
+                Some(m) => {
+                    w.borrow_mut().push_back(m.from);
+                    Op::Send { to: q2, cost: m.cost, kb: 0, reply: false }
+                }
+                None => Op::Recv(q1),
+            }));
+            for _ in 0..r.range(1, 3) {
+                let (w, mut done) = (who.clone(), false);
+                s.thread(quiz, normal, start, Box::new(move |_, _, m| match m {
+                    Some(m) => {
+                        done = true;
+                        Op::Cpu(m.cost)
+                    }
+                    None if std::mem::take(&mut done) => w.borrow_mut().pop_front().map_or(Op::Recv(q2), Op::Answer),
+                    None => Op::Recv(q2),
+                }));
+            }
+        }
+        "own questions through a helper" => {
+            let last = s.process("archive.exe", false);
+            s.thread(quiz, normal, start, server(q1, 0, None, (0, u64::MAX, vec![Op::Send { to: q2, cost: each, kb: 0, reply: true }, Op::Await])));
+            s.thread(last, normal, start, server(q2, 0, None, (0, 0, vec![])));
+        }
+        _ => {
+            let when = if cause == "every answer slow" { (t0, t0 + d, vec![Op::Cpu(r.range(8, 40) * MS)]) } else { (0, u64::MAX, rest) };
+            s.thread(quiz, normal, start, server(q1, 0, None, when));
+            s.thread(quiz, normal, start, server(q2, 0, None, (0, 0, vec![])));
+        }
+    }
+    let kb_each = if cause == "own questions to a reading helper" { 64 } else { 0 };
+    let cost_each = if cause == "own questions through a helper" { 20 * US } else { each };
+    // sometimes it was asked before, now and then
+    let known = r.chance(50);
+    let relay = s.chan(4);
+    if cause == "own questions, another thread asks" {
+        // the answers wake another thread of the program, and only that one tells the window
+        s.thread(app, normal, start, {
+            let (mut plan, mut to) = (Vec::<Op>::new(), None);
+            Box::new(move |_, _, m| {
+                if let Some(m) = m {
+                    to = Some(m.from);
+                    plan = (0..m.cost / US).flat_map(|_| [Op::Await, Op::Send { to: q1, cost: each, kb: 0, reply: true }]).collect();
+                }
+                plan.pop().or_else(|| to.take().map(Op::Answer)).unwrap_or(Op::Recv(relay))
+            })
+        });
+    }
     let what = cause.to_string();
     let (mut n, mut plan, mut began) = (r.range(0, 5), Vec::<Op>::new(), 0);
     let mut hurt = 0u32;
@@ -139,6 +205,15 @@ fn world(seed: u64, cause: &str) -> Case {
                 Some(vec![Op::DriverHere(r.range(120, 300) * MS), Op::Cpu(2 * MS)])
             }
             "pipe from a slow program" => Some(vec![Op::Recv(pipe)]),
+            // it asks as often as always, but now every answer takes long
+            "every answer slow" => Some((0..15).flat_map(|_| [Op::Send { to: q1, cost: 200 * US, kb: 0, reply: true }, Op::Await, Op::Cpu(5 * US)]).collect()),
+            "own questions at once" if bad => {
+                let n = many.min(390);
+                Some((0..n).map(|_| Op::Send { to: q1, cost: cost_each, kb: 0, reply: true }).chain((0..n).flat_map(|_| [Op::Await, Op::Cpu(5 * US)])).collect())
+            }
+            "own questions, another thread asks" if bad => Some(vec![Op::Send { to: relay, cost: many * US, kb: 0, reply: true }, Op::Await]),
+            w if w.starts_with("own questions") && bad => Some((0..many).flat_map(|_| [Op::Send { to: q1, cost: cost_each, kb: kb_each, reply: true }, Op::Await, Op::Cpu(5 * US)]).collect()),
+            w if w.starts_with("own questions") && known && n % 5 == 0 => Some(vec![Op::Send { to: q1, cost: cost_each, kb: kb_each, reply: true }, Op::Await]),
             _ => None,
         };
         let step = special.unwrap_or_else(|| match n % 4 {
@@ -277,6 +352,8 @@ fn world(seed: u64, cause: &str) -> Case {
         "helper needs a lock" => drop(s.thread(p, normal, t0, list(vec![Op::Lock(3), Op::Sleep(d), Op::Unlock(3)]))),
         "slow helper" | "sleepy helper" => truth = "service.exe",
         "own computing" | "own sleep" | "own reading" | "own worker" | "own sleeping worker" | "own window timer" => truth = "itself",
+        c if c.starts_with("own questions") => truth = "itself",
+        "every answer slow" => truth = "answers.exe",
         "network" | "network behind helper" => truth = "network",
         "slow disk" => {
             s.disks[0].stuck = (t0, t0 + d);
@@ -320,7 +397,7 @@ fn world(seed: u64, cause: &str) -> Case {
         // a sleep that cannot be told from a wait with a time limit
         "own sleep" | "own sleeping worker" => s.hazy_sleep,
         // it works for long after our own question: a slow helper or a huge order?
-        "slow helper" | "hung window" | "sleepy helper" => true,
+        "slow helper" | "hung window" | "sleepy helper" | "every answer slow" => true,
         _ => false,
     };
     Case { hidden, victim: s.tid(victim), truth: truth.into(), stalls, trace: s.trace }
@@ -338,7 +415,7 @@ struct Score {
 
 fn play(worlds: u64, seed: u64, only: Option<&str>, spoil: impl Fn(&mut Trace)) -> BTreeMap<&'static str, Score> {
     let mut all: BTreeMap<&str, Score> = BTreeMap::new();
-    for cause in CAUSES.iter().filter(|c| only.map_or(true, |o| **c == o)) {
+    for cause in CAUSES.iter().filter(|c| only.map_or(true, |o| c.starts_with(o))) {
         for w in 0..worlds {
             let mut c = world(seed + w * 7919, cause);
             if std::env::var("SHOW").is_ok() && c.stalls.is_empty() {
@@ -346,7 +423,13 @@ fn play(worlds: u64, seed: u64, only: Option<&str>, spoil: impl Fn(&mut Trace)) 
             }
             spoil(&mut c.trace);
             for (from, to) in &c.stalls {
+                let clock = std::time::Instant::now();
                 let v = check(&explain(&c.trace, &Stall { victim: c.victim, from: *from, to: *to }));
+                let took = clock.elapsed();
+                assert!(took.as_secs() < 5, "{cause}, seed {}: {took:?} for {} events", seed + w * 7919, c.trace.events.len());
+                if took.as_millis() > 200 && std::env::var("SHOW").is_ok() {
+                    println!("slow: {cause}, seed {}: {took:?} for {} events", seed + w * 7919, c.trace.events.len());
+                }
                 let e = all.entry(cause).or_default();
                 let got = name(&v.culprit);
                 let result = if v.sure == Sure::Unsure && c.hidden {
@@ -405,7 +488,7 @@ fn planted_causes_are_found() {
     assert!(t.unsure as f64 <= 0.20 * n, "unsure too often");
     let own = all.iter().filter(|(k, _)| k.starts_with("own")).fold((0, 0), |a, (_, s)| (a.0 + s.right, a.1 + s.right + s.innocent + s.wrong + s.unsure));
     assert!(own.0 as f64 >= 0.95 * own.1 as f64, "a program that froze itself was not told so: {own:?}");
-    for c in CAUSES.iter().filter(|c| only.as_deref().map_or(true, |o| **c == o)) {
+    for c in CAUSES.iter().filter(|c| only.as_deref().map_or(true, |o| c.starts_with(o))) {
         assert!(all.contains_key(c), "{c} never froze anything, so it was not tested");
     }
 }
