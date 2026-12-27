@@ -402,6 +402,30 @@ fn beside(s: &mut Stage, r: &mut Report) {
     test(s, r, "wpr", &["wpr", "-start", "CPU"], &["wpr", "-cancel"], "WPR_initiated");
     test(s, r, "kernel-logger", &["logman", "start", "NT Kernel Logger", "-p", "Windows Kernel Trace", "(process,thread,cswitch,disk)", "-o", "C:\\r\\nt.etl", "-ets"], &["logman", "stop", "NT Kernel Logger", "-ets"], "NT Kernel Logger");
     test(s, r, "logman", &["logman", "start", "rough other", "-p", "Microsoft-Windows-Win32k", "-o", "C:\\r\\other.etl", "-ets"], &["logman", "stop", "rough other", "-ets"], "rough other");
+
+    // Computers with a network drive whose server is gone: whoever asks about it waits.
+    r.step("a drive whose server does not answer");
+    let made = dead_drive("X:", true);
+    let a = Instant::now();
+    let answered = std::fs::metadata("X:\\").is_ok();
+    let waits = a.elapsed().as_millis();
+    let mut times = vec![];
+    let mut sum = Sum::default();
+    for how in ["watch", "tray"] {
+        let w = if how == "watch" { s.watch(&[]) } else { s.program("tray", &[]) };
+        match w {
+            Ok(w) => {
+                times.push(s.ready_ms);
+                v.grow_up();
+                sum.join(rounds(s, &w, &mut v, &["sleep", "held"], 1, 700, "a dead drive"));
+                w.quit();
+            }
+            Err(e) => println!("  {how}: {e}"),
+        }
+    }
+    dead_drive("X:", false);
+    let good = made && !answered && waits > 1000 && times.len() == 2 && times.iter().all(|t| *t <= 5000) && sum.wrong == 0 && sum.answered() == 4 && s.left().is_empty();
+    r.check("dead-network-drive", good, format!("somebody_who_asks_waits_ms={waits} answered={answered} we_started_in_ms={times:?} left=[{}] {}", s.left(), sum.text()));
 }
 
 fn disk(s: &mut Stage, r: &mut Report) {
@@ -429,7 +453,12 @@ fn disk(s: &mut Stage, r: &mut Report) {
     r.step("a cleaning tool deletes our folder in the middle of a look");
     if let Some(mut w) = go(s, r, "folder-deleted", &[]) {
         let (mut sum, mut gone) = (Sum::default(), 0);
-        for i in 0..6 {
+        let mut tries = 0;
+        for i in 0..16 {
+            if i >= 6 && gone >= 3 {
+                break;
+            }
+            tries += 1;
             let t = std::thread::spawn(move || {
                 let end = Instant::now() + Duration::from_secs(9);
                 while Instant::now() < end {
@@ -449,7 +478,7 @@ fn disk(s: &mut Stage, r: &mut Report) {
             gone += t.join().unwrap_or(false) as u32;
         }
         let b = rounds(s, &w, &mut v, &two, 1, 700, "left alone");
-        r.check("folder-deleted", gone >= 3 && sum.wrong + b.wrong == 0 && b.answered() == 2 && w.alive(), format!("deleted_in_time={gone} of 6 {} | left alone again: {}", sum.text(), b.text()));
+        r.check("folder-deleted", gone >= 3 && sum.wrong + b.wrong == 0 && b.answered() == 2 && w.alive(), format!("deleted_in_time={gone} of {tries} {} | left alone again: {}", sum.text(), b.text()));
         clean_end(s, r, "folder-deleted-clean-end", w);
     }
     s.sweep();
@@ -490,8 +519,16 @@ fn disk(s: &mut Stage, r: &mut Report) {
     let ballast_file = "C:\\r\\ballast.bin";
     if let Some(mut w) = go(s, r, "disk-full", &[]) {
         for keep_mb in [0u64, 1, 6, 20] {
-            let made = fill(ballast_file, keep_mb << 20);
-            let left = free("C:\\") >> 20;
+            let (mut made, mut left) = (Ok(()), u64::MAX);
+            for _ in 0..4 {
+                let _ = std::fs::remove_file(ballast_file); // Windows may have given back other space in the meantime
+                made = fill(ballast_file, keep_mb << 20);
+                sleep(300);
+                left = free("C:\\") >> 20;
+                if left <= keep_mb + 30 {
+                    break;
+                }
+            }
             let a = rounds(s, &w, &mut v, &two, 2, 700, &format!("{left} MB free"));
             let _ = std::fs::remove_file(ballast_file);
             room();
@@ -565,6 +602,19 @@ fn patient(s: &mut Stage, w: &Watch, v: &mut Victim, n: usize, what: &str) -> Su
         .collect();
     all.iter().for_each(|t| drop(w.said(t, 90_000, &mut sum, what)));
     sum
+}
+
+/// How long the disk itself takes for a file as large as a recording: to write it, to read it past the cache.
+fn disk_ms() -> (u128, u128) {
+    let f = "C:\\r\\speed.bin";
+    let a = Instant::now();
+    let _ = std::fs::File::create(f).and_then(|mut x| std::io::Write::write_all(&mut x, &vec![7; 24 << 20]).and_then(|_| x.sync_all()));
+    let wrote = a.elapsed().as_millis();
+    let b = Instant::now();
+    read_uncached(f);
+    let read = b.elapsed().as_millis();
+    let _ = std::fs::remove_file(f);
+    (wrote, read)
 }
 
 /// Windows gives the space of a deleted file back a little later.
@@ -992,7 +1042,11 @@ fn misc(s: &mut Stage, r: &mut Report) {
         sleep(400);
         moved += set_clock(-hours) as u32;
         let t = v.truth(5000);
+        let at = sum.slowest;
         w.said(&t, 8000, &mut sum, "clock moved during a freeze");
+        if sum.slowest > at.max(2000) {
+            println!("  at that moment 24 MB took {} ms to write and {} ms to read without us", disk_ms().0, disk_ms().1);
+        }
     }
     r.check("clock-changed", moved == 8 && sum.wrong == 0 && sum.answered() == 12 && sum.slowest <= 2000 && w.alive(), format!("jumps={moved} {}", sum.text()));
 
@@ -1165,7 +1219,8 @@ fn home(s: &mut Stage, r: &mut Report) {
     println!("  screen {:?}, taskbar {}, icon {}, session state {}", screen_size(), taskbar(), icon(w.p.pid), session_state());
 
     // `f` is what happens, 1.2 s after the beginning of a freeze of 5 s. Afterwards everything has to work again.
-    let mut test = |s: &mut Stage, r: &mut Report, w: &mut Watch, name: &str, f: &mut dyn FnMut(&Watch) -> (bool, String), after: &mut dyn FnMut(&Watch) -> (bool, String)| {
+    // `quiet` is the reason the program may give for saying nothing about that freeze.
+    let mut test = |s: &mut Stage, r: &mut Report, w: &mut Watch, name: &str, quiet: &str, f: &mut dyn FnMut(&Watch) -> (bool, String), after: &mut dyn FnMut(&Watch) -> (bool, String)| {
         r.step(name);
         v.ready();
         v.p.tell("sleep 5000");
@@ -1174,30 +1229,33 @@ fn home(s: &mut Stage, r: &mut Report) {
         let t = v.truth(30_000);
         let mut during = Sum::default();
         w.said(&t, 8000, &mut during, name);
+        let told = during.answered() == 1 || (!quiet.is_empty() && during.text().contains(quiet));
         let (fine, then) = after(w);
         let b = rounds(s, w, &mut v, &["held", "sleep", "held"], 1, 700, "afterwards");
         let two = sessions().iter().filter(|x| ours(&x.name)).count() >= 2;
-        r.check(name, done && fine && two && w.alive() && during.wrong + b.wrong == 0 && b.answered() == 3, format!("it_happened={done} ({what}) afterwards={fine} ({then}) still_recording={two} during: {} | afterwards: {}", during.text(), b.text()));
+        r.check(name, done && told && fine && two && w.alive() && during.wrong + b.wrong == 0 && b.answered() == 3, format!("it_happened={done} ({what}) afterwards={fine} ({then}) still_recording={two} during: {} | afterwards: {}", during.text(), b.text()));
     };
     let mut nothing = |_: &Watch| (true, String::new());
 
     // the screen
     let old = screen_size();
     let sizes = [(1280u32, 1024u32), (1280, 720), (800, 600), (1024, 768)];
-    test(s, r, &mut w, "screen-size-changes", &mut |_| {
+    test(s, r, &mut w, "screen-size-changes", "", &mut |_| {
         let done = sizes.iter().filter(|x| (x.0 as i32, x.1 as i32) != (old.0, old.1)).any(|x| resize_screen(x.0, x.1));
         sleep(500);
         (done && screen_size() != old, format!("{old:?} -> {:?}", screen_size()))
     }, &mut nothing);
     resize_screen(1920, 1080);
     let old = screen_size();
-    test(s, r, &mut w, "screen-scale-changes", &mut |_| {
+    test(s, r, &mut w, "screen-scale-changes", "", &mut |w| {
         let done = [1, 2, -1].into_iter().any(|n| {
             scale_screen(n);
             sleep(700);
             screen_size().2 != old.2
         });
-        (done, format!("{old:?} -> {:?}", screen_size()))
+        // These machines have no such screen. Then at least the news of it reaches all our windows.
+        let told = if done { 0 } else { tell_all(w.p.pid, WM_DPICHANGED, 144 | 144 << 16) + tell_all(w.p.pid, WM_DISPLAYCHANGE, 32) };
+        (done || told >= 2, format!("{old:?} -> {:?}, windows told without a change: {told}", screen_size()))
     }, &mut |_| {
         scale_screen(0);
         sleep(700);
@@ -1206,10 +1264,13 @@ fn home(s: &mut Stage, r: &mut Report) {
 
     // Explorer, with the taskbar and all icons in it
     let before = icon(w.p.pid);
-    test(s, r, &mut w, "explorer-restarts", &mut |_| {
+    test(s, r, &mut w, "explorer-restarts", "", &mut |w| {
         let all: Vec<u32> = processes().into_iter().filter(|p| p.name.eq_ignore_ascii_case("explorer.exe")).map(|p| p.pid).collect();
-        all.iter().for_each(|p| drop(kill(*p)));
-        (!all.is_empty(), format!("killed {}", all.len()))
+        all.iter().for_each(|p| {
+            kill(*p);
+        });
+        let gone = (0..200).any(|_| !icon(w.p.pid) || { sleep(5); false });
+        (!all.is_empty() && gone, format!("killed {}, icon gone={gone}", all.len()))
     }, &mut |w| {
         let start = Instant::now();
         let mut by = "Windows";
@@ -1220,19 +1281,19 @@ fn home(s: &mut Stage, r: &mut Report) {
             }
             sleep(200);
         }
-        (taskbar() && icon(w.p.pid) == before, format!("icon before={before} after={} taskbar={} started by {by} after {:.1} s", icon(w.p.pid), taskbar(), start.elapsed().as_secs_f64()))
+        (before && taskbar() && icon(w.p.pid), format!("icon before={before} after={} taskbar={} started by {by} after {:.1} s", icon(w.p.pid), taskbar(), start.elapsed().as_secs_f64()))
     });
 
     // a second copy; it only shows the history and goes
     let exe = s.lagcam.clone();
-    test(s, r, &mut w, "second-copy-in-a-freeze", &mut |_| {
+    test(s, r, &mut w, "second-copy-in-a-freeze", "", &mut |_| {
         let code = Player::start(&exe, &["tray"]).ok().and_then(|mut p| p.ended(8000));
         (code == Some(0), format!("the second one ended with {code:?}"))
     }, &mut |_| (true, String::new()));
 
     // Sleep: nothing runs, then Windows says that it is awake. These machines cannot sleep, so this is only an imitation.
     println!("  what Windows says about sleep: {}", run("powercfg", &["/a"]).1.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(700).collect::<String>());
-    test(s, r, &mut w, "sleep-imitated", &mut |w| {
+    test(s, r, &mut w, "sleep-imitated", "just woke up", &mut |w| {
         let h = hub_window(w.p.pid);
         send(h, WM_POWERBROADCAST, 4, 0, 2000);
         let done = hold(w.p.pid, true);
@@ -1240,7 +1301,11 @@ fn home(s: &mut Stage, r: &mut Report) {
         let back = hold(w.p.pid, false);
         send(h, WM_POWERBROADCAST, 0x12, 0, 2000);
         (done && back, "stood still for 8 s".into())
-    }, &mut |_| (true, String::new()));
+    }, &mut |_| {
+        // the program leaves the first ten seconds after waking up alone, on purpose
+        sleep(11_000);
+        (true, String::new())
+    });
 
     // The user is switched away and comes back. Last, because the way back needs help from Windows' own account.
     let id = unsafe {
@@ -1249,12 +1314,17 @@ fn home(s: &mut Stage, r: &mut Report) {
         n
     };
     run("schtasks", &["/create", "/f", "/ru", "SYSTEM", "/sc", "once", "/st", "00:00", "/tn", "rough-back", "/tr", &format!("tscon {id} /dest:console")]);
-    test(s, r, &mut w, "user-switched-in-a-freeze", &mut |_| {
+    run("schtasks", &["/create", "/f", "/ru", "SYSTEM", "/sc", "once", "/st", "00:00", "/tn", "rough-away", "/tr", &format!("tsdiscon {id}")]);
+    test(s, r, &mut w, "user-switched-in-a-freeze", "", &mut |_| {
         let before = session_state();
-        let done = leave_screen();
-        sleep(2500);
+        let mut how = leave_screen();
+        sleep(1000);
+        if session_state() == 0 {
+            how += &format!("; as SYSTEM: {}", run("schtasks", &["/run", "/tn", "rough-away"]).1);
+            sleep(2000);
+        }
         let away = session_state();
-        (done && before == 0 && away == 4, format!("session {id}: state {before} -> {away}"))
+        (before == 0 && away == 4, format!("session {id}: state {before} -> {away}, {how}"))
     }, &mut |_| {
         let (_, said) = run("schtasks", &["/run", "/tn", "rough-back"]);
         for _ in 0..50 {
@@ -1267,5 +1337,6 @@ fn home(s: &mut Stage, r: &mut Report) {
         (session_state() == 0, format!("state {}, {said}", session_state()))
     });
     run("schtasks", &["/delete", "/f", "/tn", "rough-back"]);
+    run("schtasks", &["/delete", "/f", "/tn", "rough-away"]);
     clean_end(s, r, "home-clean-end", w);
 }

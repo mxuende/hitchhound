@@ -448,14 +448,19 @@ pub fn hold(pid: u32, still: bool) -> bool {
 
 /// Is the icon beside the clock there? Every program of ours has exactly one, number 1 of its hidden window.
 pub fn icon(pid: u32) -> bool {
-    use windows_sys::Win32::UI::Shell::{Shell_NotifyIconGetRect, NOTIFYICONIDENTIFIER};
+    use windows_sys::Win32::UI::Shell::{Shell_NotifyIconGetRect, Shell_NotifyIconW, NIM_MODIFY, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER};
     unsafe {
         let mut id: NOTIFYICONIDENTIFIER = zeroed();
         id.cbSize = size_of::<NOTIFYICONIDENTIFIER>() as u32;
         id.hWnd = hub_window(pid);
         id.uID = 1;
         let mut r = zeroed();
-        !id.hWnd.is_null() && Shell_NotifyIconGetRect(&id, &mut r) >= 0
+        // Windows 11 does not say where hidden icons are, but it refuses a change of an icon that is not there.
+        let mut same: NOTIFYICONDATAW = zeroed();
+        same.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+        same.hWnd = id.hWnd;
+        same.uID = 1;
+        !id.hWnd.is_null() && (Shell_NotifyIconGetRect(&id, &mut r) >= 0 || Shell_NotifyIconW(NIM_MODIFY, &same) != 0)
     }
 }
 
@@ -506,7 +511,40 @@ pub fn session_state() -> i32 {
 }
 
 /// What "switch user" does to the session of the one who leaves.
-pub fn leave_screen() -> bool {
+pub fn leave_screen() -> String {
     use windows_sys::Win32::System::RemoteDesktop::*;
-    unsafe { WTSDisconnectSession(null_mut(), WTS_CURRENT_SESSION, 0) != 0 }
+    if unsafe { WTSDisconnectSession(null_mut(), WTS_CURRENT_SESSION, 0) } != 0 { "done".into() } else { format!("refused: {}", error()) }
+}
+
+/// Sends a message to every window of a process; how many took it.
+pub fn tell_all(pid: u32, m: u32, a: usize) -> u32 {
+    unsafe extern "system" fn each(w: HWND, l: LPARAM) -> i32 {
+        let x = &mut *(l as *mut (u32, Vec<HWND>));
+        let mut pid = 0;
+        GetWindowThreadProcessId(w, &mut pid);
+        if pid == x.0 {
+            x.1.push(w);
+        }
+        1
+    }
+    let mut x: (u32, Vec<HWND>) = (pid, vec![]);
+    unsafe { EnumWindows(Some(each), &mut x as *mut _ as LPARAM) };
+    x.1.into_iter().filter(|w| send(*w, m, a, 0, 2000)).count() as u32
+}
+
+/// A network drive as Windows sets it up, to a server that does not exist. Whoever looks at it waits until Windows gives up.
+pub fn dead_drive(letter: &str, on: bool) -> bool {
+    let to = wide("\\Device\\Mup\\192.0.2.1\\files");
+    unsafe { DefineDosDeviceW(if on { DDD_RAW_TARGET_PATH } else { DDD_REMOVE_DEFINITION | DDD_RAW_TARGET_PATH | DDD_EXACT_MATCH_ON_REMOVE }, wide(letter).as_ptr(), to.as_ptr()) != 0 }
+}
+
+/// Reads a whole file from the disk itself, not from memory.
+pub fn read_uncached(path: &str) {
+    use std::io::Read;
+    use std::os::windows::fs::OpenOptionsExt;
+    let buffer = &mut vec![0u8; (1 << 20) + 4096][..];
+    let from = buffer.as_ptr().align_offset(4096);
+    if let Ok(mut f) = std::fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN).open(path) {
+        while f.read(&mut buffer[from..from + (1 << 20)]).is_ok_and(|n| n > 0) {}
+    }
 }
