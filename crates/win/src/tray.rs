@@ -9,7 +9,9 @@ use std::cell::RefCell;
 use std::io::Write;
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -246,10 +248,32 @@ fn open_page(at: &str) {
     setup::open(&open.to_string_lossy());
 }
 
+/// After a freeze people go on typing at once, and a note would come right into it. So it waits until mouse and keyboard have
+/// rested for 2 s, but not for ever, and only the newest one.
+fn a_good_moment() -> bool {
+    static NEWEST: AtomicU32 = AtomicU32::new(0);
+    let me = NEWEST.fetch_add(1, Relaxed) + 1;
+    let begin = Instant::now();
+    loop {
+        let ago = input_ago_ms();
+        if ago >= REST_MS {
+            return NEWEST.load(Relaxed) == me;
+        }
+        if begin.elapsed() > Duration::from_secs(60) || NEWEST.load(Relaxed) != me {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(REST_MS - ago + 20));
+    }
+}
+const REST_MS: u64 = 2_000;
+
 /// `asked`: the user chose it in the menu, so it comes up whatever Windows thinks of the moment.
 fn show_note(hwnd: HWND, h: Hiccup, lang: Lang, asked: bool) {
     let hwnd = hwnd as isize;
     let _ = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
+        if !asked && !a_good_moment() {
+            return; // it is in the list anyway
+        }
         let mut n = note_for(&h, lang, &[Act::OpenSettings("")]);
         n.asked |= asked;
         let c = note::show(&n, lang);

@@ -1,5 +1,5 @@
 //! Measuring ourselves: what the running program uses, and how much the recording slows other work down.
-use crate::etw::{names, stats, Session, Stats};
+use crate::etw::{control, names, props, stats, Session, Stats};
 use crate::logic::{option, ring, slowdown, Ring};
 use crate::setup::find_running;
 use crate::sys::*;
@@ -14,11 +14,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::Ioctl::{DISK_PERFORMANCE, IOCTL_DISK_PERFORMANCE};
+use windows_sys::Win32::System::Diagnostics::Etw::EVENT_TRACE_CONTROL_FLUSH;
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::ProcessStatus::*;
 use windows_sys::Win32::System::Threading::*;
-use windows_sys::Win32::System::WindowsProgramming::QueryProcessCycleTime;
-use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+use windows_sys::Win32::System::WindowsProgramming::{QueryProcessCycleTime, QueryThreadCycleTime};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 struct Sample {
     qpc: u64,
@@ -44,6 +45,47 @@ fn tsc() -> u64 {
     return unsafe { core::arch::x86_64::_rdtsc() };
     #[cfg(not(target_arch = "x86_64"))]
     return qpc();
+}
+
+/// What the parts of one heartbeat cost, each after a real pause: right after another call everything would still lie in the
+/// processor's own memory, and look cheaper than it is.
+fn parts(delays: &str) -> String {
+    let ghz = {
+        let (q, t) = (qpc(), tsc());
+        std::thread::sleep(Duration::from_millis(50));
+        (tsc() - t) as f64 / ((qpc() - q) as f64 / freq() as f64)
+    };
+    let own = || {
+        let mut c = 0;
+        unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut c) };
+        c
+    };
+    let me = open_thread(unsafe { GetCurrentThreadId() });
+    let front = || unsafe { GetWindowThreadProcessId(GetForegroundWindow(), null_mut()) };
+    let all: [(&str, &dyn Fn()); 8] = [
+        ("nothing", &|| {}),
+        ("clock", &|| { awake_clock_ms(); }),
+        ("window in front", &|| { front(); }),
+        ("free memory", &|| { free_memory(); }),
+        ("processor time of a thread", &|| { me.as_ref().and_then(thread_cpu_ms); }),
+        ("anybody there", &|| { nobody_for_ms(); }),
+        ("hand over the reports", &|| { control(delays, &mut props(), EVENT_TRACE_CONTROL_FLUSH); }),
+        ("list of programs", &|| { crate::tables::memory(false); }),
+    ];
+    let mut text = vec![];
+    for (name, f) in all {
+        let (mut sum, begin, n) = (0, own(), if name == "list of programs" { 10 } else { 60 });
+        for _ in 0..n {
+            std::thread::sleep(Duration::from_millis(20));
+            let t = own();
+            f();
+            sum += own() - t;
+        }
+        let us = |c: u64| c as f64 / ghz * 1e6 / n as f64;
+        text.push(format!("\"{name}\":[{:.1},{:.1}]", us(sum), us(own() - begin)));
+    }
+    let cpu = std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_default();
+    format!("{{\"us_alone_and_with_waking_up\":{{{}}},\"processor\":\"{cpu}, {:.2} GHz\"}}", text.join(","), ghz / 1e9)
 }
 
 /// `cost --seconds N [--always] [--load]`: measures the installed program if it runs, else a `watch` started for the purpose.
@@ -77,6 +119,7 @@ pub fn cost(args: &[String]) -> Result<Vec<String>, String> {
     let mut m: PROCESS_MEMORY_COUNTERS_EX = unsafe { zeroed() };
     unsafe { K32GetProcessMemoryInfo(h.0, &mut m as *mut _ as *mut PROCESS_MEMORY_COUNTERS, size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32) };
     let [ring, delays, _] = names(!real.is_null()).map(|n| stats(&n));
+    let parts = if always { parts(&names(!real.is_null())[1]) } else { String::new() };
     if let Some(mut c) = child {
         if c.try_wait().ok().flatten().is_some() {
             return Err("the measured program ended early; run `check` to see why".into());
@@ -109,6 +152,9 @@ pub fn cost(args: &[String]) -> Result<Vec<String>, String> {
         format!("C4 nothing written, .exe at most 3 MB: {written} bytes, {exe:.2} MB {}", pass(written == 0 && exe <= 3.0)),
         format!("C5 no wake-ups of ours when nobody touches the computer: {wakes} {rests}; no input for {nobody:?} ms at the start and the end"),
     ];
+    if always {
+        out.push(parts);
+    }
     if wakes > 0 && !always {
         out.push(format!("measured from {} to {}; what the program wrote down until it ended:", a.qpc, b.qpc));
         out.extend(std::fs::read_to_string(&log).unwrap_or_default().lines().map(|l| l.chars().take(300).collect()));
