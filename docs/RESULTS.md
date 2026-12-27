@@ -101,3 +101,29 @@ The new caution has a price: twice as many "not sure". The examiner judges that 
 Same stalls, other methods: our old prototype 66.0% right and 34.0% innocents; busiest program 40.3% and 59.7%.
 The next version, c1beb49, on the same set: 399 of 405, 4 innocents, 233 not sure, the same 6 mistakes.
 Not done yet: playing round 2 again without the troublemakers. Two recordings had overflowed and were made again before marking.
+
+## 2026-12-27: 16 planted causes on real Windows, second full run: failed, wrong names went from 20 to 2
+Run: https://github.com/mxuende/hitchhound/actions/runs/52063580493, version 8032047, 5 machines, only our program. 160 planted freezes, 10 per cause; 8 did not freeze anything and do not count, 152 remain.
+
+| Pass line | First run | This run | |
+| --- | --- | --- | --- |
+| A1 a named cause is right, at least 99% | 90 of 110 | 88 of 90, 97.8% (6 of the 88 only say "memory", not which program ate it) | **failed** |
+| A2 innocent programs named, 0 | 0 | 2, both times **our own program** | **failed** |
+| A3 "not sure" or silent, at most 20% | 11 of 121 | 48 "not sure" (31.6%), 14 not noticed | **failed** |
+| A4 own fault said so, never somebody else | 20 of 20 | 30 of 30 | passed |
+| A5 verdict within 2 s | longest 2.5 s | under 1 s in the middle for every cause but memory (7.7 s, longest 9.4 s) | **failed** |
+| at least 10 usable cases per cause | 4 causes missing | all but "flooded disk" (2 of 10); there and in "many children" (10 of 10 not noticed) the scenes were too weak, most freezes under 0.2 s | **failed** |
+
+* Why our own program was named: since the version before, we send the window in front an empty message a few times a second. A window that was already waiting for somebody wakes up for it, answers and waits on, and the recording then says "woken by us". Since af12c03 our messages are taken out before judging. Not yet proven on real Windows.
+* 10 of 10 right: work of its own, waiting of its own, a timer of its own, a named lock, a locked part of a file. Processor hog 8 of 10.
+* "Not sure" on purpose: a file held open by another program (10 of 10) and a flooded helper (10 of 10). In the first run both got a wrong name every time.
+* Worse than the first run: hung window (3 right, 5 not sure, 2 wrong; was 10 right), chain of 3 (5 right; was 10), chain of 2 and slow network (6 right each; were 10).
+
+## 2026-12-27: rough treatment on three Windows systems: no wrong name
+Run: https://github.com/mxuende/hitchhound/actions/runs/52065748664, version 2e52500, Windows Server 2022, 2025 and Windows 11 on ARM; the groups "long" and "misc" only.
+
+* 32 of 33 checks passed: 30 freezes in a row, two at once, freezes longer than the recording, 5000 more threads, 300 more programs, the clock set back and forth, a locked screen, a frozen program that is ended.
+* 230 answers right, 35 "not sure", **0 wrong**.
+* Failed: one answer took 3.4 s while the clock was being changed (A5 allows 2 s).
+* Silent 8 times: 4 behind a locked screen, 2 freezes of 0.25 and 0.3 s on Server 2022, and twice the first freeze of 3 s in the check "longer than the recording". The last one is still to be explained.
+* In this version both our program (it asks more often) and the test (it waits longer on ARM) were changed, so we do not know which of the two made ARM pass.

@@ -27,8 +27,8 @@
 
 | | Goal | Latest result |
 | --- | --- | --- |
-| Right when it names a cause | at least 99% | 98.5% in the second secret exam (Linux). First run on real Windows: 90 of 110 |
-| Innocent programs blamed | 0 | 4 of 668 in the second secret exam (Linux). First run on real Windows: 0 |
+| Right when it names a cause | at least 99% | 98.5% in the second secret exam (Linux). Real Windows: 88 of 90 in the latest full run |
+| Innocent programs blamed | 0 | 4 of 668 in the second secret exam (Linux). Real Windows: 2 of 152, both times Hitchhound blamed itself |
 | Processor use of its own process | under 0.1% of one core | 0.02% while watching |
 | Memory | under 10 MB, plus at most 32 MB of buffers | 1.5 MB, plus 24 MB of buffers |
 

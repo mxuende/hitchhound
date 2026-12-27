@@ -9,10 +9,10 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 ## 1. The verdict is right (first of all: nobody gets a download before this passes)
 | Detail | State |
 | --- | --- |
-| Right when it names a cause, at least 99% | ❌ secret exam 98.5% in round 2 (95.8% in round 1); first run on real Windows 90 of 110 |
-| No innocent program blamed | ❌ secret exam 4 times in round 2 (9 in round 1); ✅ 0 in the first run on real Windows |
-| A program that froze itself is not blamed on others | ❌ secret exam 4 of 82 in round 2 (7 of 78 in round 1); ✅ 20 of 20 right in the first run on real Windows |
-| "Not sure" in at most 20% | ❌ secret exam 34.6% in round 2 (17% in round 1) |
+| Right when it names a cause, at least 99% | ❌ secret exam 98.5% in round 2 (95.8% in round 1); real Windows 88 of 90 in the second full run (90 of 110 in the first) |
+| No innocent program blamed | ❌ secret exam 4 times in round 2 (9 in round 1); ❌ real Windows 2 of 152, both times our own program, changed since, to be repeated |
+| A program that froze itself is not blamed on others | ❌ secret exam 4 of 82 in round 2 (7 of 78 in round 1); ✅ real Windows 30 of 30 (second full run) |
+| "Not sure" in at most 20% | ❌ secret exam 34.6% in round 2 (17% in round 1); real Windows 31.6% |
 | Tells apart: clock, network, disk, another program | 🔧 measured on six machines |
 | Gaps in a recording make it less sure, never wrong | 🔧 |
 | Names the plug-in, input method or right-click add-on inside a program | 🔧 experiment running; today it only says "inside this program" |
@@ -22,13 +22,13 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 ## 2. It notices
 | Detail | State |
 | --- | --- |
-| A window that hangs for 0.2 s or more | ✅ under normal load; ❌ often missed when processor or memory are full |
+| A window that hangs for 0.2 s or more | ✅ under normal load, from 0.4 s on for certain (0.25 and 0.3 s: 8 of 9 each); ❌ often missed when processor or memory are full |
 | Programs that start slowly | 🔧 now judged and logged, no note yet |
-| Freezes in a row, two at once, very long ones | ❌ failed in the first round, changed since, to be repeated |
+| Freezes in a row, two at once, very long ones | ✅ three Windows systems ([run](https://github.com/mxuende/hitchhound/actions/runs/52065748664)); ❌ twice a first freeze of 3 s stayed without an answer |
 | A late mouse, stutter in full-screen games | ⬜ not noticed today |
 | Slow boot, slow after waking up | ⬜ 👤 |
 | Never reports a freeze that did not happen | ❌ a few in the log, none shown to the user |
-| Verdict within 2 s | ❌ up to 3.5 s |
+| Verdict within 2 s | ❌ up to 3.4 s, with a full memory up to 9.4 s |
 
 ## 3. Nobody feels it
 | Detail | State |
@@ -81,7 +81,7 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | Detail | State |
 | --- | --- |
 | Windows Server 2022 and 2025 | 🔧 |
-| Windows 11 on ARM | ❌ most freezes not noticed in the first round; the test itself may be at fault |
+| Windows 11 on ARM | 🔧 the rough groups "long" and "misc" pass ([run](https://github.com/mxuende/hitchhound/actions/runs/52065748664)), the others are to come |
 | Windows 10 and ordinary Windows 11 at home | 👤 not available on the free test machines |
 | Graphics, sound and network drivers of different makers | 👤 |
 | WeChat, QQ, Chinese virus scanners and input methods | 👤 |
