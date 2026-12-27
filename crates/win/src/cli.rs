@@ -91,14 +91,19 @@ fn alone() -> Result<Handle, String> {
 /// J lines go to the log, H lines to the history.
 fn analyze(args: &[String]) -> Result<Vec<String>, String> {
     let until = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(u64::MAX);
-    let known = tables::known(until); // first, before more programs end
     let began = Instant::now();
+    let mut steps = Vec::new(); // when each step was done, to see where the time goes on a busy computer
+    let mut step = || steps.push(began.elapsed().as_millis());
+    let known = tables::known(until); // first, before more programs end
+    step();
     let file = args.first().ok_or("no file")?;
     let lost = [1, 2].map(|i| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(0));
     let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
     let size = bytes.len();
+    step();
     let r = explain::open(&bytes, &known, lost, args.get(3).and_then(|s| s.parse().ok()))?;
     drop(bytes);
+    step();
     let mut out = Vec::new();
     let mut all = Vec::new();
     for (n, spec) in args.iter().skip(5).enumerate() {
@@ -127,7 +132,7 @@ fn analyze(args: &[String]) -> Result<Vec<String>, String> {
             continue;
         }
         let (n, a, x) = (t.n, &t.a, &t.x);
-        out.push(format!("J\t{n}\t{},\"complete\":{},\"file_bytes\":{size},\"helper_peak_mb\":{:.0},\"helper_ms\":{},\"recording\":{{{}}}", verdict_json(&x.verdict), x.complete, peak_mb(), t.ms, explain::summary(&r)));
+        out.push(format!("J\t{n}\t{},\"complete\":{},\"file_bytes\":{size},\"helper_peak_mb\":{:.0},\"helper_ms\":{},\"steps_ms\":{steps:?},\"helper_cpu_ms\":{},\"recording\":{{{}}}", verdict_json(&x.verdict), x.complete, peak_mb(), t.ms, my_cpu_ms(), explain::summary(&r)));
         // An empty name means the whole computer. A program that has ended is still in the recording.
         let named = || r.r.trace.processes.get(&a.pid).map_or("?".to_string(), |p| p.name.clone());
         let victim = match (t.desktop, t.name.as_str()) {

@@ -171,6 +171,11 @@ pub fn process_age_ms(h: &Handle) -> Option<u64> {
     }
 }
 
+/// Processor time this program has used.
+pub fn my_cpu_ms() -> u64 {
+    open_process(unsafe { GetCurrentProcessId() }, PROCESS_QUERY_LIMITED_INFORMATION).map_or(0, |h| process_cpu(&h) / 10_000)
+}
+
 /// Processor time used so far, in 100 ns, as Windows books it.
 pub fn process_cpu(h: &Handle) -> u64 {
     unsafe {
