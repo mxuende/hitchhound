@@ -5,13 +5,17 @@
 #![forbid(unsafe_code)]
 mod file;
 mod kernel;
+mod refused;
 mod stacks;
 mod summary;
+mod whose;
 mod xpress;
 
 pub use kernel::{Info, DEV_UNKNOWN};
+pub use refused::{refusals, Held, Proof, Refusal};
 pub use stacks::{Inside, Loaded};
 pub use summary::{summary, Count, Summary};
+pub use whose::{whose, Facts};
 
 use lagcam_core::model::{Ns, Pid, Process, Tid, Trace};
 use std::collections::HashMap;
@@ -68,6 +72,8 @@ pub struct Recording {
     pub info: Info,
     /// For threads whose number was given to a new thread: until when, and their number in the trace.
     earlier: HashMap<Tid, Vec<(Ns, Tid)>>,
+    /// Programs likewise.
+    earlier_processes: HashMap<Pid, Vec<(Ns, Pid)>>,
 }
 
 impl Recording {
@@ -81,6 +87,11 @@ impl Recording {
     /// keeps it and the ones before get numbers above 0x8000_0000. Programs likewise.
     pub fn thread_at(&self, tid: Tid, t: Ns) -> Tid {
         self.earlier.get(&tid).and_then(|l| l.iter().find(|l| t < l.0)).map_or(tid, |l| l.1)
+    }
+
+    /// The same for the number of a program. The trace may know nothing about an earlier one.
+    pub fn process_at(&self, pid: Pid, t: Ns) -> Pid {
+        self.earlier_processes.get(&pid).and_then(|l| l.iter().find(|l| t < l.0)).map_or(pid, |l| l.1)
     }
 }
 

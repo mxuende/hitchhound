@@ -319,6 +319,7 @@ struct Builder<'a> {
     /// Threads whose number was given to a new thread later: until which time and which index
     /// of `out` they had it, and the number they have in the trace instead.
     earlier: HashMap<Tid, Vec<(Ns, usize, Tid)>>,
+    earlier_processes: HashMap<Pid, Vec<(Ns, Pid)>>,
     /// Next number for an earlier owner.
     spare: u32,
     /// Switches away from a thread that was not running: something is missing before them.
@@ -512,7 +513,7 @@ impl<'a> Builder<'a> {
                 let (pid, tid) = (d.u32(0)?, d.u32(4)?);
                 self.thread(tid, pid, wide_text(d.rest(8)));
             }
-            PROCESS_START | PROCESS_END | PROCESS_DC_START | PROCESS_DC_END => self.process(d, e.version, e.hook == PROCESS_START)?,
+            PROCESS_START | PROCESS_END | PROCESS_DC_START | PROCESS_DC_END => self.process(d, e.version, (e.hook == PROCESS_START).then_some(e.ts))?,
             IMAGE_LOAD | IMAGE_LOAD_OLD | IMAGE_DC_START | IMAGE_DC_END | IMAGE_UNLOAD => {
                 let base = d.ptr(0)?;
                 let (size, pid, name) = match e.version {
@@ -741,9 +742,10 @@ impl<'a> Builder<'a> {
     }
 
     /// The same for processes.
-    fn new_process(&mut self, pid: Pid) {
-        let Some(old) = self.processes.remove(&pid) else { return };
+    fn new_process(&mut self, pid: Pid, t: Ns) {
         let other = self.spare();
+        self.earlier_processes.entry(pid).or_default().push((t, other));
+        let Some(old) = self.processes.remove(&pid) else { return };
         self.processes.insert(other, old);
         self.threads.values_mut().filter(|t| t.pid == pid).for_each(|t| t.pid = other);
         self.processes.values_mut().filter(|p| p.parent == pid).for_each(|p| p.parent = other);
@@ -780,7 +782,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn process(&mut self, d: Data<'_>, version: u8, new: bool) -> Option<()> {
+    fn process(&mut self, d: Data<'_>, version: u8, new: Option<u64>) -> Option<()> {
         let p = d.p;
         let (pid, parent, sid) = match version {
             0 => (d.ptr(0)? as u32, d.ptr(p)? as u32, 2 * p),
@@ -788,8 +790,8 @@ impl<'a> Builder<'a> {
             3 => (d.u32(p)?, d.u32(p + 4)?, 2 * p + 16),
             _ => (d.u32(p)?, d.u32(p + 4)?, 2 * p + 20),
         };
-        if new {
-            self.new_process(pid);
+        if let Some(ts) = new {
+            self.new_process(pid, self.ns(ts));
         }
         // Owner: two pointers and the owner's id of variable length, or four zero bytes.
         let id = sid + 2 * p;
@@ -995,6 +997,7 @@ pub fn build(file: &mut File<'_>, known: &Known) -> Recording {
         routines: vec![],
         routine_ids: HashMap::new(),
         earlier: HashMap::new(),
+        earlier_processes: HashMap::new(),
         spare: SPARE,
         broken: 0,
         malformed: 0,
@@ -1088,6 +1091,7 @@ pub fn build(file: &mut File<'_>, known: &Known) -> Recording {
         skipped_bytes: file.skipped,
         whole_from,
         earlier: b.earlier.into_iter().map(|(tid, l)| (tid, l.into_iter().map(|l| (l.0, l.2)).collect())).collect(),
+        earlier_processes: b.earlier_processes,
         info,
     }
 }

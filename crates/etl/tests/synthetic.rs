@@ -474,6 +474,8 @@ fn reused_numbers() {
     // The caller has Windows' number and the time of the freeze.
     let at = |ticks| program(r.thread_at(400, r.ns(ticks)));
     assert_eq!([at(2010), at(2025), at(2035), at(2045), at(2051), at(9999)], [old, old, new, new, "child.exe", "child.exe"]);
+    let at = |ticks| t.processes[&r.process_at(40, r.ns(ticks))].name.as_str();
+    assert_eq!([at(2010), at(2029), at(2030), at(9999)], [old, old, new, new]);
     // The child was started by the old program, not by the new one with its number.
     assert_eq!(t.processes[&t.processes[&44].parent].name, old);
     assert_eq!(t.processes[&40].name, new);
@@ -495,6 +497,8 @@ fn a_new_thread_never_inherits_old_events() {
     let Kind::Switch { next, .. } = r.trace.events[0].kind else { panic!() };
     assert!(next != 400 && !r.trace.threads.contains_key(&next));
     assert_eq!(r.thread_at(400, 0), next);
+    // Nor does a program: nothing is known about the one before.
+    assert!(!r.trace.processes.contains_key(&r.process_at(40, 0)));
 }
 
 #[test]

@@ -1,0 +1,601 @@
+//! A freeze lasts: now it is worth looking closer. For a few seconds Windows also records whose code every thread is in,
+//! and which files are refused to the frozen one. Nobody is paused, nothing is read out of anybody's work.
+//! What it costs and how it was checked: docs/ETL.md.
+use crate::etw::{self, control, props};
+use crate::setup::Folder;
+use crate::sys::*;
+use lagcam_core::model::{Pid, Refused, Tid};
+use lagcam_etl::{refusals, whose, Facts, Held, Inside, Loaded, Proof, Recording};
+use std::ffi::c_void;
+use std::io::{Read, Write};
+use std::mem::{size_of, zeroed};
+use std::os::windows::process::CommandExt;
+use std::process::{Child, Command, Stdio};
+use std::ptr::{null, null_mut};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+use windows_sys::core::GUID;
+use windows_sys::Win32::Foundation::{FILETIME, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Security::{GetFileSecurityW, OWNER_SECURITY_INFORMATION};
+use windows_sys::Win32::Storage::FileSystem::*;
+use windows_sys::Win32::System::Diagnostics::Etw::*;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::ProcessStatus::{K32GetMappedFileNameW, K32GetProcessImageFileNameW};
+use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::UI::Shell::CSIDL_WINDOWS;
+
+/// Every stack costs 0.02 to 0.05 ms. With so many switches a second that would be felt, so we do not even begin.
+const TOO_BUSY: u64 = 20_000;
+/// So many stacks at most (0.4 KB each): the ring must still hold the beginning of the freeze.
+const MOST: u64 = 15_000;
+/// Whatever happens, after this time everything is off.
+const LONGEST: Duration = Duration::from_secs(5);
+/// The recording of opened files ends when it is this large.
+const FILES_MB: u32 = 32;
+/// How often we look whether it is getting too much, and at the refused files.
+const STEP: Duration = Duration::from_millis(50);
+const FILES_STEP: Duration = Duration::from_millis(250);
+/// Its stack is written when a thread is back in its own code.
+const SETTLE: Duration = Duration::from_millis(20);
+
+const RECORDER: usize = 0;
+const FILES: usize = 2;
+
+/// One freeze we looked at.
+struct Look {
+    pid: Pid,
+    tid: Tid,
+    began: Instant,
+    inside: Inside,
+    exe: String,
+    locked: Option<Proof>,
+    /// What we did and when, for the log.
+    note: String,
+}
+
+#[derive(Default)]
+struct State {
+    /// Threads of ours that are still at it.
+    busy: u32,
+    over: bool,
+    /// The last few, newest at the end.
+    looks: Vec<Look>,
+}
+
+struct Shared {
+    /// Recorder, delays, files.
+    names: [String; 3],
+    one: String,
+    state: Mutex<State>,
+    bell: Condvar,
+    guard: Mutex<Option<Child>>,
+}
+
+pub struct Closer(Arc<Shared>);
+
+/// Says that a thread of ours is through, also after a panic.
+struct Done(Arc<Shared>);
+
+impl Drop for Done {
+    fn drop(&mut self) {
+        self.0.state().busy -= 1;
+        self.0.bell.notify_all();
+    }
+}
+
+impl Shared {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Waits for the end of the freeze. True = it is over or has lasted too long.
+    fn rest(&self, began: Instant, step: Duration) -> bool {
+        let left = LONGEST.saturating_sub(began.elapsed()).min(step);
+        let (s, _) = self.bell.wait_timeout_while(self.state(), left, |s| !s.over).unwrap_or_else(|e| e.into_inner());
+        s.over || began.elapsed() >= LONGEST
+    }
+
+    fn change(&self, f: impl FnOnce(&mut Look)) {
+        if let Some(l) = self.state().looks.last_mut() {
+            f(l);
+        }
+    }
+
+    fn note(&self, began: Instant, what: &str) {
+        self.change(|l| l.note += &format!("{what} {} ms; ", began.elapsed().as_millis()));
+    }
+
+    /// Makes sure that somebody cleans up after us, whatever happens to us.
+    fn protect(&self) -> Result<(), String> {
+        let mut g = self.guard.lock().unwrap_or_else(|e| e.into_inner());
+        if g.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))) {
+            return Ok(());
+        }
+        let mut c = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+        c.arg("guard").arg(&self.one).args(&self.names).creation_flags(CREATE_NO_WINDOW);
+        *g = Some(c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?);
+        Ok(())
+    }
+}
+
+impl Closer {
+    /// `names`: the sessions of the recorder, of the delays and of the files. `one`: the mutex that says there is only one of us.
+    pub fn new(names: [String; 3], one: &str) -> Closer {
+        etw::stop(&names[FILES]); // left over from a crash
+        Closer(Arc::new(Shared { names, one: one.into(), state: Mutex::default(), bell: Condvar::new(), guard: Mutex::default() }))
+    }
+
+    /// This thread has not looked at its messages for a while. Returns at once.
+    pub fn look(&self, pid: Pid, tid: Tid) {
+        let mut s = self.0.state();
+        if s.busy > 0 || pid == std::process::id() {
+            return;
+        }
+        let began = Instant::now();
+        s.over = false;
+        s.looks.retain(|l| l.began.elapsed() < Duration::from_secs(120));
+        if s.looks.len() > 2 {
+            s.looks.remove(0);
+        }
+        s.looks.push(Look { pid, tid, began, inside: Inside::default(), exe: String::new(), locked: None, note: String::new() });
+        for work in [stacks as fn(&Shared, Pid, Tid, Instant) -> Result<(), String>, files] {
+            let shared = self.0.clone();
+            s.busy += 1;
+            let spawned = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
+                let done = Done(shared);
+                if let Err(e) = work(&done.0, pid, tid, began) {
+                    done.0.note(began, &e);
+                }
+            });
+            if spawned.is_err() {
+                s.busy -= 1;
+            }
+        }
+    }
+
+    /// It answers again, or is gone. Returns at once.
+    pub fn over(&self) {
+        self.0.state().over = true;
+        self.0.bell.notify_all();
+    }
+
+    /// Writes what we saw beside the recording `etl`. Waits for the rest of it, but not longer than `most`.
+    pub fn hand_over(&self, etl: &str, most: Duration) {
+        let s = self.0.state();
+        let (s, _) = self.0.bell.wait_timeout_while(s, most, |s| s.over && s.busy > 0).unwrap_or_else(|e| e.into_inner());
+        let mut text = String::new();
+        for l in &s.looks {
+            text += &format!("look\t{}\t{}\t{}\t{}\nnote\t{}\n", l.pid, l.tid, l.inside.at, l.exe, l.note.trim_end_matches("; "));
+            l.inside.loaded.iter().for_each(|f| text += &format!("file\t{}\t{}\t{}\n", f.from, f.to, f.file));
+            if let Some(p) = &l.locked {
+                text += &format!("held\t{}\t{}\t{}\t{}\n", p.from, p.to, p.holder, p.file);
+            }
+        }
+        drop(s);
+        if !text.is_empty() {
+            if let Err(e) = std::fs::write(beside(etl), text) {
+                note!("no closer look: {e}");
+            }
+        }
+    }
+}
+
+impl Drop for Closer {
+    fn drop(&mut self) {
+        self.over();
+        let s = self.0.state();
+        drop(self.0.bell.wait_timeout_while(s, Duration::from_secs(2), |s| s.busy > 0));
+        if let Some(mut g) = self.0.guard.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            if let Some(mut pipe) = g.stdin.take() {
+                let _ = pipe.write_all(GOODBYE); // nothing to clean up
+            }
+            for _ in 0..50 {
+                if !matches!(g.try_wait(), Ok(None)) {
+                    return;
+                }
+                std::thread::sleep(STEP / 5);
+            }
+            let _ = g.kill();
+        }
+    }
+}
+
+// ---- somebody who stays when we are gone
+
+const GOODBYE: &[u8] = b"goodbye";
+
+/// A second process of ours. It sleeps until the recording one says goodbye, or is gone without a word: then Windows would go
+/// on recording for nobody, so it stops our sessions. Arguments: the mutex of the recording one, its sessions.
+pub fn guard(args: &[String]) -> Result<Vec<String>, String> {
+    let (one, names) = args.split_first().ok_or("guard: whom?")?;
+    trim();
+    let mut word = [0; 16];
+    let n = std::io::stdin().read(&mut word).unwrap_or(0); // the pipe breaks when the other side is gone
+    if n > 0 {
+        return Ok(vec![]);
+    }
+    // Is a new one running already? It has the same names, and it has cleaned up itself.
+    for _ in 0..20 {
+        let m = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(one).as_ptr()) };
+        if m.is_null() {
+            names.iter().for_each(|n| drop(etw::stop(n)));
+            break;
+        }
+        drop(Handle(m));
+        std::thread::sleep(STEP);
+    }
+    Ok(vec![])
+}
+
+// ---- whose code
+
+/// CLASSIC_EVENT_ID of "a thread comes to a processor" and "the clock asks who is running".
+const SWITCH: CLASSIC_EVENT_ID = CLASSIC_EVENT_ID { EventGuid: GUID::from_u128(0x3d6fa8d1_fe05_11d0_9dda_00c04fd7ba7c), Type: 36, Reserved: [0; 7] };
+const SAMPLE: CLASSIC_EVENT_ID = CLASSIC_EVENT_ID { EventGuid: GUID::from_u128(0xce1dbfb4_137e_4da6_87b0_3f59aa102cbc), Type: 46, Reserved: [0; 7] };
+
+/// Stacks are recorded while this lives.
+struct On(CONTROLTRACE_HANDLE);
+
+impl On {
+    fn new(session: &str) -> Result<On, String> {
+        let mut x = props();
+        let rc = control(session, &mut x, EVENT_TRACE_CONTROL_QUERY);
+        if rc != 0 {
+            return Err(why(rc));
+        }
+        // Asked for by name, Windows answers with the number of the session here.
+        let on = On(CONTROLTRACE_HANDLE { Value: unsafe { x.p.Wnode.Anonymous1.HistoricalContext } });
+        privilege("SeSystemProfilePrivilege");
+        match on.set(&[SWITCH, SAMPLE]) {
+            (0, _) => Ok(on), // without samples we still know what it waits in
+            (rc, _) => Err(why(rc)),
+        }
+    }
+
+    fn set(&self, events: &[CLASSIC_EVENT_ID]) -> (u32, u32) {
+        let mut mask = [0u32; 8];
+        let size = size_of_val(&mask) as u32;
+        unsafe {
+            let a = TraceSetInformation(self.0, TraceStackTracingInfo, events.as_ptr() as *const c_void, size_of_val(events) as u32);
+            let mut b = TraceQueryInformation(self.0, TraceSystemTraceEnableFlagsInfo, mask.as_mut_ptr() as *mut c_void, size, null_mut());
+            if b == 0 {
+                mask[0] = if events.is_empty() { mask[0] & !EVENT_TRACE_FLAG_PROFILE } else { mask[0] | EVENT_TRACE_FLAG_PROFILE };
+                b = TraceSetInformation(self.0, TraceSystemTraceEnableFlagsInfo, mask.as_ptr() as *const c_void, size);
+            }
+            (a, b)
+        }
+    }
+}
+
+impl Drop for On {
+    fn drop(&mut self) {
+        let rc = self.set(&[]);
+        if rc != (0, 0) {
+            note!("the stacks could not be switched off: {}, {}", why(rc.0), why(rc.1));
+        }
+    }
+}
+
+#[link(name = "ntdll")]
+extern "system" {
+    fn NtQuerySystemInformation(class: i32, buffer: *mut c_void, size: u32, needed: *mut u32) -> i32;
+    fn NtQueryInformationFile(file: HANDLE, status: *mut [usize; 2], to: *mut c_void, size: u32, class: i32) -> i32;
+}
+
+/// What makes Windows write stacks: thread switches of the whole computer, and a thousand samples a second for every
+/// processor at work.
+#[derive(Clone, Copy)]
+struct Load {
+    at: Instant,
+    switches: u32,
+    busy_ms: u64,
+}
+
+impl Load {
+    fn now() -> Load {
+        // SYSTEM_PERFORMANCE_INFORMATION: the switches so far at 296
+        let mut b = [0u32; 256];
+        let (mut idle, mut kernel, mut user): (FILETIME, FILETIME, FILETIME) = unsafe { zeroed() };
+        unsafe {
+            NtQuerySystemInformation(2, b.as_mut_ptr() as *mut c_void, size_of_val(&b) as u32, null_mut());
+            GetSystemTimes(&mut idle, &mut kernel, &mut user);
+        }
+        let ms = |f: FILETIME| ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) / 10_000;
+        Load { at: Instant::now(), switches: b[74], busy_ms: (ms(kernel) + ms(user)).saturating_sub(ms(idle)) }
+    }
+
+    /// Stacks since then.
+    fn since(&self, then: &Load) -> u64 {
+        self.switches.wrapping_sub(then.switches) as u64 + self.busy_ms.saturating_sub(then.busy_ms)
+    }
+
+    fn too_much(&self, then: &Load) -> bool {
+        self.since(then) * 1000 / (self.at - then.at).as_millis().max(1) as u64 > TOO_BUSY
+    }
+}
+
+/// One of our own programs, whatever its file is called.
+fn is_ours(p: &Handle) -> bool {
+    let me = std::env::current_exe().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    process_path(p).is_none_or(|p| p.to_lowercase() == me)
+}
+
+fn stacks(s: &Shared, pid: Pid, tid: Tid, began: Instant) -> Result<(), String> {
+    let Some(p) = open_process(pid, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ).filter(|p| !is_ours(p)) else { return Ok(()) };
+    let before = Load::now();
+    s.protect()?;
+    std::thread::sleep(SETTLE);
+    let start = Load::now();
+    if start.too_much(&before) {
+        return Err("too much is going on".into());
+    }
+    s.note(began, "quiet enough");
+    let on = On::new(&s.names[RECORDER])?;
+    s.note(began, "stacks on");
+    let first = loaded(&p);
+    s.note(began, &format!("{} files in memory", first.len()));
+    s.change(|l| {
+        l.inside = Inside { pid, tid, at: qpc(), loaded: first, calls: vec![] };
+        l.exe = file_of(&p);
+    });
+    let (mut last, mut now) = (start, start);
+    while !s.rest(began, STEP) {
+        now = Load::now();
+        if now.since(&start) > MOST || now.too_much(&last) {
+            break;
+        }
+        last = now;
+    }
+    std::thread::sleep(SETTLE);
+    s.note(began, &format!("about {} stacks", now.since(&start)));
+    drop(on);
+    s.note(began, "stacks off");
+    let more = loaded(&p); // it may have loaded something meanwhile
+    s.change(|l| {
+        l.inside.loaded.extend(more);
+        l.inside.loaded.sort();
+        l.inside.loaded.dedup();
+    });
+    Ok(())
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Region {
+    base: usize,
+    allocation: usize,
+    first_protection: [u32; 2],
+    size: usize,
+    state: u32,
+    protection: u32,
+    kind: u32,
+}
+const MEM_IMAGE: u32 = 0x100_0000;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn VirtualQueryEx(process: HANDLE, at: usize, to: *mut Region, size: usize) -> usize;
+}
+
+/// Every program file in the memory of a process. Windows keeps the list, nothing is read from the process.
+fn loaded(p: &Handle) -> Vec<Loaded> {
+    let mut all: Vec<Loaded> = vec![];
+    let (mut at, mut r): (usize, Region) = (0, unsafe { zeroed() });
+    while unsafe { VirtualQueryEx(p.0, at, &mut r, size_of::<Region>()) } != 0 {
+        let end = r.base.saturating_add(r.size);
+        if r.kind == MEM_IMAGE {
+            match all.last_mut() {
+                Some(l) if l.from == r.allocation as u64 => l.to = end as u64,
+                _ => all.push(Loaded { from: r.allocation as u64, to: end as u64, file: String::new() }),
+            }
+        }
+        if end <= at {
+            break;
+        }
+        at = end;
+    }
+    let letters = letters();
+    for l in &mut all {
+        let mut name = [0u16; 1024];
+        let n = unsafe { K32GetMappedFileNameW(p.0, l.from as *const c_void, name.as_mut_ptr(), 1024) };
+        l.file = with_letter(&String::from_utf16_lossy(&name[..n as usize]), &letters);
+    }
+    all.retain(|l| !l.file.is_empty());
+    all
+}
+
+fn file_of(p: &Handle) -> String {
+    let mut name = [0u16; 1024];
+    let n = unsafe { K32GetProcessImageFileNameW(p.0, name.as_mut_ptr(), 1024) };
+    with_letter(&String::from_utf16_lossy(&name[..n as usize]), &letters())
+}
+
+/// `\Device\HarddiskVolume3` and `C:` of every drive.
+fn letters() -> Vec<(String, String)> {
+    let device = |drive: &String| {
+        let mut to = [0u16; 512];
+        let n = unsafe { QueryDosDeviceW(wide(drive).as_ptr(), to.as_mut_ptr(), 512) } as usize;
+        String::from_utf16_lossy(to[..n].split(|c| *c == 0).next().unwrap_or(&[]))
+    };
+    (b'A'..=b'Z').map(|c| format!("{}:", c as char)).map(|d| (device(&d), d)).filter(|x| x.0.starts_with("\\Device\\Harddisk")).collect()
+}
+
+/// As people write it, if the disk has a letter.
+fn with_letter(path: &str, letters: &[(String, String)]) -> String {
+    let found = letters.iter().find_map(|(device, drive)| Some(format!("{drive}{}", path.strip_prefix(device.as_str()).filter(|r| r.starts_with('\\'))?)));
+    found.unwrap_or_else(|| path.into())
+}
+
+// ---- which file, and who has it
+
+/// Another recording, only of files that are opened. Switching that on in our recorder would stop the whole computer for a
+/// moment (up to 0.2 s).
+struct Opens<'a>(&'a str);
+
+impl<'a> Opens<'a> {
+    fn start(name: &'a str, file: &str) -> Result<Opens<'a>, String> {
+        let mut x = props();
+        x.p.LogFileMode = EVENT_TRACE_FILE_MODE_SEQUENTIAL | EVENT_TRACE_SYSTEM_LOGGER_MODE | EVENT_TRACE_STOP_ON_HYBRID_SHUTDOWN;
+        x.p.EnableFlags = EVENT_TRACE_FLAG_FILE_IO | EVENT_TRACE_FLAG_FILE_IO_INIT;
+        (x.p.BufferSize, x.p.MinimumBuffers, x.p.MaximumBuffers, x.p.MaximumFileSize) = (64, 16, 64, FILES_MB);
+        x.p.LogFileNameOffset = std::mem::offset_of!(etw::Props, file) as u32;
+        x.file.iter_mut().zip(wide(file)).for_each(|(to, c)| *to = c);
+        match unsafe { StartTraceW(&mut zeroed(), wide(name).as_ptr(), &mut x.p) } {
+            0 => Ok(Opens(name)),
+            rc => Err(why(rc)),
+        }
+    }
+}
+
+impl Drop for Opens<'_> {
+    fn drop(&mut self) {
+        etw::stop(self.0);
+    }
+}
+
+fn files(s: &Shared, pid: Pid, tid: Tid, began: Instant) -> Result<(), String> {
+    if open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).is_none_or(|p| is_ours(&p)) {
+        return Ok(());
+    }
+    s.protect()?;
+    let folder = Folder::new()?;
+    let file = folder.file("files.etl");
+    if free_bytes(&file).is_some_and(|b| b < 4 * ((FILES_MB as u64) << 20)) {
+        return Err("the system disk is nearly full".into());
+    }
+    let opens = Opens::start(&s.names[FILES], &file)?;
+    s.note(began, "files on");
+    let letters = letters();
+    let mut held = Held::default();
+    loop {
+        let last = s.rest(began, FILES_STEP);
+        control(&s.names[FILES], &mut props(), EVENT_TRACE_CONTROL_FLUSH);
+        let seen = std::fs::read(&file).ok().and_then(|b| refusals(&b, tid).ok()).unwrap_or_default();
+        held.look(&seen);
+        s.change(|l| l.locked = held.proof().map(|p| Proof { file: with_letter(&p.file, &letters), ..p.clone() }));
+        if last {
+            break;
+        }
+        if let Some(f) = held.question(&seen) {
+            held.answer(f, &holders(&with_letter(f, &letters)), qpc());
+        }
+    }
+    drop(opens); // or the folder cannot go
+    drop(folder);
+    s.note(began, "files off");
+    Ok(())
+}
+
+/// Who has this file open? Opening it only to ask is never refused and stands in nobody's way.
+fn holders(path: &str) -> Vec<Pid> {
+    if path.starts_with('\\') {
+        return vec![]; // not on a disk of this computer
+    }
+    let mut ids = [0usize; 256];
+    unsafe {
+        let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+        let h = CreateFileW(wide(path).as_ptr(), FILE_READ_ATTRIBUTES, share, null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, null_mut());
+        if h == INVALID_HANDLE_VALUE {
+            return vec![];
+        }
+        let h = Handle(h);
+        // FileProcessIdsUsingFileInformation: how many, then who
+        if NtQueryInformationFile(h.0, &mut [0; 2], ids.as_mut_ptr() as *mut c_void, size_of_val(&ids) as u32, 47) < 0 {
+            return vec![];
+        }
+    }
+    let all: Vec<Pid> = ids[1..].iter().take(ids[0] as u32 as usize).map(|p| *p as u32).collect();
+    // Windows itself and we are no answer.
+    if all.iter().any(|p| *p <= 4 || *p == std::process::id()) { vec![] } else { all }
+}
+
+// ---- in the helper: what was seen, with the recording
+
+fn beside(etl: &str) -> String {
+    format!("{}\\closer.txt", etl.rsplit_once('\\').map_or(".", |p| p.0))
+}
+
+/// Puts what a closer look has seen into the recording `r`, read from `bytes`. Does nothing if there was none.
+/// Says for the log what was done.
+pub fn fill(r: &mut Recording, bytes: &[u8], etl: &str) -> String {
+    let Ok(text) = std::fs::read_to_string(beside(etl)) else { return String::new() };
+    let mut notes = String::new();
+    let windows = crate::setup::folder(CSIDL_WINDOWS);
+    for look in text.split("look\t").skip(1) {
+        let mut lines = look.lines().map(|l| l.splitn(5, '\t').collect::<Vec<_>>());
+        let num = |s: &str| s.parse::<u64>().unwrap_or(0);
+        let Some([pid, tid, at, exe]) = lines.next().and_then(|l| <[&str; 4]>::try_from(l).ok()) else { continue };
+        let mut inside = Inside { pid: num(pid) as Pid, tid: num(tid) as Tid, at: num(at), ..Default::default() };
+        for l in lines {
+            match l[..] {
+                ["note", text] => notes += text,
+                ["file", from, to, file] => inside.loaded.push(Loaded { from: num(from), to: num(to), file: file.into() }),
+                ["held", from, to, holder, file] => {
+                    let (from, to) = (r.ns(num(from)), r.ns(num(to)));
+                    r.trace.strings.push(file.into());
+                    let refused = Refused { tid: r.thread_at(inside.tid, to), from, to, file: r.trace.strings.len() as u32 - 1, holder: r.process_at(num(holder) as Pid, to) };
+                    r.trace.refused.push(refused);
+                }
+                _ => {}
+            }
+        }
+        inside.calls = calls(&inside.loaded);
+        let n = r.add_stacks(bytes, &inside, &mut |f| whose(f, exe, &windows, &mut facts)).unwrap_or(0);
+        notes += &format!("; {n} stacks of {pid}. ");
+    }
+    notes
+}
+
+/// Where the ways into Windows' core begin. The two files lie at the same place in every program.
+fn calls(loaded: &[Loaded]) -> Vec<(u64, String)> {
+    let mut all = vec![];
+    for name in ["ntdll.dll", "win32u.dll"] {
+        let base = unsafe { GetModuleHandleW(wide(name).as_ptr()) } as usize;
+        let same = loaded.iter().any(|l| l.from == base as u64 && l.file.to_lowercase().ends_with(&format!("\\system32\\{name}")));
+        if base == 0 || !same {
+            continue;
+        }
+        unsafe {
+            let u = |at: usize| ((base + at) as *const u32).read_unaligned() as usize;
+            let table = u(u(0x3c) + 24 + 112);
+            for i in 0..u(table + 24) {
+                let name = std::ffi::CStr::from_ptr((base + u(u(table + 32) + 4 * i)) as *const _).to_string_lossy().into_owned();
+                let n = ((base + u(table + 36) + 2 * i) as *const u16).read_unaligned() as usize;
+                // Two names for the same: "Zw..." is the one the core uses.
+                if !name.starts_with("Zw") {
+                    all.push(((base + u(u(table + 28) + 4 * n)) as u64, name));
+                }
+            }
+        }
+    }
+    all
+}
+
+/// Files of Windows belong to its installer; a file that somebody else put beside them does not.
+fn facts(file: &str) -> Facts {
+    let mut b = [0u8; 512];
+    let ok = unsafe { GetFileSecurityW(wide(file).as_ptr(), OWNER_SECURITY_INFORMATION, b.as_mut_ptr() as *mut c_void, 512, &mut 0) } != 0;
+    let at = u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as usize;
+    // S-1-5-80-956008885-...: the service "TrustedInstaller"
+    let sid = [&[1u8, 6, 0, 0, 0, 0, 0, 5][..], &80u32.to_le_bytes(), &956_008_885u32.to_le_bytes()].concat();
+    Facts { by_windows: ok && b.get(at..at + 16) == Some(&sid[..]), company: company(file).unwrap_or_default() }
+}
+
+fn company(file: &str) -> Option<String> {
+    let name = wide(file);
+    unsafe {
+        let size = GetFileVersionInfoSizeW(name.as_ptr(), &mut 0);
+        let mut b = vec![0u8; size as usize];
+        if size == 0 || GetFileVersionInfoW(name.as_ptr(), 0, size, b.as_mut_ptr() as *mut c_void) == 0 {
+            return None;
+        }
+        let ask = |what: &str| {
+            let (mut at, mut n) = (null_mut(), 0u32);
+            (VerQueryValueW(b.as_ptr() as *const c_void, wide(what).as_ptr(), &mut at, &mut n) != 0 && n > 0).then_some((at as *const u16, n as usize))
+        };
+        // language and code page, then the text for these
+        let (l, _) = ask("\\VarFileInfo\\Translation").filter(|x| x.1 >= 4)?;
+        let (text, n) = ask(&format!("\\StringFileInfo\\{:04x}{:04x}\\CompanyName", l.read_unaligned(), l.add(1).read_unaligned()))?;
+        Some(String::from_utf16_lossy(std::slice::from_raw_parts(text, n)).trim_end_matches('\0').to_string())
+    }
+}

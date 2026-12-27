@@ -153,6 +153,15 @@ impl Buf {
         let d = self.p().ptr(address).u32(tid).u32(1);
         self.perf(ts, 0x0f2e, 2, d);
     }
+    /// A thread wants to open a file, and Windows' answer.
+    pub fn open(&mut self, ts: u64, irp: u64, tid: u32, path: &str) {
+        let d = self.p().ptr(irp).ptr(0xffff_a00d).u32(tid).u32(0x20).u32(0x80).u32(7).text(path);
+        self.perf(ts, 0x0440, 3, d);
+    }
+    pub fn opened(&mut self, ts: u64, irp: u64, status: u32) {
+        let d = self.p().ptr(irp).ptr(0).u32(status).u32(0);
+        self.perf(ts, 0x044c, 3, d);
+    }
     /// `kind` 0 read, 1 write, 5 flush.
     pub fn io_init(&mut self, ts: u64, kind: u16, irp: u64, tid: u32) {
         let hook = if kind == 5 { 0x010f } else { 0x010c + kind };

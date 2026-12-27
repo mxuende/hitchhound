@@ -11,7 +11,7 @@ on:
         description: Rounds of each kind
         default: "20"
       job:
-        description: waits (who ended a wait), stacks (which DLL inside a program holds it up) or locked (who holds a file)
+        description: waits (who ended a wait), stacks (which DLL holds a program up), locked (who holds a file) or closer (both, as built in)
         default: waits
 
 permissions:
@@ -177,3 +177,51 @@ jobs:
         if: always()
         timeout-minutes: 3
         run: ./locked.exe --cost
+
+  # The same as `stacks` and `locked`, but with the code that is in the program: crates/win/src/closer.rs.
+  closer:
+    if: inputs.job == 'closer'
+    strategy:
+      fail-fast: false
+      matrix:
+        windows: ${{ fromJSON(inputs.windows) }}
+    runs-on: ${{ matrix.windows }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        timeout-minutes: 6
+        working-directory: .
+        run: |
+          cargo build --release --locked --manifest-path crates/etl/Cargo.toml --example stacks --example locked
+          cargo build --release --locked --manifest-path crates/win/Cargo.toml --example closer
+          mkdir -p waits/theirs /c/planted
+          cp target/release/examples/{stacks,locked}.exe waits/theirs/
+          cp target/release/examples/closer.exe waits/
+          for d in sleeper cruncher asker through innocent; do
+            rustc --edition 2021 -O --crate-type cdylib --crate-name $d -o /c/planted/$d.dll crates/etl/examples/planted/planted.rs
+          done
+          cp /c/planted/sleeper.dll waits/theirs/own.dll
+          cp /c/planted/sleeper.dll /c/Windows/System32/hhplant.ime
+
+      - name: Whose code, quiet computer
+        timeout-minutes: 6
+        run: ./closer.exe scenes 'theirs\stacks.exe' 'C:\planted' $ROUNDS 2>&1 | cut -c1-4000
+
+      - name: Whose code, busy computer
+        if: "!cancelled()"
+        timeout-minutes: 6
+        run: ./closer.exe scenes 'theirs\stacks.exe' 'C:\planted' $ROUNDS --load 2>&1 | cut -c1-700
+
+      - name: Locked files
+        if: "!cancelled()"
+        timeout-minutes: 5
+        run: ./closer.exe files 'theirs\locked.exe' $ROUNDS 2>&1 | cut -c1-700
+
+      - name: What stays when we are killed
+        if: "!cancelled()"
+        timeout-minutes: 5
+        run: ./closer.exe killed 'theirs\stacks.exe' 'C:\planted' 2>&1 | cut -c1-400
