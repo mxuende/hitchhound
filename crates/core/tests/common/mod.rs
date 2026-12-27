@@ -53,6 +53,11 @@ impl Draw {
         self.trace.threads.insert(self.next, Thread { pid, name: "worker".into() });
         self.next
     }
+    pub fn child(&mut self, of: Tid, name: &str) -> Tid {
+        let t = self.program(name);
+        self.trace.processes.get_mut(&t).unwrap().parent = of;
+        t
+    }
     pub fn kernel(&mut self, name: &str) -> Tid {
         let t = self.program(name);
         self.trace.processes.get_mut(&t).unwrap().parent = 2;

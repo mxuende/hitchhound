@@ -2,7 +2,7 @@
 mod common;
 mod sim;
 use common::{check, name};
-use lagcam_core::{explain, model::*};
+use lagcam_core::{explain_with_notes, model::*};
 use sim::*;
 use std::collections::BTreeMap;
 
@@ -176,6 +176,7 @@ fn world(seed: u64, cause: &str) -> Case {
     let cost_each = if cause == "own questions through a helper" { 20 * US } else { each };
     // sometimes it was asked before, now and then
     let known = r.chance(50);
+    let slow = Rng(seed ^ 5).range(12, 40);
     let relay = s.chan(4);
     if cause == "own questions, another thread asks" {
         // the answers wake another thread of the program, and only that one tells the window
@@ -224,7 +225,7 @@ fn world(seed: u64, cause: &str) -> Case {
             }
             "pipe from a slow program" => Some(vec![Op::Recv(pipe)]),
             // it asks as often as always, but now every answer takes long
-            "every answer slow" => Some((0..15).flat_map(|_| [Op::Send { to: q1, cost: 200 * US, kb: 0, reply: true }, Op::Await, Op::Cpu(5 * US)]).collect()),
+            "every answer slow" => Some((0..slow).flat_map(|_| [Op::Send { to: q1, cost: 200 * US, kb: 0, reply: true }, Op::Await, Op::Cpu(5 * US)]).collect()),
             // one question like all the others before, but for a hundred times as much
             "own huge order" => Some(vec![Op::Send { to: q1, cost: if bad { r.range(150, 400) * MS } else { cost_each.min(MS) }, kb: 0, reply: true }, Op::Await]),
             "own questions at once" if bad => {
@@ -542,18 +543,24 @@ struct Score {
     doubt: u32,
 }
 
-fn play(worlds: u64, seed: u64, only: Option<&str>, spoil: impl Fn(&mut Trace)) -> BTreeMap<&'static str, Score> {
+fn play(worlds: u64, seed: u64, only: Option<&str>, spoil: impl Fn(&mut Trace, (Ns, Ns), u64) -> bool) -> BTreeMap<&'static str, Score> {
     let mut all: BTreeMap<&str, Score> = BTreeMap::new();
     for cause in CAUSES.iter().filter(|c| only.map_or(true, |o| c.starts_with(o))) {
         for w in 0..worlds {
-            let mut c = world(seed + w * 7919, cause);
+            let c = world(seed + w * 7919, cause);
             if std::env::var("SHOW").is_ok() && c.stalls.is_empty() {
                 println!("no stall: {cause}, seed {}", seed + w * 7919);
             }
-            spoil(&mut c.trace);
-            for (from, to) in &c.stalls {
+            for (k, (from, to)) in c.stalls.iter().enumerate() {
+                let mut holed = None;
+                let mut t = c.trace.clone();
+                if spoil(&mut t, (*from, *to), seed + w * 31 + k as u64) {
+                    holed = Some(t);
+                }
+                let trace = holed.as_ref().unwrap_or(&c.trace);
                 let clock = std::time::Instant::now();
-                let v = check(&explain(&c.trace, &Stall { victim: c.victim, from: *from, to: *to }));
+                let (v, notes) = explain_with_notes(trace, &Stall { victim: c.victim, from: *from, to: *to }, 0);
+                let v = check(&v);
                 let took = clock.elapsed();
                 assert!(took.as_secs() < 5, "{cause}, seed {}: {took:?} for {} events", seed + w * 7919, c.trace.events.len());
                 if took.as_millis() > 200 && std::env::var("SHOW").is_ok() {
@@ -580,6 +587,7 @@ fn play(worlds: u64, seed: u64, only: Option<&str>, spoil: impl Fn(&mut Trace)) 
                 if !["right", "doubt"].contains(&result) && std::env::var("SHOW").is_ok() {
                     let s: Vec<String> = v.shares.iter().take(5).map(|s| format!("{} {}", name(&s.0), s.1 / MS)).collect();
                     println!("{result:8} {cause}, seed {}: wanted {}, got {got} {:?} {:?}, {} ms, {} | {:?}", seed + w * 7919, c.truth, v.how, v.sure, v.took / MS, s.join(", "), v.chain.iter().map(|l| &l.on).collect::<Vec<_>>());
+                    println!("         {notes}");
                 }
             }
         }
@@ -606,7 +614,7 @@ fn table(all: &BTreeMap<&str, Score>) {
 #[test]
 fn planted_causes_are_found() {
     let only = std::env::var("ONLY").ok();
-    let all = play(number("WORLDS", 6), number("SEED", 1), only.as_deref(), |_| {});
+    let all = play(number("WORLDS", 6), number("SEED", 1), only.as_deref(), |_, _, _| false);
     table(&all);
     let t = total(&all);
     let n = (t.right + t.innocent + t.wrong + t.unsure) as f64;
@@ -625,14 +633,48 @@ fn planted_causes_are_found() {
 /// Every tenth event missing and the system says so: nobody may be accused with full certainty.
 #[test]
 fn holes_make_it_careful() {
-    let all = play(number("WORLDS", 2), number("SEED", 5), None, |t| {
+    let only = std::env::var("ONLY").ok();
+    let all = play(number("WORLDS", 2), number("SEED", 5), only.as_deref(), |t, _, _| {
         let mut r = Rng(9);
         let n = t.events.len();
         t.events.retain(|_| !r.chance(3));
         t.lost = (n - t.events.len()) as u64;
+        true
     });
     table(&all);
     let t = total(&all);
     let n = (t.right + t.innocent + t.wrong + t.unsure) as f64;
     assert!(t.innocent as f64 <= 0.01 * n, "innocents accused");
+}
+
+/// The recording begins only shortly before the freeze: less is known about everybody, but nothing may become wrong.
+#[test]
+fn a_late_beginning_makes_nothing_wrong() {
+    let only = std::env::var("ONLY").ok();
+    let all = play(number("WORLDS", 1), number("SEED", 11), only.as_deref(), |t, (from, _), seed| {
+        let begin = from.saturating_sub(Rng(seed).range(0, 400) * MS);
+        t.events.retain(|e| e.t >= begin);
+        true
+    });
+    table(&all);
+    let t = total(&all);
+    assert_eq!((t.innocent, t.wrong), (0, 0));
+}
+
+/// Everything is missing for a moment during the freeze, and the system says how much.
+#[test]
+fn a_gap_that_was_told_makes_nothing_wrong() {
+    let only = std::env::var("ONLY").ok();
+    let all = play(number("WORLDS", 1), number("SEED", 17), only.as_deref(), |t, (from, to), seed| {
+        let mut r = Rng(seed);
+        let at = from.saturating_sub(20 * MS) + r.range(0, (to - from + 40 * MS) / 1000) * 1000;
+        let long = r.pick(&[20, 200, 2_000, 30_000]) * US;
+        let n = t.events.len();
+        t.events.retain(|e| e.t < at || e.t >= at + long);
+        t.lost = (n - t.events.len()) as u64;
+        true
+    });
+    table(&all);
+    let t = total(&all);
+    assert_eq!((t.innocent, t.wrong), (0, 0));
 }

@@ -395,23 +395,33 @@ fn a_driver_that_waits_for_a_starved_helper() {
 
 #[test]
 fn many_answers_are_many_questions() {
-    // app asks a pool of two threads through a third one, forty times in a row, 10 ms each
-    let play = |answers: usize| {
+    // app asks a pool of two threads through a third one, again and again; perhaps it did so before, now and then
+    let play = |answers: usize, before: usize| {
         let mut d = Draw::new(4);
         let (app, post) = (d.program("app.exe"), d.program("answers.exe"));
         let pool = [d.thread(post), d.thread(post)];
         let each = 400.0 / answers as f64;
-        for i in 0..answers {
-            let t = 1.0 + i as f64 * each;
+        let start = 1.0 + before as f64 * 100.0;
+        let single = (0..before).map(|i| 1.0 + i as f64 * 100.0);
+        for (i, t) in single.chain((0..answers).map(|i| start + i as f64 * each)).enumerate() {
             let w = pool[i % 2];
             d.run(0, app, t - 0.1, t, WAIT).wake(t - 0.05, post, app).run(1, post, t - 0.04, t, WAIT);
             d.wake(t - 0.02, w, post).run(2, w, t, t + each - 0.1, WAIT).wake(t + each - 0.15, app, w);
         }
-        d.run(0, app, 400.9, 420.0, WAIT);
-        d.ask(app, 0.9, 401.0)
+        for i in 0..before {
+            // it takes the answer and sleeps until the next one
+            let t = i as f64 * 100.0 + 1.0;
+            d.run(0, app, t + each, t + each + 0.1, SLEEP).woken_by(t + 99.85, app, Waker::Timer);
+        }
+        d.run(0, app, start + 399.9, start + 419.0, WAIT);
+        d.ask(app, start - 0.1, start + 400.0)
     };
-    expect(&play(40), "itself", How::KeptHelperBusy, Sure::Likely);
+    expect(&play(80, 0), "itself", How::KeptHelperBusy, Sure::Likely);
+    // 10 ms is long for an answer. Were the questions that dear, or was the helper slow today? Earlier ones tell.
+    let unknown = play(40, 0);
+    assert_eq!(unknown.sure, Unsure, "{unknown:#?}");
+    expect(&play(40, 5), "itself", How::KeptHelperBusy, Sure::Likely);
     // one late answer is the helper's; but it worked on our own order, which may have been huge
-    let one = play(1);
+    let one = play(1, 0);
     assert!(name(&one.culprit) == "answers.exe", "{one:#?}");
 }

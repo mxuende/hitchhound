@@ -909,3 +909,89 @@ fn the_disk_under_the_disk() {
     let v = d.ask(app, 300.0, 901.0);
     assert!(v.sure == Unsure || name(&v.culprit) == "flood.exe", "{v:#?}");
 }
+
+#[test]
+fn a_program_that_ends_soon_after_the_freeze_was_not_ended() {
+    let play = |killed: bool| {
+        let mut d = Draw::new(4);
+        let (app, holder) = (d.program("app.exe"), d.program("holder.exe"));
+        let (one, two) = (d.thread(app), d.thread(app));
+        d.run(2, one, 0.0, 1.0, WAIT).run(3, two, 0.0, 1.0, WAIT);
+        d.run(1, holder, 0.0, 0.5, SLEEP).run(0, app, 0.0, 1.0, WAIT).woken_by(500.0, holder, Waker::Timer).run(1, holder, 500.0, 500.8, SLEEP).wake(500.2, app, holder);
+        d.run(0, app, 500.3, 502.0, WAIT).wake(530.0, app, one).run(0, app, 530.1, 531.0, Off::Wait(Why::Exited));
+        // the last thing the program does is to end its own threads; whoever kills it wakes them all at the same moment
+        for (c, t) in [(2, one), (3, two)] {
+            let at = if killed { 500.3 } else { 530.5 };
+            d.wake(at, t, if killed { holder } else { app }).run(c, t, at + 0.1, at + 29.0, Off::Wait(Why::Exited));
+        }
+        d.ask(app, 0.5, 501.0)
+    };
+    expect(&play(false), "holder.exe", How::HeldLock, Certain);
+    assert_eq!(play(true).sure, Unsure);
+}
+
+/// stage.exe starts holder.exe, which says that it is ready and then computes with the lock in its hand. To start a
+/// program is no order that it would work for: what it does is its own doing.
+#[test]
+fn a_program_that_was_just_started_works_for_itself() {
+    for (answers, hold) in [(1, 600.0), (3, 600.0), (1, 250.0)] {
+        let mut d = Draw::new(4);
+        let (app, stage) = (d.program("app.exe"), d.program("stage.exe"));
+        let holder = d.child(stage, "holder.exe");
+        d.run(2, stage, 98.0, 100.5, WAIT).wake(100.0, holder, stage).run(1, holder, 100.1, 180.0 + hold + 0.4, SLEEP);
+        for i in 0..answers {
+            // the last of its words is "I have the lock"
+            let t = 180.0 - 0.3 * i as f64;
+            d.wake(t, stage, holder).run(2, stage, t + 0.05, t + 0.2, WAIT);
+        }
+        d.wake(180.15, app, stage).run(0, app, 180.2, 180.5, WAIT);
+        d.wake(180.0 + hold, app, holder).run(0, app, 180.1 + hold, 185.0 + hold, WAIT);
+        d.wake(180.2 + hold, stage, holder).run(2, stage, 180.3 + hold, 180.5 + hold, WAIT);
+        expect(&d.ask(app, 180.2, 180.1 + hold), "holder.exe", How::HeldLock, Certain);
+    }
+}
+
+#[test]
+fn a_hog_that_was_just_started_works_for_itself() {
+    let mut d = Draw::new(4);
+    let (app, stage) = (d.program("app.exe"), d.program("stage.exe"));
+    let hog = d.child(stage, "hog.exe");
+    d.run(2, stage, 98.0, 100.5, WAIT).wake(100.0, hog, stage).run(1, hog, 100.1, 180.3, WAIT);
+    let all: Vec<Tid> = (0..4).map(|_| d.thread(hog)).collect();
+    d.prio = 13;
+    for (c, t) in all.iter().enumerate() {
+        d.wake(170.0 + c as f64, *t, hog).run(c as u16, *t, if c == 1 { 180.35 } else { 181.0 + c as f64 * 0.1 }, 781.0, WAIT);
+    }
+    d.prio = 8;
+    d.wake(180.0, stage, hog).run(2, stage, 180.1, 180.3, WAIT).wake(180.2, app, stage).run(0, app, 180.3, 181.0, READY);
+    d.run(0, app, 781.0, 785.0, WAIT);
+    expect(&d.ask(app, 180.3, 781.0), "hog.exe", How::TookProcessor, Certain);
+}
+
+#[test]
+fn the_notes_say_why_it_is_not_sure() {
+    let mut d = Draw::new(4);
+    let (app, holder) = (d.program("app.exe"), d.program("holder.exe"));
+    d.run(1, holder, 0.0, 0.5, SLEEP).run(0, app, 0.0, 1.0, WAIT).woken_by(500.0, holder, Waker::Timer).run(1, holder, 500.0, 500.8, SLEEP).wake(500.2, app, holder);
+    d.run(0, app, 500.3, 502.0, WAIT);
+    let stall = stall_of(app, 0.5, 501.0);
+    let mut t = d.trace();
+    let (v, notes) = lagcam_core::explain_with_notes(&t, &stall, 0);
+    assert_eq!(v, lagcam_core::explain(&t, &stall));
+    assert!(v.sure == Certain && notes.contains("holder.exe HeldLock") && !notes.contains("lost"), "{notes}");
+    t.lost = 1000;
+    let (v, notes) = lagcam_core::explain_with_notes(&t, &stall, 0);
+    assert!(v.sure == Unsure && notes.contains("lost 1000"), "{notes}");
+    // nobody woke it as far as we know
+    let doubt = |notes: &str| notes.split("; ").any(|x| x.starts_with("doubt "));
+    let mut d = Draw::new(4);
+    let app = d.program("app.exe");
+    d.run(0, app, 0.0, 1.0, WAIT).run(0, app, 500.3, 502.0, WAIT);
+    let t = d.trace();
+    let (v, notes) = lagcam_core::explain_with_notes(&t, &stall_of(app, 0.5, 501.0), 0);
+    assert!(v.sure == Unsure && (doubt(&notes) || notes.contains("unknown")), "{notes}");
+}
+
+fn stall_of(victim: Tid, from: f64, to: f64) -> Stall {
+    Stall { victim, from: ms(from), to: ms(to) }
+}

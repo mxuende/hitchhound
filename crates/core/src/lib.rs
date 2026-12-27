@@ -8,6 +8,7 @@ use blame::{Actor, Blame};
 use index::*;
 use model::*;
 use std::collections::HashMap;
+use std::fmt::Write;
 
 /// A wait that began in the stall may be ended a little after it.
 const AFTERMATH: Ns = 2_000_000_000;
@@ -19,6 +20,17 @@ pub fn explain(trace: &Trace, stall: &Stall) -> Verdict {
 
 /// The same for whoever knows our process number (0: nobody). A program file can be renamed, a running process cannot.
 pub fn explain_for(trace: &Trace, stall: &Stall, us: Pid) -> Verdict {
+    explain_with_notes(trace, stall, us).0
+}
+
+/// The verdict, and in one line for the log how sure each step was and which rules were in doubt. Nobody has to understand
+/// that line but whoever wants to know why the answer was "not sure".
+pub fn explain_with_notes(trace: &Trace, stall: &Stall, us: Pid) -> (Verdict, String) {
+    let mut notes = String::new();
+    (find(trace, stall, us, &mut notes), notes)
+}
+
+fn find(trace: &Trace, stall: &Stall, us: Pid, notes: &mut String) -> Verdict {
     let took = stall.to.saturating_sub(stall.from);
     let nobody = Verdict { culprit: Culprit::Unknown, how: How::Unknown, sure: Sure::Unsure, chain: vec![], shares: vec![], took };
     if took == 0 || trace.events.is_empty() {
@@ -36,7 +48,7 @@ pub fn explain_for(trace: &Trace, stall: &Stall, us: Pid) -> Verdict {
     let ix = Index::new(trace, stall.to.saturating_add(AFTERMATH));
     let Some(victim) = ix.by_tid.get(&stall.victim).copied().filter(|_| stall.victim != 0) else { return nobody };
     let b = Blame::new(&ix, victim, stall.from, stall.to);
-    let v = judge(&ix, &b, victim, nobody.clone(), stall);
+    let v = judge(&ix, &b, victim, nobody.clone(), stall, notes);
     let ours = |p: Prog| {
         let p = &ix.programs[p as usize];
         is_ours(&p.name) || us != 0 && p.threads.iter().any(|t| ix.threads[*t as usize].pid == us)
@@ -90,7 +102,7 @@ fn label(ix: &Index, who: Actor) -> String {
     }
 }
 
-fn judge(ix: &Index, b: &Blame, victim: Th, nobody: Verdict, stall: &Stall) -> Verdict {
+fn judge(ix: &Index, b: &Blame, victim: Th, nobody: Verdict, stall: &Stall, notes: &mut String) -> Verdict {
     let took = nobody.took as f64;
     let me = ix.prog(victim);
     let mut shares: Vec<(Actor, f64)> = vec![];
@@ -157,6 +169,21 @@ fn judge(ix: &Index, b: &Blame, victim: Th, nobody: Verdict, stall: &Stall) -> V
     // Something is missing in the recording. If it is missing here, the deciding event may be among it.
     let torn = ix.torn(stall.from, stall.to);
     let covered = stall.from >= ix.start && stall.to <= ix.trace.events.last().map_or(0, |e| e.t) && !ix.begins_late(stall.from);
+    let whole = |ns: f64| (ns / 1e6).round();
+    let _ = write!(notes, "first {} proven {} soft {} second {} unknown {}", whole(first), whole(proven), whole(soft), whole(second), whole(unknown));
+    if torn > 0 || !covered || ix.trace.lost > 0 {
+        let _ = write!(notes, ", torn {torn} lost {} covered {covered}", ix.trace.lost);
+    }
+    let mut doubts: Vec<(f64, u32)> = b.doubts.iter().map(|d| (*d.1, *d.0)).filter(|d| d.0 >= 1e6).collect();
+    doubts.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.cmp(&y.1)));
+    for (ns, line) in doubts.iter().take(6) {
+        let _ = write!(notes, "; doubt {line}: {}", whole(*ns));
+    }
+    let mut steps: Vec<&blame::Step> = b.steps.iter().filter(|s| s.own >= 0.02 * took).collect();
+    steps.sort_by(|x, y| y.own.total_cmp(&x.own));
+    for s in steps.iter().take(6) {
+        let _ = write!(notes, "; {} on {} {:?} {}, guess {} soft {}", label(ix, b.steps[s.up].who), label(ix, s.who), s.how, whole(s.own), whole(s.guess), whole(s.soft));
+    }
     if lost > 0.001 || lost > 0.0 && torn > 0 || torn >= 3 || !covered || ix.sort(victim) != Sort::User || chain.is_empty() {
         sure = Sure::Unsure;
     }
