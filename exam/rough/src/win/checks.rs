@@ -889,17 +889,6 @@ fn names(s: &mut Stage, r: &mut Report) {
         }
         r.check(name, sum.wrong == 0 && sum.answered() >= 18 && exact == named && (!living || sum.right >= 10), format!("answers={named} with_the_name_letter_for_letter={exact} {}", sum.text()));
     }
-    r.step("what Windows writes about these programs");
-    for n in &list {
-        let file = format!("{}\\who.etl", s.dir);
-        let Ok(mut p) = Player::start(&s.lagcam, &["record", "--seconds", "2", "--out", &file]) else { continue };
-        p.line("ready", 10_000);
-        let holder = Player::start(&s.actor(n), &["act", "holder", "who", "500", "sleep", "3000"]);
-        let pid = holder.as_ref().map_or(0, |h| h.pid);
-        p.ended(20_000);
-        println!("  {:?}, process {pid}", n.chars().take(30).collect::<String>());
-        crate::real::who(&file, pid, n);
-    }
     r.step("strange names of the frozen program");
     let mut sum = Sum::default();
     let mut named = 0;
@@ -913,6 +902,17 @@ fn names(s: &mut Stage, r: &mut Report) {
     }
     r.check("names-of-victims", sum.wrong == 0 && sum.answered() >= 5 && named >= 5, format!("exact_names={named} {}", sum.text()));
     clean_end(s, r, "names-clean-end", w);
+    r.step("what Windows writes about these programs");
+    for n in &list {
+        let file = format!("{}\\who.etl", s.dir);
+        let Ok(mut p) = Player::start(&s.lagcam, &["record", "--seconds", "2", "--out", &file]) else { continue };
+        p.line("ready", 10_000);
+        let holder = Player::start(&s.actor(n), &["act", "holder", "who", "500", "sleep", "3000"]);
+        let pid = holder.as_ref().map_or(0, |h| h.pid);
+        p.ended(20_000);
+        println!("  {:?}, process {pid}", n.chars().take(30).collect::<String>());
+        crate::real::who(&file, pid, n);
+    }
 }
 
 fn set_clock(by_hours: i64) -> bool {
