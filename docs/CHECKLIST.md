@@ -32,16 +32,16 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | A late mouse, stutter in full-screen games | ⬜ not noticed today |
 | Slow boot, slow after waking up | ⬜ 👤 |
 | Never reports a freeze that did not happen | ❌ a few in the log, none shown to the user |
-| Verdict within 2 s | ❌ up to 3.4 s, with a full memory up to 9.4 s |
+| Verdict within 2 s | ❌ 99 of 100 in the last run ([run](https://github.com/mxuende/hitchhound/actions/runs/52093141060)); one took 10.0 s, because of freezes in a row only one is looked into every 10 s; with a full memory up to 9.4 s, to be measured again |
 
 ## 3. Nobody feels it
 | Detail | State |
 | --- | --- |
-| Under 0.1% of one core | ✅ 0.0006%, 0.02% while watching |
-| At most 10 MB, plus at most 32 MB of buffers | ✅ 1.5 MB + 24 MB |
+| Under 0.1% of one core | ✅ 0.0004% to 0.0017% at rest, 0.060% while watching a fully busy computer ([run](https://github.com/mxuende/hitchhound/actions/runs/52063507348)); ⬜ measured with 3 questions a second, now there are 5 (about 0.075% by calculation) |
+| At most 10 MB, plus at most 32 MB of buffers | ✅ 1.6 MB + 24 MB (same run) |
 | No wake-ups when nobody uses the computer | ✅ 0 |
-| Slows the computer by less than 1% | 🔧 the error bar is still too wide |
-| Writes nothing to the disk | ✅ while all is well; ❌ a look into a freeze writes a temporary file |
+| Slows the computer by less than 1% | ✅ two runs of 100 pairs together 0.0%, two standard errors 0.36 ([1](https://github.com/mxuende/hitchhound/actions/runs/52061707990), [2](https://github.com/mxuende/hitchhound/actions/runs/52063507348); alone the second is too wide, 0.63); a job that only hands over between threads loses 7% to 15% ([how](WINDOWS.md#4-what-it-costs)); ⬜ with 5 questions a second |
+| Writes nothing to the disk | ✅ while all is well; ❌ a look into a freeze writes a temporary file of up to 24 MB and deletes it; Windows offers no way without a file ([why](WINDOWS.md#1-the-recorder)) |
 | The same cost after an hour and after a day | ⬜ |
 | Battery use on laptops | 👤 |
 
