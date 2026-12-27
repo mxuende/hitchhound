@@ -145,8 +145,12 @@ fn analyze(args: &[String]) -> Result<Vec<String>, String> {
     let mut all = Vec::new();
     for (n, desktop, name, a) in asked {
         r.r.trace.free = logic::least_free(&free, a.from, a.to, freq()).filter(|_| total > 0).map(|least| (least, total));
+        let mb = |n: Option<u64>| n.map_or("null".into(), |n| (n >> 20).to_string());
+        let (least, whole) = r.r.trace.free.unzip();
+        let page_reads = explain::page_reads(&r.r.trace, r.r.ns(a.from), r.r.ns(a.to));
+        let free = format!("{{\"least_mb\":{},\"all_mb\":{},\"page_reads\":{page_reads:?}}}", mb(least), mb(whole));
         let x = explain::answer(&r, &a, us);
-        all.push(explain::Told { n, desktop, name, a, x, ms: began.elapsed().as_millis() });
+        all.push(explain::Told { n, desktop, name, a, x, free, ms: began.elapsed().as_millis() });
     }
     let parent = tables::parent();
     for t in &all {
@@ -155,7 +159,7 @@ fn analyze(args: &[String]) -> Result<Vec<String>, String> {
             continue;
         }
         let (n, a, x) = (t.n, &t.a, &t.x);
-        out.push(format!("J\t{n}\t{},\"complete\":{},\"file_bytes\":{size},\"helper_peak_mb\":{:.0},\"helper_ms\":{},\"steps_ms\":{steps:?},\"helper_cpu_ms\":{},\"threads_handles_kb\":{:?},\"questions_removed\":{},\"questions_kept\":{:?},\"memory\":{{{memory}}}{closer},\"recording\":{{{}}}", verdict_json(&x.verdict), x.complete, peak_mb(), t.ms, my_cpu_ms(), parent, q.removed, [q.shared, q.busy, q.long], explain::summary(&r)));
+        out.push(format!("J\t{n}\t{},\"complete\":{},\"file_bytes\":{size},\"helper_peak_mb\":{:.0},\"helper_ms\":{},\"steps_ms\":{steps:?},\"helper_cpu_ms\":{},\"threads_handles_kb\":{:?},\"questions_removed\":{},\"questions_kept\":{:?},\"memory\":{{{memory}}},\"free\":{}{closer},\"recording\":{{{}}}", verdict_json(&x.verdict), x.complete, peak_mb(), t.ms, my_cpu_ms(), parent, q.removed, [q.shared, q.busy, q.long], t.free, explain::summary(&r)));
         // An empty name means the whole computer. A program that has ended is still in the recording.
         let named = || r.r.trace.processes.get(&a.pid).map_or("?".to_string(), |p| p.name.clone());
         let victim = match (t.desktop, t.name.as_str()) {

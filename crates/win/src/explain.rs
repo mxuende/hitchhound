@@ -193,6 +193,8 @@ pub struct Told {
     pub name: String,
     pub a: Asked,
     pub x: Answer,
+    /// Free memory and page reads, for the log.
+    pub free: String,
     pub ms: u128,
 }
 
@@ -242,6 +244,22 @@ pub fn everybody_stopped(l: &Look, a: &Asked) -> bool {
 }
 
 /// What is in a recording, for `check` and for people.
+/// Pages that had to come from the disk during a freeze: from Windows' page file, from other files, from we do not know where.
+pub fn page_reads(t: &Trace, from: Ns, to: Ns) -> [u64; 3] {
+    let mut n = [0; 3];
+    for e in t.events.iter().filter(|e| (from..=to).contains(&e.t)) {
+        if let Kind::HardFault { file, .. } = e.kind {
+            let name = file.and_then(|f| t.strings.get(f as usize)).map(|f| f.rsplit('\\').next().unwrap_or(f).to_lowercase());
+            n[match name.as_deref() {
+                Some("pagefile.sys" | "swapfile.sys") => 0,
+                Some(_) => 1,
+                None => 2,
+            }] += 1;
+        }
+    }
+    n
+}
+
 pub fn summary(l: &Look) -> String {
     let r = &l.r;
     let (mut switches, mut wakes, mut io, mut faults, mut drivers, mut waits) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
@@ -303,6 +321,14 @@ mod tests {
     fn trace(events: Vec<Event>) -> Trace {
         Trace { events, cpus: 2, ..Default::default() }
     }
+    #[test]
+    fn page_reads_are_sorted_by_where_they_came_from() {
+        let read = |ms: u64, file| Event { t: ms * 1_000_000, kind: Kind::HardFault { tid: 1, took: 5, file } };
+        let mut t = trace(vec![read(1, Some(0)), read(5, Some(0)), read(6, Some(1)), read(7, None), read(8, Some(9)), read(30, Some(1))]);
+        t.strings = vec!["C:\\PageFile.sys".into(), "C:\\a\\pagefile.sys.dll".into()];
+        assert_eq!(page_reads(&t, 4_000_000, 10_000_000), [1, 1, 2]);
+    }
+
     /// Processor 1 is quiet and still has its old events, processor 0 lost everything before 5 s.
     fn wrapped() -> Trace {
         trace(vec![at(0, 1), at(900, 1), at(5_000, 0), at(5_001, 1), at(9_000, 0)])
@@ -458,7 +484,7 @@ mod tests {
             name: String::new(),
             a: Asked { pid: 1, tid: n as u32, from, to },
             x: Answer { verdict: Verdict { culprit: Culprit::Unknown, how: How::Unknown, sure, chain: vec![], shares: vec![], took: 0 }, complete: true },
-            ms: 0,
+            free: String::new(), ms: 0,
         };
         let left = |all: &[Told]| all.iter().filter(|t| twice(t, all).is_none()).map(|t| t.n).collect::<Vec<_>>();
         let (whole, front) = (|s| told(0, true, 100, 560, s), |s| told(1, false, 0, 550, s));
