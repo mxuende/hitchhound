@@ -153,6 +153,6 @@ fn case(plan: &Plan, dir: &Path) {
             let moves: Vec<i64> = round.get("mouse_qpc").arr().iter().map(Json::int).filter(|t| (from..to).contains(t)).collect();
             println!("  silent {from} to {to}, {:.0} ms; mouse moved at {moves:?}", s.get("ms").num());
         }
-        read("answer.jsonl").lines().take(12).for_each(|l| println!("  raw {}", l.chars().take(420).collect::<String>()));
+        read("answer.jsonl").lines().take(12).for_each(|l| println!("  raw {}", l.chars().take(1_200).collect::<String>()));
     }
 }
