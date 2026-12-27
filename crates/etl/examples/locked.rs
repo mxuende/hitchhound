@@ -1,7 +1,8 @@
 //! A program tries a locked file again and again. Who holds the file? An experiment on real
 //! Windows (administrator). 300 ms after the freeze began, a small recording of file events alone
 //! runs for a quarter of a second; it says which file the frozen thread is refused, and Windows
-//! says who has it open. See docs/ETL.md.
+//! says who has it open. Then the recording goes on for a moment: only if the thread is refused
+//! again after the question, the one who has the file open is the one in the way. See docs/ETL.md.
 //!
 //! locked [rounds]     each case, by the Restart Manager and by asking the file system
 //! locked --cost       what the recording costs others
@@ -29,6 +30,7 @@ mod real {
     #[link(name = "kernel32")]
     extern "system" {
         fn GetCurrentThreadId() -> u32;
+        fn QueryPerformanceCounter(t: *mut u64) -> i32;
         fn CloseHandle(h: isize) -> i32;
         fn CreateFileW(name: *const u16, access: u32, share: u32, security: usize, how: u32, flags: u32, template: isize) -> isize;
         fn QueryDosDeviceW(drive: *const u16, to: *mut u16, len: u32) -> u32;
@@ -90,6 +92,10 @@ mod real {
         stop();
         unsafe { StartTraceW(&mut 0, wide(SESSION).as_ptr(), &mut properties(file)) }
     }
+    /// Writes what is in memory to the file. The recording goes on.
+    fn flush() -> u32 {
+        unsafe { ControlTraceW(0, wide(SESSION).as_ptr(), &mut properties(""), 3) }
+    }
     fn stop() -> u32 {
         unsafe { ControlTraceW(0, wide(SESSION).as_ptr(), &mut properties(""), 1) }
     }
@@ -125,6 +131,12 @@ mod real {
                     match a {
                         "read" => again(Box::new(move || std::fs::File::open(&file).is_ok())),
                         "write" => again(Box::new(move || OpenOptions::new().write(true).open(&file).is_ok())),
+                        "writesleep" => {
+                            while Instant::now() < end && OpenOptions::new().write(true).open(&file).is_err() {
+                                std::thread::sleep(Duration::from_millis(50));
+                            }
+                            again(Box::new(|| false));
+                        }
                         "delete" => again(Box::new(move || std::fs::remove_file(&file).is_ok())),
                         "replace" => again(Box::new(move || {
                             let new = format!("{file}.new");
@@ -173,8 +185,8 @@ mod real {
 
     // ---- which file, and who has it
 
-    /// Every refused request of a thread: Windows' answer and the file.
-    fn refused(bytes: &[u8], tid: u32) -> (Vec<(u32, String)>, u32) {
+    /// Every refused request of a thread: Windows' answer, the file and the clock.
+    fn refused(bytes: &[u8], tid: u32) -> (Vec<(u32, String, u64)>, u32) {
         let u = |d: &[u8], at: usize| d.get(at..at + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
         let q = |d: &[u8], at: usize| u(d, at) as u64 | (u(d, at + 4) as u64) << 32;
         let (mut open, mut out, mut n) = (HashMap::new(), vec![], 0);
@@ -187,7 +199,7 @@ mod real {
                 }
                 0x044c => {
                     if let Some(name) = open.remove(&q(e.data, 0)).filter(|_| u(e.data, 16) >> 30 == 3) {
-                        out.push((u(e.data, 16), name));
+                        out.push((u(e.data, 16), name, e.ts));
                     }
                 }
                 _ => {}
@@ -197,7 +209,7 @@ mod real {
     }
     const SHARING_VIOLATION: u32 = 0xc000_0043;
     /// The file the thread was refused at least three times because somebody has it open.
-    fn wanted(all: &[(u32, String)]) -> Option<String> {
+    fn wanted(all: &[(u32, String, u64)]) -> Option<String> {
         let mut n: HashMap<&str, u32> = HashMap::new();
         all.iter().filter(|r| r.0 == SHARING_VIOLATION).for_each(|r| *n.entry(&r.1).or_default() += 1);
         n.into_iter().filter(|n| n.1 >= 3).max_by_key(|n| n.1).map(|n| n.0.to_string())
@@ -258,7 +270,7 @@ mod real {
         right: Option<usize>,
     }
     const NAMES: [&str; 5] = ["victim.exe", "backup.exe", "微信 输入法.exe", "reader one.exe", "reader two.exe"];
-    const CASES: [Case; 14] = [
+    const CASES: [Case; 16] = [
         Case { name: "wants to read, backup.exe allows nobody", what: "read", file: "a.txt", held: &[(1, "rw", 0)], right: Some(1) },
         Case { name: "the same, Chinese and spaces in both names", what: "read", file: "我的 文件 (1).docx", held: &[(2, "rw", 0)], right: Some(2) },
         Case { name: "wants to write, a reader forbids it", what: "write", file: "b.txt", held: &[(3, "r", 1)], right: Some(3) },
@@ -273,6 +285,8 @@ mod real {
         Case { name: "sleeps, while another program tries a locked file", what: "sleep", file: "i.txt", held: &[(1, "rw", 0)], right: None },
         Case { name: "only sleeps, its file is open elsewhere", what: "sleep", file: "j.txt", held: &[(3, "r", 7)], right: None },
         Case { name: "the holder has let go when we ask", what: "read", file: "k.txt", held: &[(1, "rw", 0)], right: None },
+        Case { name: "the same, and a harmless reader still has it open", what: "write", file: "l.txt", held: &[(3, "r", 1), (4, "r", 3)], right: None },
+        Case { name: "the same, and then the thread only sleeps", what: "writesleep", file: "m.txt", held: &[(3, "r", 1), (4, "r", 3)], right: None },
     ];
 
     pub fn main() {
@@ -296,11 +310,11 @@ mod real {
         let log = std::env::current_dir().unwrap().join("files.etl").display().to_string();
         let pids: Vec<u32> = all.iter().map(|h| h.child.id()).collect();
 
-        println!("right / nobody named / wrong of {rounds}\n{:56}{:>16}{:>16}", "", "Restart Manager", "file system");
-        let (mut total, mut times, mut notes) = ([[0; 3]; 2], vec![vec![]; 5], String::new());
+        println!("right / nobody named / wrong of {rounds}; checked = refused again after we asked\n{:56}{:>16}{:>16}{:>16}{:>16}", "", "Restart Manager", "checked", "file system", "checked");
+        let (mut total, mut times, mut notes) = ([[0; 3]; 4], vec![vec![]; 5], String::new());
         for (k, c) in CASES.iter().enumerate() {
             let file = folder.join(c.file).display().to_string();
-            let mut n = [[0; 3]; 2];
+            let mut n = [[0; 3]; 4];
             let mut note = String::new();
             for _ in 0..rounds {
                 for (who, access, share) in c.held {
@@ -308,9 +322,9 @@ mod real {
                     assert_eq!(said, "held", "{}", c.name);
                 }
                 if c.what == "sleep" && k == 11 {
-                    other.ask(&format!("do read 1100 {file}"));
+                    other.ask(&format!("do read 1700 {file}"));
                 }
-                let tid: u32 = all[0].ask(&format!("do {} 1000 {file}", c.what)).parse().unwrap();
+                let tid: u32 = all[0].ask(&format!("do {} 1500 {file}", c.what)).parse().unwrap();
                 let mut took = vec![];
                 let mut step = |t: Instant| took.push(t.elapsed().as_secs_f64() * 1e3);
                 std::thread::sleep(Duration::from_millis(300));
@@ -319,57 +333,68 @@ mod real {
                 step(t);
                 std::thread::sleep(Duration::from_millis(250));
                 let t = Instant::now();
-                stop();
+                let flushed = flush();
                 step(t);
                 let t = Instant::now();
                 let bytes = std::fs::read(&log).unwrap_or_default();
                 let (seen, events) = refused(&bytes, tid);
                 let want = wanted(&seen);
                 step(t);
-                if k == 13 {
-                    c.held.iter().for_each(|h| drop(all[h.0].ask("drop")));
+                // In the last cases the one in the way lets go right now.
+                if k >= 13 {
+                    all[c.held[0].0].ask("drop");
                 }
-                let mut said = vec![];
+                let (mut said, mut asked) = (vec![], [0u64; 2]);
                 for (i, ask) in [restart_manager as fn(&str) -> Result<Vec<u32>, u32>, file_system].iter().enumerate() {
                     let t = Instant::now();
                     let who = want.as_ref().map(|w| with_letter(w).ok_or(0).and_then(|w| ask(&w)));
                     if want.is_some() {
                         step(t);
                     }
-                    // Only a single holder is a proof.
-                    let named = who.as_ref().and_then(|w| w.as_ref().ok()).filter(|w| w.len() == 1).map(|w| w[0]);
-                    let v = match (named, c.right) {
-                        (Some(p), Some(r)) if pids[r] == p => 0,
-                        (None, None) => 0,
-                        (None, _) => 1,
-                        _ => 2,
-                    };
-                    n[i][v] += 1;
-                    said.push(who.map(|w| w.map(|w| w.iter().map(|p| pids.iter().position(|q| q == p).map_or(format!("pid {p}"), |i| NAMES[i].into())).collect::<Vec<_>>())));
+                    unsafe { QueryPerformanceCounter(&mut asked[i]) };
+                    said.push(who);
                 }
+                std::thread::sleep(Duration::from_millis(150));
+                stop();
+                let after = refused(&std::fs::read(&log).unwrap_or_default(), tid).0;
+                for (i, who) in said.iter().enumerate() {
+                    // Only a single holder is a proof.
+                    let one = who.as_ref().and_then(|w| w.as_ref().ok()).filter(|w| w.len() == 1).map(|w| w[0]);
+                    let again = after.iter().any(|a| a.0 == SHARING_VIOLATION && a.2 > asked[i] && Some(&a.1) == want.as_ref());
+                    for (j, named) in [(2 * i, one), (2 * i + 1, one.filter(|_| again))] {
+                        let v = match (named, c.right) {
+                            (Some(p), Some(r)) if pids[r] == p => 0,
+                            (None, None) => 0,
+                            (None, _) => 1,
+                            _ => 2,
+                        };
+                        n[j][v] += 1;
+                    }
+                }
+                let said: Vec<_> = said.into_iter().map(|who| who.map(|w| w.map(|w| w.iter().map(|p| pids.iter().position(|q| q == p).map_or(format!("pid {p}"), |i| NAMES[i].into())).collect::<Vec<_>>()))).collect();
                 took.into_iter().zip(&mut times).for_each(|(t, all)| all.push(t));
                 if note.is_empty() {
                     let mut kinds: HashMap<u32, u32> = HashMap::new();
                     seen.iter().for_each(|s| *kinds.entry(s.0).or_default() += 1);
-                    note = format!("{}: start {rc}, {events} events in {} KB, refused {kinds:x?}, said {said:?}\n", c.name, bytes.len() >> 10);
+                    note = format!("{}: start {rc}, flush {flushed}, {events} events in {} KB, refused {kinds:x?}, said {said:?}\n", c.name, bytes.len() >> 10);
                 }
                 assert_eq!(all[0].hear(), "done");
                 if k == 11 {
                     assert_eq!(other.hear(), "done");
                 }
-                let mut free: Vec<usize> = c.held.iter().map(|h| h.0).filter(|_| k != 13).collect();
+                let mut free: Vec<usize> = c.held.iter().skip((k >= 13) as usize).map(|h| h.0).collect();
                 free.dedup();
                 free.iter().for_each(|h| assert_eq!(all[*h].ask("drop"), "dropped"));
                 if !folder.join(c.file).exists() && c.file != "none.txt" {
                     std::fs::write(folder.join(c.file), "x").unwrap();
                 }
             }
-            println!("{:56}{:>16}{:>16}", c.name, format!("{}/{}/{}", n[0][0], n[0][1], n[0][2]), format!("{}/{}/{}", n[1][0], n[1][1], n[1][2]));
-            (0..2).for_each(|i| (0..3).for_each(|v| total[i][v] += n[i][v]));
+            println!("{:56}{}", c.name, n.map(|n| format!("{:>16}", format!("{}/{}/{}", n[0], n[1], n[2]))).concat());
+            (0..4).for_each(|i| (0..3).for_each(|v| total[i][v] += n[i][v]));
             notes += &note;
         }
-        println!("{:56}{:>16}{:>16}\n\n{notes}", "all", format!("{}/{}/{}", total[0][0], total[0][1], total[0][2]), format!("{}/{}/{}", total[1][0], total[1][1], total[1][2]));
-        for (what, t) in ["start", "stop", "read", "Restart Manager", "file system"].iter().zip(&mut times) {
+        println!("{:56}{}\n\n{notes}", "all", total.map(|n| format!("{:>16}", format!("{}/{}/{}", n[0], n[1], n[2]))).concat());
+        for (what, t) in ["start", "flush", "read", "Restart Manager", "file system"].iter().zip(&mut times) {
             t.sort_by(f64::total_cmp);
             println!("{what:16} {:.2} ms, longest {:.2} ms", t.get(t.len() / 2).unwrap_or(&0.0), t.last().unwrap_or(&0.0));
         }
