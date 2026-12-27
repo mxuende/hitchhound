@@ -10,6 +10,7 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | Detail | State |
 | --- | --- |
 | Right when it names a cause, at least 99% | ❌ secret exam 98.98% in round 3 (98.5% in round 2, 95.8% in round 1); real Windows 88 of 90 in the second full run (90 of 110 in the first), then 45 of 45 in a short run with the 11 hardest scenes ([run](https://github.com/mxuende/hitchhound/actions/runs/52093141060)) |
+| A program that only starts is not called "memory ran short", a real shortage is | ❌ cold start: 10 of 10 called "memory", 5 of them for certain, with over 13 GB free; real shortage: 4 of 10 right or right in kind, 6 "not sure" (scenes cold-start and memory-start of the contest) |
 | No innocent program blamed | ❌ secret exam 3 times in round 3 (4 in round 2, 9 in round 1); 🔧 real Windows 2 of 152, both times our own program; after the repair 0 of 102 on nine causes, full run to be repeated |
 | A program that froze itself is not blamed on others | ✅ never in round 3 of the secret exam (0 of 59; 4 of 82 in round 2), real Windows 30 of 30 (second full run); ❌ in the exam it said so only 53 of 59 times, 95% wanted |
 | "Not sure" in at most 20% | ❌ secret exam 31.6% in round 3 (34.6% in round 2, 17% in round 1); real Windows 31.6%, then 51% on nine hard causes |
@@ -26,7 +27,7 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | --- | --- |
 | A window that hangs for 0.2 s or more | ✅ under normal load, from 0.4 s on for certain (0.25 and 0.3 s: 8 of 9 each); ❌ often missed when processor or memory are full |
 | A freeze 10 to 30 s after the last touch of mouse or keyboard | ❌ 5 of 18 not noticed ([run](https://github.com/mxuende/hitchhound/actions/runs/52093141060)); the program now rests after 30 s instead of 6, to be repeated |
-| Somebody comes back in the middle of a freeze after nobody was there for 40 s | 🔧 scenes "-back" of the contest, running |
+| Somebody comes back in the middle of a freeze after nobody was there for 40 s | ✅ noticed 40 of 40 times: 32 right, 8 "not sure", 0 wrong ([run](https://github.com/mxuende/hitchhound/actions/runs/52096858572)) |
 | Programs that start slowly | 🔧 now judged and logged, no note yet |
 | Freezes in a row, two at once, very long ones | ✅ found on three Windows systems ([run](https://github.com/mxuende/hitchhound/actions/runs/52065748664)); ❌ a first freeze of 3 s stayed without an answer twice; ❌ in a row of ten the later answers come up to 8.2 s late ([run](https://github.com/mxuende/hitchhound/actions/runs/52096817874)) |
 | A late mouse, stutter in full-screen games | ⬜ not noticed today |
