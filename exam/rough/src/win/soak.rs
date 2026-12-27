@@ -16,6 +16,7 @@ struct Minute {
 
 pub fn run(lagcam: &str, how: &str, minutes: usize) -> bool {
     urgent();
+    no_privileges();
     let mut r = Report { passed: 0, failed: 0, started: Instant::now() };
     let mut s = Stage::new(lagcam);
     s.sweep();

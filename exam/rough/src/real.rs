@@ -25,7 +25,7 @@ pub fn holes(file: &str, victim: Tid, from: u64, to: u64, truth: &str, rounds: u
     let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
     let names = std::fs::read_to_string(format!("{file}.names")).unwrap_or_default();
     let r = read_with(&bytes, &known(&names)).map_err(|e| e.to_string())?;
-    let s = Stall { victim, from: r.ns(from), to: r.ns(to) };
+    let s = Stall { victim: r.thread_at(victim, r.ns(to)), from: r.ns(from), to: r.ns(to) };
     let good = |n: &str| n.eq_ignore_ascii_case(truth);
     let full = explain(&r.trace, &s);
     let mut sum = Tally::default();

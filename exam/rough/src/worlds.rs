@@ -110,7 +110,8 @@ pub fn to_etl(t: &Trace, buffer: usize, extra: &dyn Fn(&mut builder::Buf)) -> (V
 
 /// A stall of the world on the clock of the recording made from it.
 pub fn stall_in(r: &Recording, victim: Tid, s: &(Ns, Ns)) -> Stall {
-    Stall { victim, from: r.ns(10_000 + s.0 / TICK), to: r.ns(10_000 + s.1 / TICK) }
+    let to = r.ns(10_000 + s.1 / TICK);
+    Stall { victim: r.thread_at(victim, to), from: r.ns(10_000 + s.0 / TICK), to }
 }
 
 fn say(kind: &str, x: &Tally) {

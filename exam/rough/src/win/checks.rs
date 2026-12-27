@@ -34,6 +34,7 @@ fn rounds(s: &mut Stage, w: &Watch, v: &mut Victim, causes: &[&str], n: usize, m
 
 pub fn group(name: &str, lagcam: &str) -> bool {
     urgent();
+    no_privileges();
     let mut r = Report { passed: 0, failed: 0, started: Instant::now() };
     let mut s = Stage::new(lagcam);
     s.sweep();
@@ -248,13 +249,12 @@ fn twins(s: &mut Stage, r: &mut Report) {
     match s.program("tray", &[]) {
         Err(e) => r.check("tray-and-watch", false, format!("the tray program did not start: {e}")),
         Ok(mut t) => {
-            let again = Player::start(&s.lagcam, &["tray"]).ok().and_then(|mut p| p.ended(8000));
-            r.check("second-tray", again == Some(0) && t.alive(), format!("second_exit={again:?} first_alive={}", t.alive()));
             if let Some(w) = go(s, r, "tray-and-watch", &[]) {
                 v.front();
                 let mut a = Sum::default();
                 let mut b = Sum::default();
                 for c in ["sleep", "held", "sleep", "held"] {
+                    v.front();
                     let truth = s.freeze(&mut v, c, 700, "keeper.exe", 3000);
                     w.said(&truth, 8000, &mut a, c);
                     t.said(&truth, 3000, &mut b, c);
@@ -264,6 +264,9 @@ fn twins(s: &mut Stage, r: &mut Report) {
                 let code = w.quit();
                 r.check("watch-ends-tray-stays", code == Some(0) && t.alive() && sessions().iter().filter(|s| ours(&s.name)).count() == 2, format!("exit={code:?} recordings={}", s.left()));
             }
+            // last, because it opens the history in the browser, which then is the window in front
+            let again = Player::start(&s.lagcam, &["tray"]).ok().and_then(|mut p| p.ended(8000));
+            r.check("second-tray", again == Some(0) && t.alive(), format!("second_exit={again:?} first_alive={}", t.alive()));
             clean_end(s, r, "tray-clean-end", t);
         }
     }
@@ -383,14 +386,8 @@ fn beside(s: &mut Stage, r: &mut Report) {
         let code = w.quit();
         let survives = has();
         run(stop[0], &stop[1..]);
-        for x in [b, c] {
-            a.right += x.right;
-            a.unsure += x.unsure;
-            a.wrong += x.wrong;
-            a.silent += x.silent;
-            a.slowest = a.slowest.max(x.slowest);
-            a.notes.extend(x.notes);
-        }
+        a.join(b);
+        a.join(c);
         let good = there && gone && survives && code == Some(0) && a.wrong == 0 && a.answered() == 7 && s.left().is_empty();
         r.check(&format!("beside-{name}"), good, format!("theirs_started={c1} running={there} stopped={gone} still_running_after_our_end={survives} left=[{}] {} {}", s.left(), a.text(), if c1 == 0 { String::new() } else { t1 }));
     };
@@ -421,13 +418,30 @@ fn disk(s: &mut Stage, r: &mut Report) {
     }
     s.sweep();
 
-    r.step("a cleaning tool deletes our folder while we run");
-    if let Some(w) = go(s, r, "folder-deleted", &[]) {
-        let a = rounds(s, &w, &mut v, &["sleep"], 1, 700, "before");
-        let folder = leftovers().into_iter().find(|f| !f.0.contains('\\'));
-        let gone = folder.as_ref().is_some_and(|f| std::fs::remove_dir_all(format!("{temp}\\{}", f.0)).is_ok());
-        let b = rounds(s, &w, &mut v, &two, 1, 700, "folder gone");
-        r.check("folder-deleted", a.answered() == 1 && gone && b.wrong == 0 && b.answered() == 2, format!("folder={folder:?} deleted={gone} then {}", b.text()));
+    r.step("a cleaning tool deletes our folder in the middle of a look");
+    if let Some(mut w) = go(s, r, "folder-deleted", &[]) {
+        let (mut sum, mut gone) = (Sum::default(), 0);
+        for i in 0..6 {
+            let t = std::thread::spawn(move || {
+                let end = Instant::now() + Duration::from_secs(9);
+                while Instant::now() < end {
+                    let seen = leftovers();
+                    if seen.iter().any(|f| if i % 2 == 0 { !f.0.contains('\\') } else { f.0.ends_with(".etl") && f.1 > 0 }) {
+                        let mut ok = false;
+                        for f in seen.iter().filter(|f| !f.0.contains('\\')) {
+                            ok |= std::fs::remove_dir_all(format!("{}\\{}", temp_folder(), f.0)).is_ok();
+                        }
+                        return ok;
+                    }
+                }
+                false
+            });
+            let x = rounds(s, &w, &mut v, &[two[i / 2 % 2]], 1, 700, "folder gone");
+            sum.join(x);
+            gone += t.join().unwrap_or(false) as u32;
+        }
+        let b = rounds(s, &w, &mut v, &two, 1, 700, "left alone");
+        r.check("folder-deleted", gone >= 3 && sum.wrong + b.wrong == 0 && b.answered() == 2 && w.alive(), format!("deleted_in_time={gone} of 6 {} | left alone again: {}", sum.text(), b.text()));
         clean_end(s, r, "folder-deleted-clean-end", w);
     }
     s.sweep();
@@ -468,8 +482,7 @@ fn disk(s: &mut Stage, r: &mut Report) {
     let ballast_file = "C:\\r\\ballast.bin";
     if let Some(mut w) = go(s, r, "disk-full", &[]) {
         for keep_mb in [0u64, 1, 6, 20] {
-            let want = free("C:\\").saturating_sub(keep_mb << 20);
-            let made = ballast(ballast_file, want);
+            let made = fill(ballast_file, keep_mb << 20);
             let left = free("C:\\") >> 20;
             let a = rounds(s, &w, &mut v, &two, 2, 700, &format!("{left} MB free"));
             let _ = std::fs::remove_file(ballast_file);
@@ -484,9 +497,11 @@ fn disk(s: &mut Stage, r: &mut Report) {
     r.step("the disk fills up in the middle of saving");
     if let Some(mut w) = go(s, r, "disk-fills-up", &[]) {
         // the program wants its ring and 64 MB free before it looks; leave a little more, then take it away
-        let _ = ballast(ballast_file, free("C:\\").saturating_sub(110 << 20));
+        let _ = fill(ballast_file, 120 << 20);
         let (mut sum, mut hits, mut torn) = (Sum::default(), 0, vec![]);
         for i in 0..8 {
+            // a full ring takes longer to save, so there is a middle to hit
+            during(s, "load.exe", &["act", "storm", "4000"], |_| sleep(3500));
             let t = std::thread::spawn(move || {
                 let end = Instant::now() + Duration::from_secs(9);
                 while Instant::now() < end {
@@ -503,11 +518,7 @@ fn disk(s: &mut Stage, r: &mut Report) {
                 None
             });
             let x = rounds(s, &w, &mut v, &[two[i % 2]], 1, 700, "filled while saving");
-            sum.right += x.right;
-            sum.unsure += x.unsure;
-            sum.wrong += x.wrong;
-            sum.silent += x.silent;
-            sum.notes.extend(x.notes);
+            sum.join(x);
             if let Ok(Some(y)) = t.join() {
                 hits += 1;
                 torn.push(y);
@@ -550,17 +561,47 @@ fn loss(s: &mut Stage, r: &mut Report) {
     for (kb, buffer) in [("64", "4"), ("512", "16"), ("4096", "64")] {
         r.step(&format!("a ring of {kb} KB in pieces of {buffer} KB, at extreme load"));
         let Some(w) = go(s, r, "events-lost", &["--ring-kb", kb, "--buffer-kb", buffer]) else { return };
-        let ring = sessions().into_iter().find(|x| ours(&x.name) && x.name.to_lowercase().ends_with("recorder")).map_or(0, |x| x.kb);
-        v.grow_up();
+        let find = || sessions().into_iter().find(|x| ours(&x.name) && x.name.to_lowercase().ends_with("recorder")).map_or((0, 0), |x| (x.kb, x.lost));
+        let ring = find().0;
         v.front();
-        let storm = Player::start(&s.actor("storm.exe"), &["act", "storm", "90000"]).unwrap();
-        sleep(500);
-        let sum = rounds(s, &w, &mut v, &CAUSES, 4, 700, "events lost");
-        let lost = sessions().into_iter().find(|x| ours(&x.name) && x.name.to_lowercase().ends_with("recorder")).map_or(0, |x| x.lost);
-        drop(storm);
-        r.check(&format!("events-lost-{kb}-kb"), sum.wrong == 0 && sum.answered() >= 12 && (ring as u64) < 32 * 1024 / 2, format!("ring_kb={ring} lost_events={lost} {}", sum.text()));
+        let mut sum = Sum::default();
+        for i in 0..3 {
+            for c in CAUSES {
+                stormy(s, &w, &mut v, c, 700, &mut sum, i);
+            }
+        }
+        let whole = w.lines().iter().filter(|l| l.contains("\"t\":\"stall\"")).map(|l| value(l, "\"recording\":", "whole_seconds").and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0)).fold(0.0, f64::max);
+        // the longest recording must be shorter than the freezes, or this check tests nothing
+        r.check(&format!("events-lost-{kb}-kb"), sum.wrong == 0 && sum.answered() >= 9 && ring < 16 * 1024 && (kb == "4096" || whole < 0.7), format!("ring_kb={ring} lost_events={} longest_whole_recording_s={whole} {}", find().1, sum.text()));
         clean_end(s, r, &format!("events-lost-{kb}-kb-clean-end"), w);
     }
+
+    r.step("a verdict while the extreme load goes on");
+    let Some(w) = go(s, r, "verdict-under-extreme-load", &[]) else { return };
+    let storm = Player::start(&s.actor("storm.exe"), &["act", "storm", "120000"]).unwrap();
+    sleep(1500);
+    let mut sum = Sum::default();
+    for c in ["sleep", "held"] {
+        let t = s.freeze(&mut v, c, 700, "keeper.exe", 2000);
+        w.said(&t, 45_000, &mut sum, c);
+    }
+    drop(storm);
+    if sum.silent > 0 {
+        w.digest(12);
+    }
+    r.check("verdict-under-extreme-load", sum.wrong == 0 && sum.answered() == 2 && sum.slowest <= 10_000, format!("{} (allowed here: 10000 ms)", sum.text()));
+    clean_end(s, r, "extreme-load-clean-end", w);
+}
+
+/// One freeze while the computer does as many thread switches as it can; quiet again before the verdict is read.
+fn stormy(s: &mut Stage, w: &Watch, v: &mut Victim, c: &str, ms: u64, sum: &mut Sum, i: usize) {
+    let storm = Player::start(&s.actor("storm.exe"), &["act", "storm", "60000"]).unwrap();
+    sleep(1200);
+    let t = s.freeze(v, c, ms, "keeper.exe", 3000);
+    sleep(300);
+    drop(storm);
+    w.said(&t, 20_000, sum, &format!("storm {i} {c} {ms} ms"));
+    sleep(600);
 }
 
 fn long(s: &mut Stage, r: &mut Report) {
@@ -570,18 +611,16 @@ fn long(s: &mut Stage, r: &mut Report) {
     v.front();
 
     r.step("freezes longer than the recording reaches back");
-    let storm = Player::start(&s.actor("storm.exe"), &["act", "storm", "100000"]).unwrap();
-    sleep(500);
     let mut sum = Sum::default();
-    for (c, ms) in [("sleep", 3000), ("held", 3000), ("held-spin", 3000), ("sleep", 14_000), ("held", 14_000)] {
-        let t = s.freeze(&mut v, c, ms, "keeper.exe", 3000);
-        w.said(&t, 9000, &mut sum, &format!("{c} {ms} ms"));
-        sleep(1500);
+    for (i, (c, ms)) in [("sleep", 3000), ("held", 3000), ("held-spin", 3000), ("sleep", 14_000), ("held", 14_000), ("held-spin", 9000)].into_iter().enumerate() {
+        stormy(s, &w, &mut v, c, ms, &mut sum, i);
     }
-    drop(storm);
+    if sum.silent > 0 {
+        w.digest(20);
+    }
     let reach = w.lines().iter().filter(|l| l.contains("\"t\":\"stall\"")).map(|l| number(l, "\"recording\":", "seconds")).min();
     let incomplete = w.lines().iter().filter(|l| l.contains("\"complete\":false")).count();
-    r.check("longer-than-the-recording", sum.wrong == 0 && sum.answered() >= 4 && incomplete > 0, format!("shortest_recording_s={reach:?} incomplete={incomplete} {}", sum.text()));
+    r.check("longer-than-the-recording", sum.wrong == 0 && sum.answered() >= 5 && incomplete > 0, format!("shortest_recording_s={reach:?} incomplete={incomplete} {}", sum.text()));
 
     r.step("forty freezes in a row");
     let before = usage(w.p.pid).unwrap_or_default();
@@ -596,6 +635,9 @@ fn long(s: &mut Stage, r: &mut Report) {
         w.said(t, 0, &mut sum, if *k == 0 { "row sleep" } else { "row held" });
     }
     let after = usage(w.p.pid).unwrap_or_default();
+    if sum.answered() < 13 {
+        w.digest(25);
+    }
     // it looks at one at a time and may leave some out, but not most
     r.check("many-in-a-row", sum.wrong == 0 && sum.answered() >= 13 && w.alive() && after.handles <= before.handles + 10, format!("{} handles {} -> {} private_kb {} -> {}", sum.text(), before.handles, after.handles, before.private_kb, after.private_kb));
 
@@ -780,12 +822,7 @@ fn misc(s: &mut Stage, r: &mut Report) {
         };
         println!("  the clock moved by {real} s");
         let x = rounds(s, &w, &mut v, &["sleep", "held"], 1, 700, "clock moved");
-        sum.right += x.right;
-        sum.unsure += x.unsure;
-        sum.wrong += x.wrong;
-        sum.silent += x.silent;
-        sum.slowest = sum.slowest.max(x.slowest);
-        sum.notes.extend(x.notes);
+        sum.join(x);
         // and in the middle of a freeze
         v.p.tell("sleep 900");
         sleep(400);

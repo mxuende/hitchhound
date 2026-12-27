@@ -34,6 +34,8 @@ pub struct Player {
     pub child: Child,
     pub pid: u32,
     lines: Receiver<String>,
+    /// Lines somebody waited past; kept for the report.
+    passed: std::cell::RefCell<Vec<String>>,
     input: Option<ChildStdin>,
 }
 
@@ -55,7 +57,7 @@ impl Player {
                 let _ = other.send(String::from_utf8_lossy(&l).trim_end().to_string());
             }
         });
-        Ok(Player { pid: child.id(), input: child.stdin.take(), child, lines })
+        Ok(Player { pid: child.id(), input: child.stdin.take(), child, lines, passed: Default::default() })
     }
     pub fn line(&self, start: &str, limit: u64) -> Option<String> {
         let end = Instant::now() + Duration::from_millis(limit);
@@ -63,11 +65,13 @@ impl Player {
             if l.starts_with(start) {
                 return Some(l);
             }
+            self.passed.borrow_mut().push(l);
         }
         None
     }
     pub fn rest(&self) -> String {
-        std::iter::from_fn(|| self.lines.recv_timeout(Duration::from_millis(300)).ok()).collect::<Vec<_>>().join(" | ")
+        let before = std::mem::take(&mut *self.passed.borrow_mut());
+        before.into_iter().chain(std::iter::from_fn(|| self.lines.recv_timeout(Duration::from_millis(300)).ok())).collect::<Vec<_>>().join(" | ")
     }
     pub fn tell(&mut self, l: &str) {
         if let Some(i) = &mut self.input {
@@ -181,6 +185,14 @@ impl Sum {
                 self.notes.push(format!("{what}: silent, {w}"));
             }
         }
+    }
+    pub fn join(&mut self, x: Sum) {
+        self.right += x.right;
+        self.unsure += x.unsure;
+        self.wrong += x.wrong;
+        self.silent += x.silent;
+        self.slowest = self.slowest.max(x.slowest);
+        self.notes.extend(x.notes);
     }
     pub fn answered(&self) -> u32 {
         self.right + self.unsure + self.wrong
@@ -382,8 +394,23 @@ impl Watch {
         if matches!(s, Said::Wrong(_)) {
             println!("  WRONG {what}: {}", self.answer(t, 0).unwrap_or_default().chars().take(1500).collect::<String>());
         }
+        if s == Said::Unsure {
+            // why it did not dare; the engine's author needs this
+            let l = self.answer(t, 0).unwrap_or_default();
+            let part = |k: &str| l.find(&format!("\"{k}\":[")).map_or("", |a| &l[a..a + l[a..].find(']').unwrap_or(0)]).to_string();
+            println!("  unsure {what}, truth {}: {} {} complete={} {} {}", t.who, value(&l, "", "culprit").unwrap_or_default(), value(&l, "\"culprit\":", "name").unwrap_or_default(), value(&l, "", "complete").unwrap_or_default(), part("chain").chars().take(260).collect::<String>(), part("shares").chars().take(260).collect::<String>());
+        }
         sum.add(&s, what);
         s
+    }
+    /// The last lines of its log, shortened, for a check that failed.
+    pub fn digest(&self, n: usize) {
+        let all = self.lines();
+        for l in all.iter().skip(all.len().saturating_sub(n)) {
+            let get = |k: &str| value(l, "", k).unwrap_or_default();
+            let took = ms(number(l, "", "to_qpc").saturating_sub(number(l, "", "from_qpc")));
+            println!("    log: {} {} {} tid={} {took} ms by {} {} {}", get("t"), get("why"), get("text").chars().take(90).collect::<String>(), number(l, "\"victim\":", "tid"), get("by"), get("sure"), get("state"));
+        }
     }
     pub fn alive(&mut self) -> bool {
         matches!(self.p.child.try_wait(), Ok(None))

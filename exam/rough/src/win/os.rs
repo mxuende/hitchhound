@@ -223,6 +223,18 @@ pub fn free(path: &str) -> u64 {
     n
 }
 
+/// Takes all but `keep` bytes of the drive C:. The free space moves a little by itself, so it tries a few times.
+pub fn fill(path: &str, keep: u64) -> Result<(), String> {
+    let mut last = Err(String::new());
+    for i in 0..8u64 {
+        last = ballast(path, free("C:\\").saturating_sub(keep + (i << 19)));
+        if last.is_ok() {
+            break;
+        }
+    }
+    last
+}
+
 /// A file that takes `bytes` on the disk without writing them.
 pub fn ballast(path: &str, bytes: u64) -> Result<(), String> {
     unsafe {
@@ -246,18 +258,23 @@ pub fn ballast(path: &str, bytes: u64) -> Result<(), String> {
 
 pub fn elevated() -> bool {
     unsafe {
-        let mut t = null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t) == 0 {
-            return false;
-        }
-        let t = Handle(t);
         let (mut sid, mut size) = ([0u8; 68], 68);
         CreateWellKnownSid(WinBuiltinAdministratorsSid, null_mut(), sid.as_mut_ptr() as *mut c_void, &mut size);
         let mut yes = 0;
-        // the token of the process itself is not one of a thread: null asks for a copy
-        let _ = &t;
         CheckTokenMembership(null_mut(), sid.as_mut_ptr() as *mut c_void, &mut yes);
         yes != 0
+    }
+}
+
+/// Some shells switch on every right an administrator can have, and their children inherit that. Off again: people
+/// start programs from the desktop.
+pub fn no_privileges() {
+    unsafe {
+        let mut t = null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut t) != 0 {
+            let t = Handle(t);
+            AdjustTokenPrivileges(t.0, 1, null(), 0, null_mut(), null_mut());
+        }
     }
 }
 
