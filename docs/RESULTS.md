@@ -199,3 +199,22 @@ Engine 77ea8f1. It has learned from both, so this proves nothing about new cause
 * Round 2: named rightly 402 of 403, innocents 0 of 668, not sure 228 (34.1%).
 * Round 3: named rightly 419 of 420, innocents 0 of 750, not sure 215 (28.7%), own faults never blamed on others.
 * The same worlds without the planted culprit: 561 incidents, no false alarm.
+
+## 2026-12-27: 28 people drawn by lot: failed. A full disk made us silent
+Run: https://github.com/mxuende/hitchhound/actions/runs/52128796053, version 5e0bf4b (before the repair of the "memory ran short" mistake). The logs of 11 people were lost at GitHub, so 17 people count: 210 minutes, 534 freezes a person would feel (132 of them while a program was starting), 148 of them planted.
+
+* Planted: 44 right, 99 "not sure", 2 right in kind, 1 not noticed, **1 wrong kind** ("memory ran short" while Paint was busy itself), **1 innocent**: a network folder did not answer, and we named the virus scanner that was waiting for the same folder.
+* Not planted: nobody knows the truth, but five times "it was busy itself" does not fit what an independent watcher saw, and once "memory ran short" could not be true.
+* **On computers whose disk is full we could not save a recording, and so never had an answer**: 179 of the answers contain nothing at all, for one person 77 of 84. A full disk is one of the main reasons why a computer is slow.
+* Of 26 notes 9 came at a bad moment. Three notes came without a freeze.
+
+## 2026-12-27: programs that are just starting, dead folders, real shortage of memory
+* Before the repair (version 5576f81, https://github.com/mxuende/hitchhound/actions/runs/52131002287): 19 freezes, 2 right, 15 "not sure", **2 wrong** ("memory ran short" at a cold start). The mistake of the first random people can be repeated.
+* After it (version a84dcef, https://github.com/mxuende/hitchhound/actions/runs/52132672295): 59 freezes, **0 wrong**, 11 right, 11 right in kind (short memory without a name), but 37 "not sure" (63%). Safe, not yet useful there.
+
+## 2026-12-27: one hour again: our own memory grows. Failed
+Run: https://github.com/mxuende/hitchhound/actions/runs/52131943817, version 218a097, six machines, 2417 freezes, 0 wrong.
+Private memory grew from about 3 to 4 MB within the hour on three of six machines; the version before stayed below 2.5 MB. Being looked for.
+
+## 2026-12-27: rough treatment, open failures
+Runs: https://github.com/mxuende/hitchhound/actions/runs/52130321129, https://github.com/mxuende/hitchhound/actions/runs/52131899664. 0 wrong. Open: ten freezes in a row (answers up to 8.5 s late, limit changed since), clock changes (up to 4.4 s), files left behind when we are killed in the middle of a freeze (4 of 4), the icon does not come back after Explorer was restarted (one of three systems), a disk that fills up (one answer took 79 s). Switching the user in the middle of a freeze: the test itself does not manage it yet.

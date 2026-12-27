@@ -14,7 +14,7 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | No innocent program blamed | ❌ secret exam 3 times in round 3 (4 in round 2, 9 in round 1); 🔧 real Windows 2 of 152, both times our own program; after the repair 0 of 102 on nine causes, full run to be repeated |
 | A program that froze itself is not blamed on others | ✅ never in round 3 of the secret exam (0 of 59; 4 of 82 in round 2), real Windows 30 of 30 (second full run); ❌ in the exam it said so only 53 of 59 times, 95% wanted |
 | "Not sure" in at most 20% | ❌ secret exam 31.6% in round 3 (34.6% in round 2, 17% in round 1); real Windows 31.6%, then 51% on nine hard causes |
-| Right for random people with random habits, not only for causes we thought of ([how](TESTPLAN.md#random-people-line-10)) | ❌ first 8 people ([run](https://github.com/mxuende/hitchhound/actions/runs/52096236594)): 5 could be played, 117 freezes; of 28 planted ones 11 right, 16 not sure, 1 wrong ("memory ran short" when a program was only starting). Being fixed; then 20, then 100 people |
+| Right for random people with random habits, not only for causes we thought of ([how](TESTPLAN.md#random-people-line-10)) | ❌ 17 people counted of 28 ([run](https://github.com/mxuende/hitchhound/actions/runs/52128796053)): of 148 planted ones 44 right, 99 not sure, 2 wrong; on full disks no answer at all. Repairs under way; then the same people again, then 100 |
 | Tells apart: clock, network, disk, another program | 🔧 measured on six machines |
 | Gaps in a recording make it less sure, never wrong | 🔧 |
 | Names the plug-in, input method or right-click add-on inside a program | 🔧 being built in; the experiment named 270 of 270 planted DLLs and never a wrong one in 822 freezes ([how](ETL.md)); real add-ons not tried yet |
@@ -43,7 +43,7 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | No wake-ups when nobody uses the computer | ✅ 0 in 60 s, 6.5 minutes after the last input (same run); once 2, reason not found, since then the test says it |
 | Slows the computer by less than 1% | ❌ not proven: five runs gave -0.1%, 0.3%, 0.4%, 1.4% and 0.9%, together about 0.5%, give or take 0.5; longer runs are on their way. A job that only hands over between threads loses 6% to 15% ([how](WINDOWS.md#4-what-it-costs)) |
 | Writes nothing to the disk | ✅ while all is well; ❌ a look into a freeze writes a temporary file of up to 24 MB and deletes it; Windows offers no way without a file ([why](WINDOWS.md#1-the-recorder)). For about 0.1 s others wait for the disk because of it, 0.5 s before ([numbers](WINDOWS.md#what-a-look-does-to-the-disk)) |
-| The same cost after an hour and after a day | ✅ after an hour, on six machines ([run](https://github.com/mxuende/hitchhound/actions/runs/52093160493)); ⬜ after a day |
+| The same cost after an hour and after a day | ❌ private memory grew from 3 to 4 MB within an hour on 3 of 6 machines ([run](https://github.com/mxuende/hitchhound/actions/runs/52131943817)); the version before was flat ([run](https://github.com/mxuende/hitchhound/actions/runs/52093160493)); ⬜ after a day |
 | Battery use on laptops | 👤 |
 
 ## 4. Install, use, remove
