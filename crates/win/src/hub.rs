@@ -639,7 +639,7 @@ fn found_json(f: &Found) -> String {
 fn helper(hub: &Hub, hwnd: isize, file: &str, lost: [u64; 2], until: u64, saved: (u64, u64), found: &[Found]) {
     let run = || -> Result<String, String> {
         let mut c = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-        c.arg("analyze").arg(file).args(lost.map(|n| n.to_string())).arg(hub.cfg.ring.kb.to_string()).arg(until.to_string());
+        c.arg("analyze").arg(file).args(lost.map(|n| n.to_string())).arg(hub.cfg.ring.kb.to_string()).arg(until.to_string()).arg(std::process::id().to_string());
         c.args(found.iter().map(|f| format!("{}:{}:{}:{}:{}:{}:{}", f.pid, f.tid, f.from, f.to, f.desktop() as u8, f.asker, f.name)));
         c.stdin(std::process::Stdio::null()).creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
         c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());

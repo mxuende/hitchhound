@@ -1,6 +1,6 @@
 //! From a saved recording to verdicts. Needs no Windows, so a recording from any machine can be examined anywhere.
 use crate::logic::{known_read, option, qpc_ms, read_stalls, ring_kb, verdict_json, Asked, MIN_MS};
-use lagcam_core::model::{Culprit, How, Kind, Ns, Off, Stall, Sure, Tid, Trace, Verdict, Waker, Why};
+use lagcam_core::model::{Kind, Ns, Off, Pid, Stall, Sure, Tid, Trace, Verdict, Waker, Why};
 use lagcam_etl::{read_with, Known, Recording};
 use std::collections::{HashMap, HashSet};
 
@@ -65,7 +65,7 @@ pub fn answered(l: &Look, a: &Asked, asker: u32) -> Option<u64> {
 /// Takes our own questions out of the recording. A window that waits for the answer of another program wakes up for our
 /// empty message, answers and goes on waiting. Without this the wait would seem to end with us, and we would be the one
 /// it waited for (seen on real Windows). The processor counts as idle for that moment, which takes some 50 millionths.
-/// `us`: every thread of every process of ours, so also the tray icon and the helper of the look before.
+/// `us`: see `our_threads`.
 /// Returns how many questions were taken out.
 pub fn without_us(t: &mut Trace, us: &HashSet<Tid>) -> usize {
     const SHORT: Ns = 2_000_000;
@@ -111,20 +111,13 @@ pub fn without_us(t: &mut Trace, us: &HashSet<Tid>) -> usize {
     n
 }
 
-/// All threads of all programs of this name.
-pub fn threads_of(t: &Trace, us: &str) -> HashSet<Tid> {
-    t.threads.iter().filter(|(_, x)| t.processes.get(&x.pid).is_some_and(|p| p.name.eq_ignore_ascii_case(us))).map(|(id, _)| *id).collect()
-}
-
-/// Nobody ever waits for us: we ask, we never answer. If the engine says so all the same, somewhere in its chain, one of
-/// our questions hid the true end of a wait. (If we take the processor or the disk away, that is true and stays.)
-pub fn not_us(us: &str, v: &mut Verdict) {
-    let waited = |how: How| matches!(how, How::SlowAnswer | How::HeldLock);
-    let named = matches!(&v.culprit, Culprit::Program { name, .. } if name.eq_ignore_ascii_case(us)) && waited(v.how);
-    if named || v.chain.iter().any(|l| l.on.eq_ignore_ascii_case(us) && waited(l.how)) {
-        (v.culprit, v.how, v.sure) = (Culprit::Unknown, How::Unknown, Sure::Unsure);
-        v.chain.clear();
-    }
+/// All threads of ours: those of the program that records (`us`) and of the helpers it started for earlier looks. Known by
+/// process number, not by name, because anybody may rename the file. The helper that reads this recording is not in it: it
+/// was started afterwards, and its number may have belonged to somebody else before.
+pub fn our_threads(t: &Trace, us: Pid) -> HashSet<Tid> {
+    let Some(me) = t.processes.get(&us) else { return HashSet::new() };
+    let ours = |pid: Pid| pid == us || t.processes.get(&pid).is_some_and(|p| p.parent == us && p.name.eq_ignore_ascii_case(&me.name));
+    t.threads.iter().filter(|(_, x)| ours(x.pid)).map(|(id, _)| *id).collect()
 }
 
 /// Whoever wants to run at the beginning of a freeze has wanted it since a little earlier: since then it stands still.
@@ -141,12 +134,13 @@ fn since(l: &Look, victim: Tid, from: Ns) -> Ns {
     ready.filter(|t| *t >= l.whole).unwrap_or(from)
 }
 
-pub fn answer(l: &Look, a: &Asked) -> Answer {
+/// `us`: the process that recorded. It is never the answer.
+pub fn answer(l: &Look, a: &Asked, us: Pid) -> Answer {
     let to = l.r.ns(a.to);
     let victim = l.r.thread_at(a.tid, to);
     let stall = Stall { victim, from: since(l, victim, l.r.ns(a.from)), to };
     let covered = a.from >= l.r.qpc_zero && stall.from >= l.whole && l.r.trace.events.last().is_some_and(|e| e.t >= stall.to);
-    let mut verdict = lagcam_core::explain(&l.r.trace, &stall);
+    let mut verdict = lagcam_core::explain_for(&l.r.trace, &stall, us);
     if !covered {
         verdict.sure = Sure::Unsure; // the cause may lie in the part we do not have
         verdict.took = (a.to.saturating_sub(a.from) as u128 * 1_000_000_000 / l.r.qpc_freq.max(1) as u128) as Ns; // but we know how long it was
@@ -254,7 +248,7 @@ pub fn command(args: &[String]) -> Result<Vec<String>, String> {
         .iter()
         .enumerate()
         .map(|(i, a)| {
-            let x = answer(&r, a);
+            let x = answer(&r, a, 0); // a file from anywhere: we are only known by name
             format!("{{\"stall\":{i},{},\"complete\":{}}}", verdict_json(&x.verdict), x.complete)
         })
         .collect())
@@ -263,7 +257,7 @@ pub fn command(args: &[String]) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lagcam_core::model::Event;
+    use lagcam_core::model::{Culprit, Event, How};
 
     fn at(ms: u64, cpu: u16) -> Event {
         Event { t: ms * 1_000_000, kind: Kind::Switch { cpu, prev: 1, next: 2, off: Off::Wait(Why::Unknown), next_prio: 8 } }
@@ -365,26 +359,36 @@ mod tests {
         assert_eq!(clean(thrown.to_vec()), thrown);
     }
 
+    /// The file was renamed to holiday.exe, and one of our questions was not taken out of the recording.
     #[test]
-    fn nobody_waits_for_us() {
-        use lagcam_core::model::{Link, Process, Thread};
-        let mut t = trace(vec![]);
-        for (pid, name) in [(70, "we.exe"), (71, "WE.exe"), (80, "other.exe")] {
-            t.processes.insert(pid, Process { name: name.into(), ..Default::default() });
-            t.threads.insert(pid + 1000, Thread { pid, name: String::new() });
+    fn a_renamed_copy_of_ours_is_never_the_answer() {
+        use lagcam_core::model::{Process, Thread};
+        const MS: u64 = 1_000_000;
+        let program = |name: &str, parent: u32| Process { name: name.into(), path: None, parent };
+        let to = |ms: u64, prev: Tid, next: Tid, off: Off| Event { t: ms * MS, kind: Kind::Switch { cpu: 0, prev, next, off, next_prio: 8 } };
+        let mut t = trace(vec![
+            to(0, 0, 0, Off::Runnable),
+            to(100, 50, 0, Off::Wait(Why::Object)),
+            to(699, 0, 700, Off::Runnable),
+            Event { t: 700 * MS, kind: Kind::Wake { target: 50, by: Waker::Thread(700) } },
+            to(701, 700, 50, Off::Wait(Why::Object)),
+            to(900, 50, 0, Off::Wait(Why::Object)),
+        ]);
+        // 71 is the helper of an earlier look. 72 has our name only, 73 is a child of ours that is another program.
+        for (pid, p) in [(5, program("victim.exe", 1)), (70, program("holiday.exe", 1)), (71, program("Holiday.exe", 70)), (72, program("holiday.exe", 1)), (73, program("other.exe", 70))] {
+            t.processes.insert(pid, p);
+            t.threads.insert(pid * 10, Thread { pid, name: String::new() });
         }
-        assert_eq!(threads_of(&t, "We.exe"), HashSet::from([1070, 1071]), "the helper of an earlier look as well");
-        assert_eq!(threads_of(&t, "nobody.exe"), HashSet::new());
-        let after = |name: &str, how: How, on: &str| {
-            let chain = vec![Link { who: "victim.exe".into(), on: on.into(), how, took: 5 }];
-            let mut v = Verdict { culprit: Culprit::Program { name: name.into(), pid: 1 }, how, sure: Sure::Certain, chain, shares: vec![], took: 5 };
-            not_us("we.exe", &mut v);
-            (v.culprit == Culprit::Unknown, v.sure)
-        };
-        assert_eq!(after("we.exe", How::SlowAnswer, "we.exe"), (true, Sure::Unsure));
-        assert_eq!(after("other.exe", How::HeldLock, "we.exe"), (true, Sure::Unsure), "we stand in the middle of the chain");
-        assert_eq!(after("other.exe", How::SlowAnswer, "other.exe"), (false, Sure::Certain));
-        assert_eq!(after("we.exe", How::TookProcessor, "we.exe"), (false, Sure::Certain), "we are no better than others");
+        assert_eq!(our_threads(&t, 70), HashSet::from([700, 710]));
+        assert_eq!(our_threads(&t, 99), HashSet::new(), "a process that is not in the recording");
+        let mut r = Recording::default();
+        (r.trace, r.qpc_freq) = (t, 1_000_000_000);
+        let l = Look { r, whole: 0 };
+        let a = Asked { pid: 5, tid: 50, from: 100 * MS, to: 701 * MS };
+        let named = |us: u32| matches!(answer(&l, &a, us).verdict.culprit, Culprit::Program { ref name, .. } if name == "holiday.exe");
+        assert!(named(0), "otherwise this test shows nothing");
+        assert!(!named(70));
+        assert_eq!(answer(&l, &a, 70).verdict.sure, Sure::Unsure);
     }
 
     #[test]
@@ -421,12 +425,12 @@ mod tests {
         let mut r = Recording::default();
         (r.trace, r.qpc_freq, r.qpc_zero) = (wrapped(), 1_000_000_000, 100);
         let l = Look { whole: whole_from(&r.trace, true), r };
-        let ask = |from_ms: u64, to_ms: u64| answer(&l, &Asked { pid: 1, tid: 2, from: 100 + from_ms * 1_000_000, to: 100 + to_ms * 1_000_000 });
+        let ask = |from_ms: u64, to_ms: u64| answer(&l, &Asked { pid: 1, tid: 2, from: 100 + from_ms * 1_000_000, to: 100 + to_ms * 1_000_000 }, 0);
         assert!(ask(6_000, 8_000).complete);
         let early = ask(4_000, 8_000);
         assert!(!early.complete && early.verdict.sure == Sure::Unsure);
         assert!(!ask(6_000, 9_500).complete, "ends after the recording");
-        let before = answer(&l, &Asked { pid: 1, tid: 2, from: 50, to: 100 + 8_000_000_000 });
+        let before = answer(&l, &Asked { pid: 1, tid: 2, from: 50, to: 100 + 8_000_000_000 }, 0);
         assert!(!before.complete);
         assert_eq!(before.verdict.took, 8_000_000_050, "the length is known all the same");
     }
