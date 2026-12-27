@@ -103,9 +103,10 @@ pub(crate) fn part(lang: Lang, key: &str, with: &[(&str, &str)]) -> String {
     fill(lang, text(lang, key), with, false)
 }
 
-/// Does the sentence begin with this place?
-pub(crate) fn begins_with(lang: Lang, key: &str, place: &str) -> bool {
-    text(lang, key).strip_prefix('{').is_some_and(|t| t.starts_with(place))
+/// Does a sentence begin at this place? In some languages (German) one also begins after a colon.
+pub(crate) fn begins_at(lang: Lang, key: &str, place: &str) -> bool {
+    let before = text(lang, key).split_once(&format!("{{{place}}}")).map_or("-", |t| t.0).trim_end();
+    before.is_empty() || before.ends_with(['.', '!', '?']) || before.ends_with(':') && text_is(lang, "capital_after_colon", "yes")
 }
 
 fn fill(lang: Lang, text: &str, with: &[(&str, &str)], start: bool) -> String {

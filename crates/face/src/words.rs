@@ -1,5 +1,5 @@
 //! One headline and one explaining sentence for every verdict. Plain words, no accusation without proof.
-use crate::lang::{begins_with, count, join, part, say, say_count, text};
+use crate::lang::{begins_at, count, join, part, say, say_count, text};
 use crate::{names, when, Hiccup, Lang};
 use lagcam_core::model::{Culprit, How, Sure};
 
@@ -216,8 +216,8 @@ pub fn explain(h: &Hiccup, lang: Lang) -> String {
         (None, "likely", false) => "verdict.computer.likely_chain".to_string(),
         (None, ..) => format!("verdict.computer.{level}"),
     };
-    // In the middle of a sentence, unless the story begins it.
-    let first = begins_with(lang, &verdict, "story");
+    // The story is the middle of a sentence or one of its own.
+    let first = begins_at(lang, &verdict, "story");
     let tell = if first { say } else { part };
     let who = if me.is_some() { "it" } else { "computer" };
     let told = match &names[..] {
@@ -470,13 +470,23 @@ pub(crate) mod tests {
     #[test]
     fn every_combination_reads_well() {
         let all = all();
-        let mut slow = vec![];
-        for lang in Lang::all() {
-            let begun = std::time::Instant::now();
+        std::thread::scope(|threads| {
+            for lang in Lang::all() {
+                let all = &all;
+                threads.spawn(move || reads_well(all, lang));
+            }
+        });
+    }
+
+    fn reads_well(all: &[Hiccup], lang: Lang) {
             let mut seen = std::collections::HashSet::new();
-            for h in &all {
+            let mut read = std::collections::HashSet::new();
+            for h in all {
                 let (a, b, c) = (headline_now(h, lang), explain(h, lang), headline_at(h, h.at + 90_000, lang));
                 for s in [&a, &b, &c] {
+                    if !read.insert(s.clone()) {
+                        continue;
+                    }
                     let ctx = || format!("{lang:?} {h:?}\n{s}");
                     assert!(!s.trim().is_empty(), "{}", ctx());
                     assert!(!s.contains(['{', '}', '\n', '\t']) && !s.contains("  ") && !s.contains(".exe") && !s.contains("None"), "{}", ctx());
@@ -502,14 +512,11 @@ pub(crate) mod tests {
                 seen.insert(b);
             }
             assert!(seen.len() > 500, "{}", seen.len());
-            slow.push((lang, begun.elapsed()));
             if std::env::var("SHOW").is_ok_and(|v| v == lang.code()) {
                 let mut all: Vec<_> = seen.into_iter().filter(|s| !s.contains("Acme") && !s.contains("averyvery")).collect();
                 all.sort();
                 println!("{}", all.join("\n"));
             }
-        }
-        println!("{slow:?}");
     }
 
     #[test]

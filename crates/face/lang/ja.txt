@@ -1,0 +1,473 @@
+# 日本語 / Japanese: machine translated, not yet checked by a native speaker. Corrections are very welcome.
+# 機械翻訳です。直し方は docs/TRANSLATING.md、もとの文は en.txt にあります。
+
+
+# ------------------------------------------------------------ About the language
+
+# What its speakers call it. This stands in the menu.
+language = 日本語
+# Names of related languages that should get this one too, as Windows writes them, with spaces between them.
+also_for = ja-JP
+
+# How the language counts. Texts with a number {n} may have extra lines for some numbers:
+#   none      no extra lines (Chinese, Japanese, Korean)
+#   one       .one is for exactly 1 (English, German, Spanish). It may leave out the number: "once".
+#   zero-one  .one is for everything below 2 (French, Brazilian Portuguese)
+#   slavic    .one is for 1, 21, 31..., .few for 2, 3, 4, 22..., .many for 5 to 20, 25... (Russian, Ukrainian)
+# Whatever has no extra line uses the plain one, and so do numbers such as 1.5.
+plural = none
+# The sign in 1.5
+decimal = .
+# Is there a space between two sentences?
+sentence_gap = no
+# Shall the program put a space between Chinese characters and Latin letters?
+script_gap = no
+# Does a whole sentence after a colon begin with a capital letter (German)?
+capital_after_colon = no
+
+
+# ------------------------------------------------------------ Time
+
+time.under = 0.1秒未満
+time.seconds = {n}秒
+time.minutes = {n}分
+time.minutes_seconds = {n}分{seconds}秒
+time.hours_minutes = {n}時間{minutes}分
+# The same, short, for lists.
+time.short.under = 0.1秒未満
+time.short.seconds = {n}秒
+
+day.today = 今日
+day.yesterday = 昨日
+day.date = {month}{day}日
+day.date_with_year = {year}年{month}{day}日
+month.1 = 1月
+month.2 = 2月
+month.3 = 3月
+month.4 = 4月
+month.5 = 5月
+month.6 = 6月
+month.7 = 7月
+month.8 = 8月
+month.9 = 9月
+month.10 = 10月
+month.11 = 11月
+month.12 = 12月
+# Short names, Monday first.
+weekday.1 = 月
+weekday.2 = 火
+weekday.3 = 水
+weekday.4 = 木
+weekday.5 = 金
+weekday.6 = 土
+weekday.7 = 日
+
+
+# ------------------------------------------------------------ The note at the bottom right, and the top of the page
+
+# {program} is the one that froze: a program such as "WeChat", or "the whole computer".
+headline.now = たった今、{program}が{time}固まりました
+# For a page that is opened later: "Yesterday at 14:32, WeChat froze for 1.2 seconds"
+headline.later = {day} {clock}、{program}が{time}固まりました
+
+# Below the headline. {story} is one of the texts further down.
+# "Not sure" must stay "not sure" in every language: do not make it sound more certain than here.
+verdict.sure = {program}のせいではありません。{story}ためです。
+verdict.likely = {program}のせいではなさそうです。はっきりとは言えませんが、{story}ようです。
+# The same when there were others between the two ({story} begins with "it was waiting for").
+verdict.likely_chain = {program}のせいではなさそうです。はっきりとは言えませんが、{story}ようです。
+# The same three when the whole computer froze.
+verdict.computer.sure = 固まったのは、{story}ためです。
+verdict.computer.likely = はっきりとは言えませんが、{story}ようです。
+verdict.computer.likely_chain = はっきりとは言えませんが、{story}ようです。
+
+# When nobody can be named. {clue} is one of the clues below.
+unsure.clue = 何が原因か分からなかったので、名前は挙げません。分かったのは、{clue}ことだけです。
+unsure.no_clue = 何が原因か分からなかったので、名前は挙げません。役に立つ手がかりもありませんでした。
+# "it" is the program that froze.
+clue.processor = プロセッサに余裕がなかった
+clue.disk = ディスクがとても忙しかった
+clue.in_use = 使用中のものが空くのを待っていた
+clue.no_answer = ほかからの返事を待っていた
+clue.memory = メモリが足りなかった
+clue.hardware = ハードウェアがプロセッサを使っていた
+clue.busy = アプリ自身が忙しかった
+clue.stood_still = アプリが止まっていた
+
+# When the trouble was inside the frozen program. We cannot see whether the program did it or an add-on in it, so please
+# do not blame the program. {what} is one of the four below.
+inside.sure = 原因は{program}の中にありました。{what}。アプリ自身なのか、中に入っているアドオンなのかは、まだ分かりません。
+inside.likely = 原因はおそらく{program}の中にありました。{what}。アプリ自身なのか、中に入っているアドオンなのかは、まだ分かりません。
+inside.what.busy = 作業に追われて、応答できませんでした
+inside.what.waiting = ファイルなど、何かを待って止まっていました
+inside.what.asked_too_much = 一度に多くの作業を頼みすぎて、終わるのを待っていました
+inside.what.stuck = 途中で動けなくなりました
+
+# When the whole computer froze and no program was behind it.
+nobody.sure = 原因になったアプリは見つかりませんでした。Windows、ドライバー、ハードウェアのどれなのかは、まだ分かりません。
+nobody.likely = おそらくアプリが原因ではありません。Windows、ドライバー、ハードウェアのどれなのかは、まだ分かりません。
+
+# {story}: what {culprit} did. A whole sentence, without the full stop.
+# {culprit} and {program} are names from the end of this file, or names of programs on the user's computer. Names never
+# change their form, so write sentences in which they can stay as they are.
+# In these, "it" is the program that froze.
+story.it.processor = {culprit}がプロセッサを使っていて、順番が回ってこなかった
+story.it.disk = {culprit}がディスクを使っていて、順番を待つしかなかった
+story.it.in_use = 必要なものを{culprit}が使ったままだった
+story.it.helper = {culprit}に頼まれた作業で手いっぱいだった
+story.it.no_answer = {culprit}の返事を待っていた
+story.it.memory = {culprit}がメモリを使い切り、データをディスクから読み直していた
+story.it.hardware = {culprit}がプロセッサを使い続け、ほかは待つしかなかった
+story.it.busy = {culprit}が自分の作業で忙しく、待つしかなかった
+story.it.waiting = {culprit}も何かを待っていたため、一緒に待つしかなかった
+story.it.unknown = {culprit}に待たされていた
+story.it.add_on_waiting = {culprit}が中で何かを待っていて、アプリも止まっていた
+story.it.add_on_busy = {culprit}が中で作業をしていて、アプリも止まっていた
+story.it.add_on_stuck = {culprit}が中で動けなくなり、アプリも止まっていた
+story.it.slow_disk = ディスクを待っていたが、どのアプリもあまり使っていないのにディスクが遅かった
+story.it.short_memory = メモリが足りず、データをディスクから読み直していた
+story.it.network = ネットワークからの返事を待っていた
+# The same, but the one who had to wait has a name, or is "everything else".
+story.other.processor = {culprit}がプロセッサを使っていて、{program}に順番が回ってこなかった
+story.other.disk = {culprit}がディスクを使っていて、{program}は順番を待つしかなかった
+story.other.in_use = {program}に必要なものを{culprit}が使ったままだった
+story.other.helper = {program}は{culprit}に頼まれた作業で手いっぱいだった
+story.other.no_answer = {program}は{culprit}の返事を待っていた
+story.other.memory = {culprit}がメモリを使い切り、{program}はデータをディスクから読み直していた
+story.other.hardware = {culprit}がプロセッサを使い続け、ほかは待つしかなかった
+story.other.busy = {culprit}が自分の作業で忙しく、{program}は待つしかなかった
+story.other.waiting = {culprit}も何かを待っていたため、{program}も待つしかなかった
+story.other.unknown = {program}は{culprit}に待たされていた
+story.other.add_on_waiting = {culprit}が{program}の中で何かを待っていて、一緒に止まっていた
+story.other.add_on_busy = {culprit}が{program}の中で作業をしていて、一緒に止まっていた
+story.other.add_on_stuck = {culprit}が{program}の中で動けなくなり、一緒に止まっていた
+story.other.slow_disk = {program}はディスクを待っていたが、どのアプリもあまり使っていないのにディスクが遅かった
+story.other.short_memory = メモリが足りず、{program}はデータをディスクから読み直していた
+story.other.network = {program}はネットワークからの返事を待っていた
+
+# {story} when there were others in between. {rest} is a text from above, or the short one just below.
+chain.it.1 = アプリが{first}を待っていて、{rest}
+chain.it.2 = アプリが{first}を待ち、{first}が{second}を待っていて、{rest}
+chain.it.more = アプリが{first}を待ち、その先にさらに{n}個が並んでいて、最後は{rest}
+chain.computer.1 = パソコンが{first}を待っていて、{rest}
+chain.computer.2 = パソコンが{first}を待ち、{first}が{second}を待っていて、{rest}
+chain.computer.more = パソコンが{first}を待ち、その先にさらに{n}個が並んでいて、最後は{rest}
+
+# {did} is one of the texts below: "OneDrive" + "hogged the processor". Used in {rest} and in lists.
+who_did = {culprit}が{did}
+did.processor = プロセッサを使い続けていた
+did.disk = ディスクを使い続けていた
+did.in_use = 必要なものを使ったままだった
+did.helper = ほかに作業を頼みすぎていた
+did.no_answer = なかなか返事をしなかった
+did.memory = メモリを使い切っていた
+did.hardware = プロセッサを使い続けていた
+did.busy = 自分の作業で忙しかった
+did.waiting = 何かを待って止まっていた
+did.unknown = ほかを待たせていた
+# The same for the program that froze: the trouble was inside it.
+did.inside.waiting = 中で何かを待っていた
+did.inside.busy = 中で忙しかった
+did.inside.asked_too_much = 作業を一度に頼みすぎた
+did.inside.stuck = 中で動けなくなっていた
+# An add-on, inside the program that froze.
+did.add_on.waiting = アプリの中で何かを待っていた
+did.add_on.busy = アプリの中で忙しかった
+did.add_on.stuck = アプリの中で動けなくなっていた
+# The whole computer, the disk, the memory, the network.
+did.computer = 少しの間止まっていた
+did.slow_disk = それ自体が遅かった
+did.short_memory = 足りなくなっていた
+did.network = なかなか返事をしなかった
+
+# Added when memory was short.
+memory.grew = それまでに使用量がいちばん増えていたのは{program}です。
+
+# How sure we are.
+sureness.sure = 確かな結果です
+sureness.inside = 分かるのはここまでです
+sureness.likely = おそらくそうですが、確実ではありません
+sureness.unsure = 今回は、はっきり分かりません
+sureness.gaps = 記録に抜けがあるので、参考程度に見てください
+
+# The buttons of the note. Keep them short.
+note.advice = どうすればいい？
+note.mute = 今後は知らせない
+note.mute_unclear = 不明なものは知らせない
+note.close = 閉じる
+# Only for people who use the keyboard or a screen reader. Ctrl+Shift+F9 stays as it is.
+note.keyboard = Ctrl+Shift+F9を押すと、このお知らせに移れます。
+
+# The very first note, right after installing. {n} is 3.
+hello.title = 準備ができました。見守りを始めます
+hello.text = アプリが固まって、原因をはっきり言えるときだけ、ここでお知らせします。1日に多くても{n}回です。マウスの遅れ、ゲームのカクつき、起動の遅さは、今のところ分かりません。記録がこのパソコンの外に出ることはありません。
+hello.example = 例を見る
+
+
+# ------------------------------------------------------------ The small icon and its menu
+
+menu.last = さっき固まった原因は？
+menu.history = これまでの記録
+menu.pause = 一時停止
+menu.resume = 再開
+menu.unmute = すべてのお知らせを元に戻す
+menu.start_with_windows = Windowsと一緒に起動
+# Keep the word "Language" next to your own, for people who ended up in the wrong language.
+menu.language = 言語 / Language
+menu.same_as_windows = Windowsと同じ
+menu.quit = 終了
+# What the icon says when the mouse rests on it. Together at most 90 letters.
+icon.watching = フリーズを見守っています
+icon.paused = 一時停止中、記録していません
+icon.nothing_yet = フリーズはまだ見つかっていません
+icon.last = 最後のフリーズ：{day} {clock}
+icon.cannot_record = 記録を始められなかったため、原因を調べられません
+# Shown before Windows asks for permission. "Yes" is the button Windows shows.
+start.permission = アプリが固まったとき、その原因を調べます。\n\nこのあとWindowsが許可を求めます。「はい」を選んでください。どのアプリがどれを待っているかは、管理者にしか見えないためです。\n\n記録はこのパソコンの中だけに残り、どこにも送りません。削除は「設定 > アプリ」からできます。
+
+
+# ------------------------------------------------------------ The page
+
+page.example = 例：このページの内容はすべて作り物で、実際の記録ではありません。
+page.footer = {product} の記録は、このパソコンの中だけにあります。このページは{day} {clock}に書かれたもので、インターネットは必要ありません。
+# Below the headline. {sureness} is one of the texts above.
+page.when = {day} {clock}。{sureness}。
+page.none_since = その後は見つかっていません。
+page.advice = できること
+page.experts = 詳しい人向け
+
+# When recording is off.
+stopped.paused = 一時停止中なので、今固まっても原因は分かりません。続けるには、右下の小さなアイコンを右クリックして「再開」を選んでください。
+stopped.broken = 記録を始められなかったので、今固まっても原因は分かりません。まずパソコンを再起動してください。それでもだめなら、「設定 > アプリ」から削除して、もう一度インストールしてください。
+
+# When there is nothing to tell. Never say that all is well: we may have missed something.
+quiet.paused = 今は見守っていません
+quiet.broken = 今は見守れません
+quiet.new = 見守りを始めました
+quiet.yesterday = 昨日から、フリーズは見つかっていません
+quiet.days = {n}日間、フリーズは見つかっていません
+quiet.new_text = ふだんは気づかないほど静かです。アプリが固まったら、このページを開いてください。どのくらい続いたか、何が分かったか、何ができるかが見られます。
+quiet.days_text = {day}から見守っていますが、固まったアプリは見つかっていません。何もしなくて大丈夫です。
+quiet.road = フリーズの記録なし
+quiet.limits = マウスの遅れ、全画面のゲームのカクつき、パソコンの起動の遅さは、今のところ分かりません。パソコンがとても忙しいときは、フリーズを見落とすこともあります。
+fact.when = お知らせするとき
+fact.when_text = 原因をはっきり言えるときだけ、画面の右下で短くお知らせします。はっきりしないものや、とても短いものではお邪魔しません。このページにだけ載せます。
+fact.limits = 分からないこと
+fact.where = 記録の場所
+fact.where_text = このパソコンの中だけです。インターネットには一切つながず、ファイルやメッセージの中身も見ません。
+fact.icon = アイコンの場所
+fact.icon_text = 画面の右下にある小さなアイコンです。^ の中に隠れていることもあります。クリックするとこのページが開き、右クリックで一時停止や終了ができます。
+sample.title = 固まったあとは、このように見えます
+sample.mark = これは作り物の例で、あなたのパソコンではありません。
+# Made-up programs. No real product, please.
+sample.chat = チャットアプリ
+sample.keyboard = 文字入力アプリ
+sample.drive = クラウドドライブ
+
+# When we are not sure: what we know and what we do not.
+known.title = 分かっていること
+known.stopped = {program}は本当に{time}止まりました。気のせいではありません。
+known.clue = そのとき、{clue}ことが分かっています。
+open.title = 分かっていないこと
+open.processor = 何がプロセッサをそれほど使っていたのか。
+open.disk = 何がディスクをそれほど使っていたのか。
+open.in_use = 必要なものを何が使っていたのか。
+open.no_answer = 何の返事を待っていて、なぜ返事が来なかったのか。
+open.memory = 何がメモリを使い切ったのか。
+open.hardware = どのハードウェアだったのか。
+open.busy = 自分のための作業だったのか、ほかに頼まれた作業だったのか。
+open.stood_still = 何を待っていたのか。
+open.unknown = なぜ止まったのか。
+open.gap = 今回の記録には抜けがあります。
+next.title = これから
+next.text = 何もしなくて大丈夫です。次に固まったときは、また最初から調べます。証拠がないときは、違うアプリのせいにするより、分からないとお伝えします。
+
+# The drawing: one bar for each program, with its name above and one of these below. Keep them short.
+bar.stood_still = 止まっていた
+bar.somebody = 不明
+bar.no_proof = 名前を挙げるには証拠が不足
+bar.no_turn = 順番が回ってこなかった
+bar.disk_line = ディスクの順番を待っていた
+bar.waited = {program}を待っていた
+bar.more = ほかに{n}個が待っていた
+bar.each = それぞれが次を待っていた
+bar.froze = 固まった
+bar.moved = 動き出した
+bar.help = 棒が長いほど、長く待っています。どれがどれを待っていたかを示すもので、正確な時刻ではありません。
+bar.replay_real = 実際の速さで再生
+bar.replay = もう一度再生
+# Between two bars when a screen reader reads them out.
+bar.separator = 、
+
+# The sign with the past week.
+week.none = この1週間、フリーズは見つかっていません
+week.count = この1週間で{n}回固まりました
+week.today = 今日は{n}回固まりました
+week.days = {days}日間で{n}回固まりました
+week.mostly_unknown = ほとんどは原因がまだ分かっていません
+week.all_one_program = すべて同じアプリが原因
+week.one_program = そのうち{n}回は同じアプリが原因
+week.one_inside = そのうち{n}回は同じアプリの中
+week.one_reason = そのうち{n}回は同じ理由
+week.some_program = あるアプリ
+week.others = その他
+week.unknown = 不明
+times = {n}回
+week.dates = {from}～{to}
+week.dates_waited = {from}～{to}、合計{time}待ちました
+week.example = 例、{product}
+# The name of the picture file.
+week.file = 今週のフリーズ
+week.save = 画像として保存
+week.hint = 人に見せる前に、名前をクリックすると隠せます。
+week.hint_hidden = 知らないアプリの名前は隠してあります。名前をクリックすると、隠したり表示したりできます。
+week.hours = 固まった時刻
+week.hour = {hour}時
+week.weekday = {weekday} {day}
+week.other_reason = ほかの原因
+
+# The list of earlier freezes.
+list.title = これまでの記録
+list.day = {times}、合計{time}
+list.earlier = さらに前の{n}日分
+list.row = {program} {time}、{what}
+list.unclear = 不明
+list.unclear_clue = 不明（{clue}）
+
+
+# ------------------------------------------------------------ What the user can do
+# Names of buttons and menus of other programs: use the words that Windows, Chrome and so on show in your language.
+
+tip.onedrive = パソコンを急いで使いたいときは、画面の隅にあるOneDriveの雲のアイコンを右クリックして、同期を2時間、8時間、24時間のどれかの間止められます。時間が来ると自動で再開します。
+tip.dropbox = パソコンを急いで使いたいときは、画面の隅にあるDropboxのアイコンをクリックし、ステータスバーにマウスを合わせると、同期を30分、1時間、または明日まで止められます。
+tip.google_drive = パソコンを急いで使いたいときは、画面の隅にあるGoogleドライブのアイコンをクリックし、設定メニューから同期を一時停止してください。あとで再開するのを忘れずに。
+tip.virus_scan = パソコンを守っているので、オンのままにしてください。時間は変えられます。タスク スケジューラを開き、Microsoft > Windows > Windows Defenderで、予定されたスキャンをパソコンを使わない時間に移してください。
+tip.search = あとで見つけられるように、ファイルの一覧を作っています。終われば静かになります。何度も続くときは、「設定 > プライバシーとセキュリティ > Windowsの検索」で「クラシック」を選ぶか、よく変わる大きなフォルダーを除外してください。
+tip.update = 更新が終われば収まるので、ふつうは何もしなくて大丈夫です。忙しいときは、「設定 > Windows Update」で数日間止められます。安全のための修正も含まれるので、あとで必ず再開してください。
+tip.defrag = 実行する時間を変えられます。タスクバーで「デフラグ」を検索して開き、「設定の変更」を選んでください。
+tip.chrome = Chromeの「設定 > パフォーマンス」で「メモリセーバー」をオンにしてください。しばらく見ていないタブが休み、クリックすると戻ります。
+tip.edge = Edgeの「設定 > システムとパフォーマンス > パフォーマンス」で、タブがスリープするようにしてください。クリックすると戻ります。
+tip.steam = ゲームをダウンロードまたは更新しているときは、Steamの「設定 > ダウンロード」で速度を制限できます。
+tip.linux = 使ってよいメモリの量とプロセッサの数は、ユーザーフォルダーの .wslconfigファイルで制限できます。
+tip.close = 今使わないなら閉じて、必要なときにまた開いてください。
+tip.efficiency = Windows 11では、控えめに動かすことができます。タスク マネージャーを開き、そのアプリを右クリックして「効率モード」を選んでください。様子がおかしくなったら、起動し直せば元に戻ります。
+tip.startup = いつもWindowsと一緒に起動するなら、「設定 > アプリ > スタートアップ」でオフにできます。いつでもオンに戻せます。
+tip.repair = 何度も続くときは、まず最新版に更新してください。それでもだめなら、「設定 > アプリ > インストールされているアプリ」で探し、「詳細オプション」か「変更」に「修復」がないか見てください。
+tip.add_on = ほかのアプリが入れた部品です。まずそのアプリを更新してください。それでもだめなら、「設定 > アプリ > インストールされているアプリ」で修復するか、不要なら削除してください。
+tip.driver = ドライバーは、機器を動かすための小さなプログラムです。Windows Updateに新しいものがないか見てください。ドライバーの更新後に固まり始めたなら、デバイス マネージャーでその機器を開き、「ドライバーを元に戻す」を選んでください。
+tip.nvidia = NVIDIAの公式サイトから最新のグラフィックス ドライバーを入れ、「クリーン インストール」を選んでください。
+tip.amd = AMDの公式サイトの検出ツールで、最新のドライバーを入れてください。
+tip.intel_graphics = Intelの公式サイトから、最新のグラフィックス ドライバーを入れてください。
+tip.intel_wifi = Intelの公式サイトから、最新のWi-Fiドライバーを入れてください。
+tip.disk = たまになら問題ありません。何度も起きるときは、まず大切なデータをバックアップしてください。次に「設定 > システム > ストレージ > ストレージの詳細設定 > ディスクとボリューム」でこのディスクの「プロパティ」を開き、警告がないか見てください（古いディスクでは表示されないことがあります）。
+tip.full_disk = 空きの少ないディスクも遅くなります。「設定 > システム > ストレージ」で空きを増やせます。
+tip.memory = 使っていないウェブページやアプリを閉じてください。何日もつけたままなら、再起動も効果があります。
+tip.network = 何度も起きるときは、ルーターの電源を抜いて少し待ってから入れ直し、ルーターの近くで試してください。
+
+# Buttons.
+button.startup = スタートアップの設定
+button.search = 検索の設定
+button.update = 更新の設定
+button.storage = ストレージの設定
+button.settings = 設定を開く
+button.slow_down = 控えめに動かす
+button.slow_scan = スキャンをゆっくりにする
+
+# Links to the makers' own pages. If you know the same page in your language, change the address too; it has to stay on
+# the maker's own site. If not, leave out the line with ".url" and say in the text that the page is in English.
+link.onedrive = Microsoft：OneDriveの同期を止める（英語）
+link.dropbox = Dropbox：同期を止める（英語）
+link.google_drive = Google：ドライブの同期を止める
+link.google_drive.url = https://support.google.com/drive/answer/13470231?hl=ja
+link.virus_scan = Microsoft：スキャンの予定を決める（英語）
+link.search = Microsoft：検索の仕組み（英語）
+link.update = Microsoft：更新を止める（英語）
+link.defrag = Microsoft：ドライブを最適化する（英語）
+link.chrome = Google：Chromeのメモリセーバー
+link.chrome.url = https://support.google.com/chrome/answer/12929150?hl=ja
+link.edge = Microsoft：Edgeのスリープ タブ（英語）
+link.steam = Steam：ダウンロード速度を制限する（英語）
+link.linux = Microsoft：.wslconfigの設定（英語）
+link.efficiency = Microsoft：効率モードとは（英語）
+link.startup = Microsoft：スタートアップ アプリの管理（英語）
+link.faster = Microsoft：パソコンを速くする方法（英語）
+link.repair = Microsoft：アプリを修復する（英語）
+link.driver = Microsoft：ドライバーを更新する（英語）
+link.nvidia = NVIDIA：クリーン インストールの方法（英語）
+link.amd = AMD：ドライバーの検出ツール（英語）
+link.intel_graphics = Intel：グラフィックス ドライバーを入れる（英語）
+link.intel_wifi = Intel：Wi-Fiドライバーを入れる（英語）
+link.disk = Microsoft：ディスクの警告の意味（英語）
+link.wifi = Microsoft：Wi-Fiの問題を直す（英語）
+
+
+# ------------------------------------------------------------ Names
+# These stand in the middle of a sentence. The program makes the first letter big where a sentence begins.
+
+name.whole_computer = パソコン全体
+name.everything_else = ほかのすべて
+name.disk = ディスク
+name.network = ネットワーク
+name.memory = メモリ
+name.windows_itself = Windows自体
+name.not_seen = 確認できなかった何か
+name.no_name = 名前のないアプリ
+name.add_on = アドオン {file}
+name.add_on_no_name = アドオン
+name.input_method = 文字入力ソフト {file}
+name.driver = ドライバー {file}
+name.driver_no_name = 機器のドライバー
+# In lists of who did it.
+suspect.inside = {program}の中
+suspect.disk = ディスク自体の遅さ
+suspect.memory = メモリ不足
+suspect.network = ネットワーク
+
+# Parts of Windows, and programs. Leave out the ones that have the same name in your language.
+name.windows_sign_in = Windowsのサインイン
+name.windows_background_service = Windowsの裏方サービス
+name.windows_desktop = Windowsのデスクトップ
+name.file_explorer = エクスプローラー
+name.windows_sound = Windowsのサウンド
+name.windows_text_input = Windowsの文字入力
+name.windows_start_menu = Windowsのスタート メニュー
+name.windows_search_box = Windowsの検索ボックス
+name.windows_printing = Windowsの印刷
+name.task_manager = タスク マネージャー
+name.windows_error_reporting = Windowsのエラー報告
+name.windows_compatibility_check = Windowsの互換性チェック
+name.windows_restore_points = Windowsのシステムの復元
+name.windows_drive_optimizer = Windowsのドライブ最適化
+name.windows_security_scan = Windowsセキュリティのスキャン
+name.windows_security = Windowsセキュリティ
+name.windows_search = Windowsの検索
+name.linux_or_a_virtual_machine = Linuxまたは仮想マシン
+name.linux_on_windows = Windows上のLinux
+name.virtual_machine = 仮想マシン
+name.google_drive = Googleドライブ
+name.edge_web_component = Edgeのウェブ部品
+name.notepad = メモ帳
+name.epic_games_launcher = Epic Games Launcher
+name.nvidia_background_program = NVIDIAの裏方プログラム
+name.nvidia_app = NVIDIAアプリ
+name.kaspersky = カスペルスキー
+
+# Drivers: small programs that make hardware work.
+name.nvidia_graphics_driver = NVIDIAのグラフィックス ドライバー
+name.nvidia_sound_driver = NVIDIAのサウンド ドライバー
+name.amd_graphics_driver = AMDのグラフィックス ドライバー
+name.intel_graphics_driver = Intelのグラフィックス ドライバー
+name.intel_wi_fi_driver = IntelのWi-Fiドライバー
+name.realtek_wi_fi_driver = RealtekのWi-Fiドライバー
+name.realtek_network_driver = Realtekのネットワーク ドライバー
+name.realtek_sound_driver = Realtekのサウンド ドライバー
+name.sound_driver = サウンド ドライバー
+name.bluetooth_driver = Bluetoothドライバー
+name.intel_bluetooth_driver = IntelのBluetoothドライバー
+name.usb_driver = USBドライバー
+name.disk_driver = ディスク ドライバー
+name.intel_disk_driver = Intelのディスク ドライバー
+name.network_driver = ネットワーク ドライバー
+name.windows_networking = Windowsのネットワーク機能
+name.windows_graphics = Windowsの画面表示機能
+name.power_management_driver = 電源管理ドライバー

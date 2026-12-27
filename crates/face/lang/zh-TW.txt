@@ -1,0 +1,504 @@
+# 繁體中文 / Traditional Chinese: machine translated, not yet checked by a native speaker. Corrections are very welcome.
+# 機器翻譯，尚未由母語者檢查。修改方法見 docs/TRANSLATING.md，原文是 en.txt。
+
+
+# ------------------------------------------------------------ About the language
+
+# What its speakers call it. This stands in the menu.
+language = 繁體中文
+# Names of related languages that should get this one too, as Windows writes them, with spaces between them.
+also_for = zh-HK zh-MO zh-Hant
+
+# How the language counts. Texts with a number {n} may have extra lines for some numbers:
+#   none      no extra lines (Chinese, Japanese, Korean)
+#   one       .one is for exactly 1 (English, German, Spanish). It may leave out the number: "once".
+#   zero-one  .one is for everything below 2 (French, Brazilian Portuguese)
+#   slavic    .one is for 1, 21, 31..., .few for 2, 3, 4, 22..., .many for 5 to 20, 25... (Russian, Ukrainian)
+# Whatever has no extra line uses the plain one, and so do numbers such as 1.5.
+plural = none
+# The sign in 1.5
+decimal = .
+# Is there a space between two sentences?
+sentence_gap = no
+# Shall the program put a space between Chinese characters and Latin letters?
+script_gap = yes
+# Does a whole sentence after a colon begin with a capital letter (German)?
+capital_after_colon = no
+
+
+# ------------------------------------------------------------ Time
+
+time.under = 不到 0.1 秒
+time.seconds = {n} 秒
+time.minutes = {n} 分鐘
+time.minutes_seconds = {n} 分 {seconds} 秒
+time.hours_minutes = {n} 小時 {minutes} 分
+# The same, short, for lists.
+time.short.under = 不到 0.1 秒
+time.short.seconds = {n} 秒
+
+day.today = 今天
+day.yesterday = 昨天
+day.date = {month} 月 {day} 日
+day.date_with_year = {year} 年 {month} 月 {day} 日
+month.1 = 1
+month.2 = 2
+month.3 = 3
+month.4 = 4
+month.5 = 5
+month.6 = 6
+month.7 = 7
+month.8 = 8
+month.9 = 9
+month.10 = 10
+month.11 = 11
+month.12 = 12
+# Short names, Monday first.
+weekday.1 = 週一
+weekday.2 = 週二
+weekday.3 = 週三
+weekday.4 = 週四
+weekday.5 = 週五
+weekday.6 = 週六
+weekday.7 = 週日
+
+
+# ------------------------------------------------------------ The note at the bottom right, and the top of the page
+
+# {program} is the one that froze: a program such as "WeChat", or "the whole computer".
+headline.now = 剛才{program}卡住了 {time}
+# For a page that is opened later: "Yesterday at 14:32, WeChat froze for 1.2 seconds"
+headline.later = {day} {clock}，{program}卡住了 {time}
+
+# Below the headline. {story} is one of the texts further down.
+# "Not sure" must stay "not sure" in every language: do not make it sound more certain than here.
+verdict.sure = 不是{program}的錯：{story}。
+verdict.likely = 多半不是{program}的錯：看起來是{story}。
+# The same when there were others between the two ({story} begins with "it was waiting for").
+verdict.likely_chain = 多半不是{program}的錯：看起來{story}。
+# The same three when the whole computer froze.
+verdict.computer.sure = {story}。
+verdict.computer.likely = 看起來是{story}。
+verdict.computer.likely_chain = 看起來{story}。
+
+# When nobody can be named. {clue} is one of the clues below.
+unsure.clue = 沒查出是誰造成的，所以不點名。只看到{clue}。
+unsure.no_clue = 沒查出是誰造成的，所以不點名。當時沒留下有用的線索。
+# "it" is the program that froze.
+clue.processor = 當時處理器一直沒空下來
+clue.disk = 當時硬碟特別忙
+clue.in_use = 它在等別人用完
+clue.no_answer = 它在等別處回應
+clue.memory = 當時記憶體很吃緊
+clue.hardware = 當時處理器被硬體占用
+clue.busy = 它自己一直在忙
+clue.stood_still = 它停著沒動
+
+# When the trouble was inside the frozen program. We cannot see whether the program did it or an add-on in it, so please
+# do not blame the program. {what} is one of the four below.
+inside.sure = 問題出在{program}裡面：{what}。是它自己，還是裝在它裡面的外掛，現在還看不出來。
+inside.likely = 問題多半出在{program}裡面：{what}。是它自己，還是裝在它裡面的外掛，現在還看不出來。
+inside.what.busy = 它在埋頭忙，顧不上理你
+inside.what.waiting = 它停下來等了一會兒，例如等檔案
+inside.what.asked_too_much = 它一口氣派了太多工作給幫手，只好等著做完
+inside.what.stuck = 它卡住了
+
+# When the whole computer froze and no program was behind it.
+nobody.sure = 沒看到是哪個程式造成的。是 Windows、驅動程式還是硬體，現在還看不出來。
+nobody.likely = 多半不是哪個程式造成的。是 Windows、驅動程式還是硬體，現在還看不出來。
+
+# {story}: what {culprit} did. A whole sentence, without the full stop.
+# {culprit} and {program} are names from the end of this file, or names of programs on the user's computer. Names never
+# change their form, so write sentences in which they can stay as they are.
+# In these, "it" is the program that froze.
+story.it.processor = {culprit}占用了處理器，它輪不到
+story.it.disk = {culprit}一直在用硬碟，它只好在後面排隊
+story.it.in_use = {culprit}占著它要用的東西沒放開
+story.it.helper = 它正忙著{culprit}交代的工作
+story.it.no_answer = 它在等{culprit}回應，等了很久
+story.it.memory = {culprit}把記憶體用滿了，它的資料被擠到硬碟上，得一點一點搬回來
+story.it.hardware = {culprit}占著處理器不放，其他的都得停下來等
+story.it.busy = {culprit}忙著自己的事，它只好乾等
+story.it.waiting = {culprit}也停在那裡等，它只好跟著等
+story.it.unknown = {culprit}拖住了它
+story.it.add_on_waiting = {culprit}在它裡面停下來等，把它拖住了
+story.it.add_on_busy = {culprit}在它裡面埋頭忙，把它拖住了
+story.it.add_on_stuck = {culprit}在它裡面卡住了，把它也拖住了
+story.it.slow_disk = 它在等硬碟，硬碟自己慢了半拍，當時沒有哪個程式在拚命用它
+story.it.short_memory = 記憶體不夠用了，它的資料被擠到硬碟上，得一點一點搬回來
+story.it.network = 它在等網路那頭回應，等了很久
+# The same, but the one who had to wait has a name, or is "everything else".
+story.other.processor = {culprit}占用了處理器，{program}輪不到
+story.other.disk = {culprit}一直在用硬碟，{program}只好在後面排隊
+story.other.in_use = {culprit}占著{program}要用的東西沒放開
+story.other.helper = {program}正忙著{culprit}交代的工作
+story.other.no_answer = {program}在等{culprit}回應，等了很久
+story.other.memory = {culprit}把記憶體用滿了，{program}的資料被擠到硬碟上，得一點一點搬回來
+story.other.hardware = {culprit}占著處理器不放，其他的都得停下來等
+story.other.busy = {culprit}忙著自己的事，{program}只好乾等
+story.other.waiting = {culprit}也停在那裡等，{program}只好跟著等
+story.other.unknown = {culprit}拖住了{program}
+story.other.add_on_waiting = {culprit}在{program}裡面停下來等，把{program}拖住了
+story.other.add_on_busy = {culprit}在{program}裡面埋頭忙，把{program}拖住了
+story.other.add_on_stuck = {culprit}在{program}裡面卡住了，把{program}也拖住了
+story.other.slow_disk = {program}在等硬碟，硬碟自己慢了半拍，當時沒有哪個程式在拚命用它
+story.other.short_memory = 記憶體不夠用了，{program}的資料被擠到硬碟上，得一點一點搬回來
+story.other.network = {program}在等網路那頭回應，等了很久
+
+# {story} when there were others in between. {rest} is a text from above, or the short one just below.
+chain.it.1 = 它在等{first}，而{rest}
+chain.it.2 = 它在等{first}，{first}又在等{second}，而{rest}
+chain.it.more = 它在等{first}，後面還隔著 {n} 個程式，最後查到{rest}
+chain.computer.1 = 電腦在等{first}，而{rest}
+chain.computer.2 = 電腦在等{first}，{first}又在等{second}，而{rest}
+chain.computer.more = 電腦在等{first}，後面還隔著 {n} 個程式，最後查到{rest}
+
+# {did} is one of the texts below: "OneDrive" + "hogged the processor". Used in {rest} and in lists.
+who_did = {culprit}{did}
+did.processor = 占用了處理器
+did.disk = 一直在用硬碟
+did.in_use = 占著東西沒放開
+did.helper = 讓幫手忙不過來
+did.no_answer = 遲遲沒有回應
+did.memory = 把記憶體用滿了
+did.hardware = 占著處理器不放
+did.busy = 忙得顧不上別的
+did.waiting = 停下來等
+did.unknown = 拖住了別人
+# The same for the program that froze: the trouble was inside it.
+did.inside.waiting = 裡面停下來等
+did.inside.busy = 裡面在忙
+did.inside.asked_too_much = 裡面派了太多工作
+did.inside.stuck = 裡面卡住了
+# An add-on, inside the program that froze.
+did.add_on.waiting = 在裡面停下來等
+did.add_on.busy = 在裡面忙
+did.add_on.stuck = 在裡面卡住了
+# The whole computer, the disk, the memory, the network.
+did.computer = 停了一下
+did.slow_disk = 自己慢了半拍
+did.short_memory = 不夠用了
+did.network = 那頭遲遲沒有回應
+
+# Added when memory was short.
+memory.grew = 在那之前，用量增加最多的是{program}。
+
+# How sure we are.
+sureness.sure = 查清楚了
+sureness.inside = 只能查到這一步
+sureness.likely = 多半是這樣，但不敢保證
+sureness.unsure = 這次沒查清楚
+sureness.gaps = 這次沒錄完整，說法僅供參考
+
+# The buttons of the note. Keep them short.
+note.advice = 怎麼辦
+note.mute = 不再提醒這個
+note.mute_unclear = 沒查清楚的不用提醒
+note.close = 關閉
+# Only for people who use the keyboard or a screen reader. Ctrl+Shift+F9 stays as it is.
+note.keyboard = 按 Ctrl+Shift+F9 可以進入這個提示。
+
+# The very first note, right after installing. {n} is 3.
+hello.title = 好了，開始幫你留意了
+hello.text = 程式卡住時，有把握說出是誰造成的，就在這裡告訴你，一天最多 {n} 次。其他時候不出聲。滑鼠遲鈍、遊戲掉格、開機慢，現在還發現不了。記錄只留在這台電腦上，從不連上網路。
+hello.example = 看個例子
+
+
+# ------------------------------------------------------------ The small icon and its menu
+
+menu.last = 看看剛才誰卡住了
+menu.history = 以前的記錄
+menu.pause = 暫停記錄
+menu.resume = 繼續記錄
+menu.unmute = 恢復所有提醒
+menu.start_with_windows = 開機時自動啟動
+# Keep the word "Language" next to your own, for people who ended up in the wrong language.
+menu.language = 語言 / Language
+menu.same_as_windows = 和 Windows 相同
+menu.quit = 結束
+# What the icon says when the mouse rests on it. Together at most 90 letters.
+icon.watching = 正在留意卡頓
+icon.paused = 已暫停，不會記錄
+icon.nothing_yet = 還沒發現卡頓
+icon.last = 上次卡住：{day} {clock}
+icon.cannot_record = 沒能開始記錄，現在查不出是誰造成的
+# Shown before Windows asks for permission. "Yes" is the button Windows shows.
+start.permission = 程式卡住時，幫你查是誰造成的。\n\n接下來 Windows 會問你是否允許，請按「是」：只有系統管理員才能看到各個程式在互相等誰。\n\n記錄只留在這台電腦上，從不連上網路。哪天不想要了，在「設定 > 應用程式」裡就能解除安裝。
+
+
+# ------------------------------------------------------------ The page
+
+page.example = 範例：這一頁的內容是編出來的，不是真實記錄。
+page.footer = {product} 的記錄只留在這台電腦上。這一頁寫於 {day} {clock}，不需要網路。
+# Below the headline. {sureness} is one of the texts above.
+page.when = {day} {clock}，{sureness}。
+page.none_since = 之後沒再發現卡頓。
+page.advice = 怎麼辦
+page.experts = 給內行人看
+
+# When recording is off.
+stopped.paused = 你讓它暫停記錄了，所以現在卡住也查不出是誰。想繼續的話，在右下角的小圖示上按右鍵，選「繼續記錄」。
+stopped.broken = 沒能開始記錄，現在卡住也查不出是誰。先重新啟動電腦試試；還是不行，就從「設定 > 應用程式」解除安裝，再裝一次。
+
+# When there is nothing to tell. Never say that all is well: we may have missed something.
+quiet.paused = 現在沒在留意
+quiet.broken = 現在沒辦法留意
+quiet.new = 開始幫你留意了
+quiet.yesterday = 昨天到現在，沒發現卡頓
+quiet.days = {n} 天了，沒發現卡頓
+quiet.new_text = 平時你不會注意到它。程式卡住以後，打開這一頁，就能看到卡了多久、查到了什麼、怎麼辦。
+quiet.days_text = 從 {day}起開始留意，還沒發現哪個程式卡住。你什麼都不用做。
+quiet.road = 沒有卡頓記錄
+quiet.limits = 滑鼠遲鈍、全螢幕遊戲掉格、開機慢，它現在還發現不了。電腦特別忙時，也可能漏掉幾次。
+fact.when = 什麼時候出聲
+fact.when_text = 有把握說出是誰造成的，才在螢幕右下角說一句。沒把握的和很短的不打擾你，只記在這一頁。
+fact.limits = 發現不了什麼
+fact.where = 記錄在哪裡
+fact.where_text = 只在這台電腦上。它從不連上網路，也不看你的檔案內容和聊天內容。
+fact.icon = 怎麼找到它
+fact.icon_text = 螢幕右下角的小圖示，有時藏在 ^ 裡面。按一下打開這一頁，按右鍵可以暫停或結束。
+sample.title = 卡住以後，會看到這樣的說明
+sample.mark = 這是編出來的例子，不是你的電腦。
+# Made-up programs. No real product, please.
+sample.chat = 聊天程式
+sample.keyboard = 輸入法
+sample.drive = 雲端硬碟
+
+# When we are not sure: what we know and what we do not.
+known.title = 查到的
+known.stopped = {program}確實停了 {time}，不是你的錯覺。
+known.clue = {clue}。
+open.title = 沒查到的
+open.processor = 是誰讓處理器忙成這樣。
+open.disk = 是誰讓硬碟忙成這樣。
+open.in_use = 它要用的東西在誰手裡。
+open.no_answer = 它在等誰，對方又為什麼沒回應。
+open.memory = 是誰把記憶體用掉了。
+open.hardware = 是哪個硬體。
+open.busy = 它是在忙自己的事，還是在替別人工作。
+open.stood_still = 它停下來等什麼。
+open.unknown = 它為什麼停下來。
+open.gap = 這次的記錄缺了一段。
+next.title = 接下來
+next.text = 你什麼都不用做。下次再卡住，會從頭再查一遍。沒有把握的時候，寧可說不知道，也不冤枉誰。
+
+# The drawing: one bar for each program, with its name above and one of these below. Keep them short.
+bar.stood_still = 停著不動
+bar.somebody = 不知道是誰
+bar.no_proof = 證據不夠，不點名
+bar.no_turn = 沒輪到處理器
+bar.disk_line = 在排隊等硬碟
+bar.waited = 在等{program}
+bar.more = 還有 {n} 個在排隊
+bar.each = 一個等一個
+bar.froze = 卡住
+bar.moved = 又能動了
+bar.help = 長條越長，耽誤得越久。這裡只畫誰在等誰，不代表準確的先後。
+bar.replay_real = 按原速重播
+bar.replay = 重播
+# Between two bars when a screen reader reads them out.
+bar.separator = ；
+
+# The sign with the past week.
+week.none = 最近一週沒發現卡頓
+week.count = 最近一週卡住 {n} 次
+week.today = 今天卡住 {n} 次
+week.days = {days} 天裡卡住 {n} 次
+week.mostly_unknown = 多數沒查出是誰造成的
+week.all_one_program = 全是同一個程式造成的
+week.one_program = {n} 次是同一個程式造成的
+week.one_inside = {n} 次出在同一個程式裡面
+week.one_reason = {n} 次是同一個原因
+week.some_program = 某個程式
+week.others = 其他
+week.unknown = 沒查清楚
+times = {n} 次
+week.dates = {from}至 {to}
+week.dates_waited = {from}至 {to}，一共乾等 {time}
+week.example = 範例，{product}
+# The name of the picture file.
+week.file = 本週卡頓
+week.save = 存成圖片
+week.hint = 不想讓別人看到的名稱，按一下就遮住。
+week.hint_hidden = 我們不認識的程式已經遮住了。按一下名稱，可以遮住或顯示。
+week.hours = 都在幾點卡住的
+week.hour = {hour} 點
+week.weekday = {weekday} {day}
+week.other_reason = 別的原因
+
+# The list of earlier freezes.
+list.title = 以前的記錄
+list.day = {times}，一共 {time}
+list.earlier = 更早的 {n} 天
+list.row = {program} {time}，{what}
+list.unclear = 沒查清楚
+list.unclear_clue = 沒查清楚，{clue}
+
+
+# ------------------------------------------------------------ What the user can do
+# Names of buttons and menus of other programs: use the words that Windows, Chrome and so on show in your language.
+
+tip.onedrive = 急著用電腦時，在右下角的 OneDrive 雲朵圖示上按右鍵，選「暫停同步處理」，可以停 2、8 或 24 小時，時間到了會自己繼續。
+tip.dropbox = 急著用電腦時，按一下右下角的 Dropbox 圖示，把滑鼠移到狀態列上，就能讓同步停 30 分鐘、1 小時或到明天。
+tip.google_drive = 急著用電腦時，按一下右下角的 Google 雲端硬碟圖示，打開設定選單，選「暫停同步」。用完記得繼續同步。
+tip.virus_scan = 它在保護你的電腦，別關掉它。可以幫它換個時間：打開「工作排程器」，在 Microsoft > Windows > Windows Defender 裡，把定期掃描改到你不用電腦的時候。
+tip.search = 它在幫你的檔案編目錄，方便以後搜尋，編完就安靜了。如果老是這樣，在「設定 > 隱私權與安全性 > 搜尋 Windows」裡選「傳統」，或者排除又大又常變動的資料夾。
+tip.update = 裝完就好了，一般不用管。手頭正忙的話，可以在「設定 > Windows Update」裡先暫停幾天，忙完記得恢復，更新能修補安全漏洞。
+tip.defrag = 整理硬碟可以換個時間：在工作列搜尋「重組」，打開後按「變更設定」。
+tip.chrome = 在 Chrome 的「設定 > 效能」裡打開「記憶體節省模式」，很久沒看的網頁會自動休息，按一下就回來。
+tip.edge = 在 Edge 的「設定 > 系統與效能 > 效能」裡打開「睡眠索引標籤」，很久沒看的網頁會自動休息，按一下就回來。
+tip.steam = 如果它正在下載或更新遊戲，可以在 Steam 的「設定 > 下載」裡限制下載速度。
+tip.linux = 可以在使用者資料夾的 .wslconfig 檔案裡，限制它最多用多少記憶體和幾個處理器。
+tip.close = 現在用不到它的話，先把它關掉，需要時再打開。
+tip.efficiency = Windows 11 上可以讓它謙讓一點：打開工作管理員，在它上面按右鍵，選「效率模式」。萬一它變得不正常，重新打開它就恢復了。
+tip.startup = 如果它總是跟著開機自動啟動，可以在「設定 > 應用程式 > 啟動」裡關掉它的開關，以後想開隨時再開。
+tip.repair = 如果它老是這樣，先更新到最新版。還不行，就在「設定 > 應用程式 > 已安裝的應用程式」裡找到它，看看「進階選項」或「修改」裡有沒有「修復」。
+tip.add_on = 它是另一個程式裝進來的一塊。先更新那個程式；不管用的話，到「設定 > 應用程式 > 已安裝的應用程式」裡修復它，或者不用就解除安裝。
+tip.driver = 驅動程式是讓硬體運作的小程式。先看看 Windows Update 裡有沒有新的；如果是最近更新驅動程式以後才開始卡住，可以在「裝置管理員」裡打開這個硬體的內容，選「回復驅動程式」。
+tip.nvidia = 裝一次 NVIDIA 官網上最新的顯示卡驅動程式，安裝時選「執行全新安裝」。
+tip.amd = 用 AMD 官網的自動偵測工具，裝一次最新的驅動程式。
+tip.intel_graphics = 到 Intel 官網裝一次最新的顯示卡驅動程式。
+tip.intel_wifi = 到 Intel 官網裝一次最新的 Wi-Fi 驅動程式。
+tip.disk = 偶爾一次不要緊。如果經常這樣，先把重要的東西備份好，再到「設定 > 系統 > 儲存體 > 進階儲存設定 > 磁碟與磁碟區」裡按這顆硬碟的「內容」，看有沒有警告（舊式硬碟可能看不到）。
+tip.full_disk = 硬碟快滿了也會變慢，可以在「設定 > 系統 > 儲存體」裡清一清。
+tip.memory = 關掉用不到的網頁和程式。開了很多天沒關機的話，重新啟動一次也很有用。
+tip.network = 如果經常這樣，先把路由器拔掉電源，過一會兒再插上；離路由器近一點再試試。
+
+# Buttons.
+button.startup = 管理開機啟動
+button.search = 打開搜尋設定
+button.update = 打開更新設定
+button.storage = 打開儲存設定
+button.settings = 打開設定
+button.slow_down = 讓它謙讓一點
+button.slow_scan = 讓掃描慢一點
+
+# Links to the makers' own pages. If you know the same page in your language, change the address too; it has to stay on
+# the maker's own site. If not, leave out the line with ".url" and say in the text that the page is in English.
+link.onedrive = 微軟：怎麼暫停 OneDrive 同步
+link.onedrive.url = https://support.microsoft.com/zh-tw/onedrive/how-to-pause-and-resume-onedrive-sync
+link.dropbox = Dropbox：怎麼暫停同步（英文）
+link.google_drive = Google：怎麼暫停雲端硬碟同步
+link.google_drive.url = https://support.google.com/drive/answer/13470231?hl=zh-Hant
+link.virus_scan = 微軟：怎麼改掃描時間
+link.virus_scan.url = https://support.microsoft.com/zh-hk/windows/experience/schedule-a-scan-in-microsoft-defender-antivirus
+link.search = 微軟：搜尋怎麼幫檔案編目錄（英文）
+link.update = 微軟：怎麼暫停更新（英文）
+link.defrag = 微軟：怎麼整理硬碟（英文）
+link.chrome = Google：Chrome 的記憶體節省模式
+link.chrome.url = https://support.google.com/chrome/answer/12929150?hl=zh-Hant
+link.edge = 微軟：Edge 的睡眠索引標籤（英文）
+link.steam = Steam：怎麼限制下載速度（英文）
+link.linux = 微軟：.wslconfig 怎麼寫（英文）
+link.efficiency = 微軟：效率模式是什麼（英文）
+link.startup = 微軟：怎麼管理開機啟動（英文）
+link.faster = 微軟：讓電腦變快的辦法（英文）
+link.repair = 微軟：怎麼修復程式（英文）
+link.driver = 微軟：怎麼更新驅動程式（英文）
+link.nvidia = NVIDIA：怎麼全新安裝驅動程式（英文）
+link.amd = AMD：自動偵測工具（英文）
+link.intel_graphics = Intel：怎麼裝顯示卡驅動程式（英文）
+link.intel_wifi = Intel：怎麼裝 Wi-Fi 驅動程式（英文）
+link.disk = 微軟：硬碟出現警告怎麼辦（英文）
+link.wifi = 微軟：怎麼修好 Wi-Fi（英文）
+
+
+# ------------------------------------------------------------ Names
+# These stand in the middle of a sentence. The program makes the first letter big where a sentence begins.
+
+name.whole_computer = 整台電腦
+name.everything_else = 別的程式
+name.disk = 硬碟
+name.network = 網路
+name.memory = 記憶體
+name.windows_itself = Windows 自己
+name.not_seen = 一樣沒查清楚的東西
+name.no_name = 一個沒有名稱的程式
+name.add_on = 外掛 {file}
+name.add_on_no_name = 一個外掛
+name.input_method = 輸入法 {file}
+name.driver = 驅動程式 {file}
+name.driver_no_name = 一個硬體驅動程式
+# In lists of who did it.
+suspect.inside = {program}裡面
+suspect.disk = 硬碟自己慢
+suspect.memory = 記憶體不夠用
+suspect.network = 網路沒回應
+
+# Parts of Windows, and programs. Leave out the ones that have the same name in your language.
+name.windows = Windows 系統
+name.windows_sign_in = Windows 登入
+name.windows_background_service = Windows 背景服務
+name.windows_desktop = Windows 桌面顯示
+name.file_explorer = 檔案總管
+name.windows_sound = Windows 音效
+name.windows_text_input = Windows 輸入法
+name.microsoft_pinyin = 微軟拼音
+name.windows_start_menu = Windows 開始功能表
+name.windows_search_box = Windows 搜尋框
+name.windows_printing = Windows 列印
+name.task_manager = 工作管理員
+name.windows_error_reporting = Windows 錯誤報告
+name.windows_compatibility_check = Windows 相容性檢查
+name.windows_restore_points = Windows 系統還原
+name.windows_drive_optimizer = Windows 硬碟重組
+name.windows_security_scan = Windows 安全性的掃描
+name.windows_security = Windows 安全性
+name.windows_search = Windows 搜尋
+name.linux_or_a_virtual_machine = Windows 裡的 Linux 或虛擬機器
+name.linux_on_windows = Windows 裡的 Linux
+name.virtual_machine = 虛擬機器
+name.google_drive = Google 雲端硬碟
+name.baidu_netdisk = 百度網盤
+name.aliyun_drive = 阿里雲盤
+name.nutstore = 堅果雲
+name.icloud_drive = iCloud 雲碟
+name.xunlei = 迅雷
+name.wechat = 微信
+name.wecom = 企業微信
+name.dingtalk = 釘釘
+name.feishu = 飛書
+name.tencent_meeting = 騰訊會議
+name.sogou_input = 搜狗輸入法
+name.qq_pinyin = QQ 拼音
+name.baidu_input = 百度輸入法
+name.iflytek_input = 訊飛輸入法
+name.edge_web_component = Edge 網頁元件
+name.360_browser = 360 瀏覽器
+name.360_speed_browser = 360 極速瀏覽器
+name.qq_browser = QQ 瀏覽器
+name.wps_cloud = WPS 雲端服務
+name.wps_spreadsheets = WPS 表格
+name.wps_presentation = WPS 簡報
+name.notepad = 記事本
+name.epic_games_launcher = Epic Games 啟動器
+name.netease_cloud_music = 網易雲音樂
+name.qq_music = QQ 音樂
+name.xbox_game_bar = Xbox 遊戲列
+name.nvidia_background_program = NVIDIA 背景程式
+name.nvidia_app = NVIDIA 應用程式
+name.360_total_security = 360 安全衛士
+name.360_antivirus = 360 防毒
+name.tencent_pc_manager = 騰訊電腦管家
+name.huorong = 火絨
+name.kaspersky = 卡巴斯基
+
+# Drivers: small programs that make hardware work.
+name.nvidia_graphics_driver = NVIDIA 顯示卡驅動程式
+name.nvidia_sound_driver = NVIDIA 音效驅動程式
+name.amd_graphics_driver = AMD 顯示卡驅動程式
+name.intel_graphics_driver = Intel 顯示卡驅動程式
+name.intel_wi_fi_driver = Intel Wi-Fi 驅動程式
+name.realtek_wi_fi_driver = Realtek Wi-Fi 驅動程式
+name.realtek_network_driver = Realtek 網路卡驅動程式
+name.realtek_sound_driver = Realtek 音效卡驅動程式
+name.sound_driver = 音效卡驅動程式
+name.bluetooth_driver = 藍牙驅動程式
+name.intel_bluetooth_driver = Intel 藍牙驅動程式
+name.usb_driver = USB 驅動程式
+name.disk_driver = 硬碟驅動程式
+name.intel_disk_driver = Intel 硬碟驅動程式
+name.network_driver = 網路驅動程式
+name.windows_networking = Windows 網路部分
+name.windows_graphics = Windows 顯示部分
+name.power_management_driver = 電源管理驅動程式

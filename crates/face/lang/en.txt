@@ -27,6 +27,8 @@ decimal = .
 sentence_gap = yes
 # Shall the program put a space between Chinese characters and Latin letters?
 script_gap = no
+# Does a whole sentence after a colon begin with a capital letter (German)?
+capital_after_colon = no
 
 
 # ------------------------------------------------------------ Time

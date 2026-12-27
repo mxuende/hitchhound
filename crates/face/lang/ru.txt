@@ -1,0 +1,495 @@
+# Русский / Russian: machine translated, not yet checked by a native speaker. Corrections are very welcome.
+# Машинный перевод. Как его улучшить: docs/TRANSLATING.md. Оригинал: en.txt. Имена программ не склоняются и не имеют рода, поэтому они стоят в скобках или после двоеточия.
+
+
+# ------------------------------------------------------------ About the language
+
+# What its speakers call it. This stands in the menu.
+language = Русский
+# Names of related languages that should get this one too, as Windows writes them, with spaces between them.
+also_for = ru-RU ru-BY ru-KZ
+
+# How the language counts. Texts with a number {n} may have extra lines for some numbers:
+#   none      no extra lines (Chinese, Japanese, Korean)
+#   one       .one is for exactly 1 (English, German, Spanish). It may leave out the number: "once".
+#   zero-one  .one is for everything below 2 (French, Brazilian Portuguese)
+#   slavic    .one is for 1, 21, 31..., .few for 2, 3, 4, 22..., .many for 5 to 20, 25... (Russian, Ukrainian)
+# Whatever has no extra line uses the plain one, and so do numbers such as 1.5.
+plural = slavic
+# The sign in 1.5
+decimal = ,
+# Is there a space between two sentences?
+sentence_gap = yes
+# Shall the program put a space between Chinese characters and Latin letters?
+script_gap = no
+# Does a whole sentence after a colon begin with a capital letter (German)?
+capital_after_colon = no
+
+
+# ------------------------------------------------------------ Time
+
+time.under = менее чем 0,1 секунды
+time.seconds = {n} секунды
+time.seconds.one = {n} секунду
+time.seconds.few = {n} секунды
+time.seconds.many = {n} секунд
+time.minutes = {n} мин
+time.minutes_seconds = {n} мин {seconds} с
+time.hours_minutes = {n} ч {minutes} мин
+# The same, short, for lists.
+time.short.under = менее 0,1 с
+time.short.seconds = {n} с
+
+day.today = Сегодня
+day.yesterday = Вчера
+day.date = {day} {month}
+day.date_with_year = {day} {month} {year} г.
+month.1 = января
+month.2 = февраля
+month.3 = марта
+month.4 = апреля
+month.5 = мая
+month.6 = июня
+month.7 = июля
+month.8 = августа
+month.9 = сентября
+month.10 = октября
+month.11 = ноября
+month.12 = декабря
+# Short names, Monday first.
+weekday.1 = Пн
+weekday.2 = Вт
+weekday.3 = Ср
+weekday.4 = Чт
+weekday.5 = Пт
+weekday.6 = Сб
+weekday.7 = Вс
+
+
+# ------------------------------------------------------------ The note at the bottom right, and the top of the page
+
+# {program} is the one that froze: a program such as "WeChat", or "the whole computer".
+headline.now = {program}: только что было зависание на {time}
+# For a page that is opened later: "Yesterday at 14:32, WeChat froze for 1.2 seconds"
+headline.later = {day} в {clock} — {program}: зависание на {time}
+
+# Below the headline. {story} is one of the texts further down.
+# "Not sure" must stay "not sure" in every language: do not make it sound more certain than here.
+verdict.sure = {program} ни при чём: {story}.
+verdict.likely = {program}, скорее всего, ни при чём: похоже, {story}.
+# The same when there were others between the two ({story} begins with "it was waiting for").
+verdict.likely_chain = {program}, скорее всего, ни при чём: похоже, {story}.
+# The same three when the whole computer froze.
+verdict.computer.sure = {story}.
+verdict.computer.likely = Похоже, {story}.
+verdict.computer.likely_chain = Похоже, {story}.
+
+# When nobody can be named. {clue} is one of the clues below.
+unsure.clue = Выяснить, кто это был, не удалось, поэтому мы никого не называем. Видно было только одно: {clue}.
+unsure.no_clue = Выяснить, кто это был, не удалось, поэтому мы никого не называем. Полезных следов не осталось.
+# "it" is the program that froze.
+clue.processor = процессор работал без передышки
+clue.disk = диск был очень занят
+clue.in_use = программа ждала то, чем пользовался кто-то другой
+clue.no_answer = программа ждала ответа со стороны
+clue.memory = памяти было мало
+clue.hardware = процессор был занят каким-то устройством
+clue.busy = программа сама была занята
+clue.stood_still = программа стояла на месте
+
+# When the trouble was inside the frozen program. We cannot see whether the program did it or an add-on in it, so please
+# do not blame the program. {what} is one of the four below.
+inside.sure = Причина внутри ({program}): {what}. Была ли это сама программа или дополнение в ней, сказать пока нельзя.
+inside.likely = Причина, скорее всего, внутри ({program}): {what}. Была ли это сама программа или дополнение в ней, сказать пока нельзя.
+inside.what.busy = программа была занята, и ей было не до вас
+inside.what.waiting = программа остановилась и чего-то ждала, например файл
+inside.what.asked_too_much = программа поручила помощнику слишком много сразу, и пришлось ждать
+inside.what.stuck = программа застряла
+
+# When the whole computer froze and no program was behind it.
+nobody.sure = Программы, которая это вызвала, мы не увидели. Был ли это Windows, драйвер или оборудование, сказать пока нельзя.
+nobody.likely = Скорее всего, программы тут ни при чём. Был ли это Windows, драйвер или оборудование, сказать пока нельзя.
+
+# {story}: what {culprit} did. A whole sentence, without the full stop.
+# {culprit} and {program} are names from the end of this file, or names of programs on the user's computer. Names never
+# change their form, so write sentences in which they can stay as they are.
+# In these, "it" is the program that froze.
+story.it.processor = процессор был занят ({culprit}), и программа не могла дождаться очереди
+story.it.disk = диск был занят ({culprit}), и программе пришлось стоять в очереди
+story.it.in_use = то, что нужно программе, было занято ({culprit})
+story.it.helper = программа выполняла работу по чужой просьбе ({culprit})
+story.it.no_answer = программа ждала, когда ответит {culprit}
+story.it.memory = память была занята ({culprit}), и программе пришлось возвращать данные с диска
+story.it.hardware = процессор не освобождался ({culprit}), и всё остальное ждало
+story.it.busy = другой участник был занят своим делом ({culprit}), и программе пришлось ждать
+story.it.waiting = другой участник сам чего-то ждал ({culprit}), и программе пришлось ждать вместе с ним
+story.it.unknown = программу задержали со стороны ({culprit})
+story.it.add_on_waiting = внутри программы что-то ждало ({culprit}) и задержало её
+story.it.add_on_busy = внутри программы шла посторонняя работа ({culprit}) и задержала её
+story.it.add_on_stuck = внутри программы что-то застряло ({culprit}) и задержало её
+story.it.slow_disk = программа ждала диск, а он работал медленно, хотя никто его сильно не нагружал
+story.it.short_memory = памяти не хватило, и программе пришлось возвращать данные с диска
+story.it.network = программа ждала ответа из сети
+# The same, but the one who had to wait has a name, or is "everything else".
+story.other.processor = процессор был занят ({culprit}), а {program} — в ожидании
+story.other.disk = диск был занят ({culprit}), а {program} — в очереди
+story.other.in_use = то, что нужно другим, было занято ({culprit}), а {program} — в ожидании
+story.other.helper = {program} — за работой по чужой просьбе ({culprit})
+story.other.no_answer = {program} — в ожидании, когда ответит {culprit}
+story.other.memory = память была занята ({culprit}), и данные пришлось возвращать с диска ({program})
+story.other.hardware = процессор не освобождался ({culprit}), и всё остальное ждало
+story.other.busy = другой участник был занят своим делом ({culprit}), а {program} — в ожидании
+story.other.waiting = другой участник сам чего-то ждал ({culprit}), а вместе с ним и {program}
+story.other.unknown = {program} — в ожидании, причина: {culprit}
+story.other.add_on_waiting = {program}: внутри что-то ждало ({culprit}) и всё задержало
+story.other.add_on_busy = {program}: внутри шла посторонняя работа ({culprit}) и всё задержала
+story.other.add_on_stuck = {program}: внутри что-то застряло ({culprit}) и всё задержало
+story.other.slow_disk = {program} — в ожидании диска, а он работал медленно, хотя никто его сильно не нагружал
+story.other.short_memory = памяти не хватило, и данные пришлось возвращать с диска ({program})
+story.other.network = {program} — в ожидании ответа из сети
+
+# {story} when there were others in between. {rest} is a text from above, or the short one just below.
+chain.it.1 = программа ждала, когда ответит {first}; {rest}
+chain.it.2 = программа ждала, когда ответит {first}, дальше в очереди — {second}; {rest}
+chain.it.more = программа ждала, когда ответит {first}, дальше в очереди было ещё {n}, а в конце — {rest}
+chain.computer.1 = компьютер ждал, когда ответит {first}; {rest}
+chain.computer.2 = компьютер ждал, когда ответит {first}, дальше в очереди — {second}; {rest}
+chain.computer.more = компьютер ждал, когда ответит {first}, дальше в очереди было ещё {n}, а в конце — {rest}
+
+# {did} is one of the texts below: "OneDrive" + "hogged the processor". Used in {rest} and in lists.
+who_did = {culprit}: {did}
+did.processor = процессор был занят
+did.disk = диск был занят
+did.in_use = нужное другим было занято
+did.helper = помощник был перегружен
+did.no_answer = долго не было ответа
+did.memory = память была заполнена
+did.hardware = процессор не освобождался
+did.busy = шла своя работа
+did.waiting = остановка в ожидании
+did.unknown = остальным пришлось ждать
+# The same for the program that froze: the trouble was inside it.
+did.inside.waiting = ожидание внутри
+did.inside.busy = работа внутри
+did.inside.asked_too_much = слишком много поручений помощнику
+did.inside.stuck = заминка внутри
+# An add-on, inside the program that froze.
+did.add_on.waiting = ожидание внутри программы
+did.add_on.busy = работа внутри программы
+did.add_on.stuck = заминка внутри программы
+# The whole computer, the disk, the memory, the network.
+did.computer = короткая остановка
+did.slow_disk = медленная работа
+did.short_memory = нехватка
+did.network = долго не было ответа
+
+# Added when memory was short.
+memory.grew = Больше всего к тому времени выросло потребление здесь: {program}.
+
+# How sure we are.
+sureness.sure = В этом мы уверены
+sureness.inside = Дальше заглянуть мы не можем
+sureness.likely = Это вероятно, но не точно
+sureness.unsure = Здесь мы не уверены
+sureness.gaps = В записи есть пропуски, поэтому относитесь к этому осторожно
+
+# The buttons of the note. Keep them short.
+note.advice = Что можно сделать?
+note.mute = Больше не сообщать об этом
+note.mute_unclear = Не сообщать о неясных
+note.close = Закрыть
+# Only for people who use the keyboard or a screen reader. Ctrl+Shift+F9 stays as it is.
+note.keyboard = Нажмите Ctrl+Shift+F9, чтобы перейти к этому сообщению.
+
+# The very first note, right after installing. {n} is 3.
+hello.title = Готово, мы следим
+hello.text = Когда программа зависнет и мы сможем сказать, кто был причиной, об этом сообщит заметка здесь, не чаще {n} раза в день. Медленную мышь, рывки в играх и долгую загрузку мы пока не замечаем. Ничего не покидает этот компьютер.
+hello.text.one = Когда программа зависнет и мы сможем сказать, кто был причиной, об этом сообщит заметка здесь, не чаще {n} раза в день. Медленную мышь, рывки в играх и долгую загрузку мы пока не замечаем. Ничего не покидает этот компьютер.
+hello.text.many = Когда программа зависнет и мы сможем сказать, кто был причиной, об этом сообщит заметка здесь, не чаще {n} раз в день. Медленную мышь, рывки в играх и долгую загрузку мы пока не замечаем. Ничего не покидает этот компьютер.
+hello.example = Показать пример
+
+
+# ------------------------------------------------------------ The small icon and its menu
+
+menu.last = Кто это был сейчас?
+menu.history = Прошлые зависания
+menu.pause = Пауза
+menu.resume = Продолжить
+menu.unmute = Снова показывать все сообщения
+menu.start_with_windows = Запускать вместе с Windows
+# Keep the word "Language" next to your own, for people who ended up in the wrong language.
+menu.language = Язык / Language
+menu.same_as_windows = Как в Windows
+menu.quit = Выход
+# What the icon says when the mouse rests on it. Together at most 90 letters.
+icon.watching = Слежу за зависаниями
+icon.paused = Пауза, запись не ведётся
+icon.nothing_yet = Зависаний пока не замечено
+icon.last = Последнее зависание: {day}, {clock}
+icon.cannot_record = Запись не запустилась, поэтому узнать причину зависаний нельзя
+# Shown before Windows asks for permission. "Yes" is the button Windows shows.
+start.permission = Когда программа зависает, эта ищет, кто был причиной.\n\nСейчас Windows спросит разрешение. Нажмите «Да»: только администратор может видеть, какая программа ждёт какую.\n\nЗаписи остаются на этом компьютере, ничего никуда не отправляется. Удалить можно в разделе Параметры > Приложения.
+
+
+# ------------------------------------------------------------ The page
+
+page.example = Пример: всё на этой странице выдумано, это не настоящая запись.
+page.footer = {product} хранит записи только на этом компьютере. Эта страница создана {day} в {clock}, интернет ей не нужен.
+# Below the headline. {sureness} is one of the texts above.
+page.when = {day} в {clock}. {sureness}.
+page.none_since = С тех пор ничего не замечено.
+page.advice = Что можно сделать
+page.experts = Для специалистов
+
+# When recording is off.
+stopped.paused = Вы поставили на паузу, поэтому зависание сейчас осталось бы без объяснения. Чтобы продолжить, щёлкните правой кнопкой по маленькому значку справа внизу и выберите «Продолжить».
+stopped.broken = Запись не запустилась, поэтому зависание сейчас осталось бы без объяснения. Сначала перезагрузите компьютер. Если не поможет, удалите программу в разделе Параметры > Приложения и установите её снова.
+
+# When there is nothing to tell. Never say that all is well: we may have missed something.
+quiet.paused = Сейчас мы не следим
+quiet.broken = Сейчас мы не можем следить
+quiet.new = Мы уже следим
+quiet.yesterday = Со вчерашнего дня зависаний не замечено
+quiet.days = {n} дня без замеченных зависаний
+quiet.days.one = {n} день без замеченных зависаний
+quiet.days.few = {n} дня без замеченных зависаний
+quiet.days.many = {n} дней без замеченных зависаний
+quiet.new_text = Вы ничего не заметите. После зависания откройте эту страницу: на ней будет видно, сколько оно длилось, что мы выяснили и что можно сделать.
+quiet.days_text = Мы следим с {day} и пока не заметили ни одной зависшей программы. Делать ничего не нужно.
+quiet.road = Зависаний в записях нет
+quiet.limits = Медленную мышь, рывки в полноэкранных играх и долгую загрузку компьютера мы пока не замечаем. Когда компьютер очень занят, какие-то зависания тоже можем пропустить.
+fact.when = Когда мы сообщаем
+fact.when_text = Только когда можем сказать, кто это был, короткой заметкой справа внизу. Неясные и очень короткие зависания вас не отвлекают, они есть на этой странице.
+fact.limits = Чего мы не замечаем
+fact.where = Где хранятся записи
+fact.where_text = Только на этом компьютере. Программа никогда не выходит в интернет и не заглядывает в ваши файлы и сообщения.
+fact.icon = Где её найти
+fact.icon_text = Маленький значок справа внизу, иногда он спрятан за стрелкой ^. Щелчок открывает эту страницу, правая кнопка — пауза или выход.
+sample.title = Что вы увидите после зависания
+sample.mark = Этот пример выдуман, это не ваш компьютер.
+# Made-up programs. No real product, please.
+sample.chat = Чат
+sample.keyboard = Помощник клавиатуры
+sample.drive = Облачный диск
+
+# When we are not sure: what we know and what we do not.
+known.title = Что мы знаем
+known.stopped = {program}: остановка на {time} действительно была. Вам не показалось.
+known.clue = В это время {clue}.
+open.title = Чего мы не знаем
+open.processor = Кто так занял процессор.
+open.disk = Кто так занял диск.
+open.in_use = Кто пользовался тем, что было нужно программе.
+open.no_answer = От кого программа ждала ответа и почему его не было.
+open.memory = Кто занял память.
+open.hardware = Какое это было устройство.
+open.busy = Работала ли программа для себя или для кого-то другого.
+open.stood_still = Чего ждала программа.
+open.unknown = Почему она остановилась.
+open.gap = Часть этой записи отсутствует.
+next.title = Что будет дальше
+next.text = Делать ничего не нужно. Следующее зависание мы разберём с самого начала. Без доказательств лучше сказать «не знаем», чем обвинить не ту программу.
+
+# The drawing: one bar for each program, with its name above and one of these below. Keep them short.
+bar.stood_still = остановка
+bar.somebody = Кто-то неизвестный
+bar.no_proof = мало доказательств, чтобы назвать
+bar.no_turn = ожидание процессора
+bar.disk_line = очередь к диску
+bar.waited = ожидание: {program}
+bar.more = ещё {n} в очереди
+bar.each = каждый ждал следующего
+bar.froze = Зависло
+bar.moved = Снова работает
+bar.help = Чем длиннее полоса, тем дольше ожидание. Здесь видно, кто кого ждал, а не точное время.
+bar.replay_real = Повторить с реальной скоростью
+bar.replay = Повторить
+# Between two bars when a screen reader reads them out.
+bar.separator = ;
+
+# The sign with the past week.
+week.none = За последнюю неделю зависаний не замечено
+week.count = {n} зависания за последнюю неделю
+week.count.one = {n} зависание за последнюю неделю
+week.count.few = {n} зависания за последнюю неделю
+week.count.many = {n} зависаний за последнюю неделю
+week.today = {n} зависания сегодня
+week.today.one = {n} зависание сегодня
+week.today.few = {n} зависания сегодня
+week.today.many = {n} зависаний сегодня
+week.days = {n} зависания, дней: {days}
+week.days.one = {n} зависание, дней: {days}
+week.days.few = {n} зависания, дней: {days}
+week.days.many = {n} зависаний, дней: {days}
+week.mostly_unknown = Большинство пока без объяснения
+week.all_one_program = Все из-за одной и той же программы
+week.one_program = Из них {n} из-за одной и той же программы
+week.one_inside = Из них {n} внутри одной и той же программы
+week.one_reason = Из них {n} по одной и той же причине
+week.some_program = Какая-то программа
+week.others = Другие
+week.unknown = Не выяснено
+times = {n} раза
+times.one = {n} раз
+times.few = {n} раза
+times.many = {n} раз
+week.dates = {from} – {to}
+week.dates_waited = {from} – {to}, в ожидании {time}
+week.example = Пример, {product}
+# The name of the picture file.
+week.file = зависания-за-неделю
+week.save = Сохранить как картинку
+week.hint = Щёлкните по имени, чтобы скрыть его, прежде чем делиться.
+week.hint_hidden = Незнакомые нам программы скрыты. Щёлкните по имени, чтобы скрыть или показать его.
+week.hours = В какое время зависало
+week.hour = {hour}:00
+week.weekday = {weekday} {day}
+week.other_reason = Другая причина
+
+# The list of earlier freezes.
+list.title = Прошлые зависания
+list.day = {times}, {time}
+list.earlier = Ещё {n} дня раньше
+list.earlier.one = Ещё {n} день раньше
+list.earlier.few = Ещё {n} дня раньше
+list.earlier.many = Ещё {n} дней раньше
+list.row = {program} {time}, {what}
+list.unclear = Не выяснено
+list.unclear_clue = Не выяснено, {clue}
+
+
+# ------------------------------------------------------------ What the user can do
+# Names of buttons and menus of other programs: use the words that Windows, Chrome and so on show in your language.
+
+tip.onedrive = Когда компьютер нужен вам, щёлкните правой кнопкой по облаку OneDrive в углу экрана и приостановите синхронизацию на 2, 8 или 24 часа. Потом она продолжится сама.
+tip.dropbox = Когда компьютер нужен вам, щёлкните по значку Dropbox в углу экрана, наведите указатель на строку состояния и приостановите синхронизацию на 30 минут, на час или до завтра.
+tip.google_drive = Когда компьютер нужен вам, щёлкните по значку Google Диска в углу экрана, откройте меню настроек и приостановите синхронизацию. Не забудьте потом её возобновить.
+tip.virus_scan = Проверка защищает ваш компьютер, поэтому не отключайте её. Её можно перенести: откройте Планировщик заданий, перейдите в Microsoft > Windows > Windows Defender и назначьте проверку на время, когда вас нет.
+tip.search = Поиск составляет список ваших файлов, чтобы их можно было найти, а потом затихает. Если это повторяется снова и снова, откройте Параметры > Конфиденциальность и защита > Поиск в Windows, выберите «Классический» или исключите большие папки, которые часто меняются.
+tip.update = Это закончится, когда обновление установится, поэтому обычно делать ничего не нужно. Если вы заняты, приостановите обновления на несколько дней: Параметры > Центр обновления Windows. Потом возобновите их: они закрывают дыры в защите.
+tip.defrag = Время можно изменить: найдите «defrag» на панели задач, откройте и выберите «Изменить параметры».
+tip.chrome = В Chrome откройте Настройки > Производительность и включите экономию памяти. Вкладки, на которые вы давно не смотрели, отдыхают и возвращаются по щелчку.
+tip.edge = В Edge откройте Настройки > Система и производительность > Производительность и разрешите вкладкам засыпать. Они возвращаются по щелчку.
+tip.steam = Если сейчас загружается или обновляется игра, скорость можно ограничить в Steam: Настройки > Загрузки.
+tip.linux = Сколько памяти и процессоров ему можно занимать, задаётся в файле .wslconfig в вашей папке пользователя.
+tip.close = Если программа сейчас не нужна, закройте её и откройте снова, когда понадобится.
+tip.efficiency = В Windows 11 программу можно сделать скромнее: откройте Диспетчер задач, щёлкните по ней правой кнопкой и выберите «Режим эффективности». Если она начнёт вести себя странно, перезапустите её, и всё станет как раньше.
+tip.startup = Если программа всегда запускается вместе с Windows, отключите её: Параметры > Приложения > Автозагрузка. Включить снова можно в любое время.
+tip.repair = Если это повторяется, сначала обновите программу. Если не поможет, найдите её в разделе Параметры > Приложения > Установленные приложения и посмотрите, есть ли «Исправить» в «Дополнительных параметрах» или в «Изменить».
+tip.add_on = Его добавила другая программа. Сначала обновите её. Если не поможет, исправьте её в разделе Параметры > Приложения > Установленные приложения или удалите, если она не нужна.
+tip.driver = Драйвер — это маленькая программа, благодаря которой работает устройство. Посмотрите, нет ли более нового в Центре обновления Windows. Если зависания начались после обновления драйвера, откройте это устройство в Диспетчере устройств и выберите «Откатить».
+tip.nvidia = Установите последний драйвер видеокарты с сайта NVIDIA и выберите чистую установку.
+tip.amd = Установите последний драйвер с помощью программы определения с сайта AMD.
+tip.intel_graphics = Установите последний драйвер видеокарты с сайта Intel.
+tip.intel_wifi = Установите последний драйвер Wi-Fi с сайта Intel.
+tip.disk = Изредка это не страшно. Если бывает часто, сначала сохраните копию важного. Затем откройте Параметры > Система > Память > Дополнительные параметры хранилища > Диски и тома, выберите «Свойства» этого диска и посмотрите, нет ли предупреждения (старые диски могут его не показывать).
+tip.full_disk = Почти полный диск тоже работает медленно. Освободить место можно здесь: Параметры > Система > Память.
+tip.memory = Закройте ненужные страницы и программы. Если компьютер не выключался несколько дней, поможет и перезагрузка.
+tip.network = Если это бывает часто, выньте вилку роутера из розетки, через минуту включите снова и попробуйте сесть ближе к нему.
+
+# Buttons.
+button.startup = Параметры автозагрузки
+button.search = Параметры поиска
+button.update = Параметры обновления
+button.storage = Параметры хранилища
+button.settings = Открыть параметры
+button.slow_down = Сделать скромнее
+button.slow_scan = Замедлить проверку
+
+# Links to the makers' own pages. If you know the same page in your language, change the address too; it has to stay on
+# the maker's own site. If not, leave out the line with ".url" and say in the text that the page is in English.
+link.onedrive = Microsoft: как приостановить OneDrive (на английском)
+link.dropbox = Dropbox: как приостановить синхронизацию (на английском)
+link.google_drive = Google: как приостановить синхронизацию Диска
+link.google_drive.url = https://support.google.com/drive/answer/13470231?hl=ru
+link.virus_scan = Microsoft: как назначить время проверки (на английском)
+link.search = Microsoft: как работает индекс поиска (на английском)
+link.update = Microsoft: как приостановить обновления (на английском)
+link.defrag = Microsoft: оптимизация дисков (на английском)
+link.chrome = Google: экономия памяти в Chrome
+link.chrome.url = https://support.google.com/chrome/answer/12929150?hl=ru
+link.edge = Microsoft: спящие вкладки в Edge (на английском)
+link.steam = Steam: как ограничить скорость загрузки (на английском)
+link.linux = Microsoft: настройки в .wslconfig (на английском)
+link.efficiency = Microsoft: что делает режим эффективности (на английском)
+link.startup = Microsoft: как управлять автозагрузкой (на английском)
+link.faster = Microsoft: как ускорить компьютер (на английском)
+link.repair = Microsoft: как исправить программу (на английском)
+link.driver = Microsoft: как обновить драйвер (на английском)
+link.nvidia = NVIDIA: чистая установка драйвера (на английском)
+link.amd = AMD: программа определения драйвера (на английском)
+link.intel_graphics = Intel: установка драйвера видеокарты (на английском)
+link.intel_wifi = Intel: установка драйвера Wi-Fi (на английском)
+link.disk = Microsoft: что значит предупреждение о диске (на английском)
+link.wifi = Microsoft: как исправить проблемы с Wi-Fi (на английском)
+
+
+# ------------------------------------------------------------ Names
+# These stand in the middle of a sentence. The program makes the first letter big where a sentence begins.
+
+name.whole_computer = весь компьютер
+name.everything_else = всё остальное
+name.disk = диск
+name.network = сеть
+name.memory = память
+name.windows_itself = сам Windows
+name.not_seen = что-то, чего мы не видим
+name.no_name = программа без имени
+name.add_on = дополнение {file}
+name.add_on_no_name = дополнение без имени
+name.input_method = способ ввода {file}
+name.driver = драйвер {file}
+name.driver_no_name = драйвер какого-то устройства
+# In lists of who did it.
+suspect.inside = {program} (внутри)
+suspect.disk = Сам диск
+suspect.memory = Мало памяти
+suspect.network = Сеть
+
+# Parts of Windows, and programs. Leave out the ones that have the same name in your language.
+name.windows_sign_in = вход в Windows
+name.windows_background_service = фоновая служба Windows
+name.windows_desktop = рабочий стол Windows
+name.file_explorer = Проводник
+name.windows_sound = звук Windows
+name.windows_text_input = ввод текста Windows
+name.windows_start_menu = меню «Пуск»
+name.windows_search_box = строка поиска Windows
+name.windows_printing = печать Windows
+name.task_manager = Диспетчер задач
+name.windows_error_reporting = отчёты об ошибках Windows
+name.windows_compatibility_check = проверка совместимости Windows
+name.windows_restore_points = восстановление системы Windows
+name.windows_drive_optimizer = оптимизация дисков Windows
+name.windows_security_scan = проверка Безопасности Windows
+name.windows_security = Безопасность Windows
+name.windows_search = поиск Windows
+name.windows_update = Центр обновления Windows
+name.linux_or_a_virtual_machine = Linux или виртуальная машина
+name.linux_on_windows = Linux в Windows
+name.virtual_machine = виртуальная машина
+name.google_drive = Google Диск
+name.edge_web_component = веб-компонент Edge
+name.epic_games_launcher = Epic Games Launcher
+name.nvidia_background_program = фоновая программа NVIDIA
+name.nvidia_app = приложение NVIDIA
+
+# Drivers: small programs that make hardware work.
+name.nvidia_graphics_driver = драйвер видеокарты NVIDIA
+name.nvidia_sound_driver = драйвер звука NVIDIA
+name.amd_graphics_driver = драйвер видеокарты AMD
+name.intel_graphics_driver = драйвер видеокарты Intel
+name.intel_wi_fi_driver = драйвер Wi-Fi Intel
+name.realtek_wi_fi_driver = драйвер Wi-Fi Realtek
+name.realtek_network_driver = драйвер сети Realtek
+name.realtek_sound_driver = драйвер звука Realtek
+name.sound_driver = драйвер звука
+name.bluetooth_driver = драйвер Bluetooth
+name.intel_bluetooth_driver = драйвер Bluetooth Intel
+name.usb_driver = драйвер USB
+name.disk_driver = драйвер диска
+name.intel_disk_driver = драйвер диска Intel
+name.network_driver = драйвер сети
+name.windows_networking = сетевая часть Windows
+name.windows_graphics = графическая часть Windows
+name.power_management_driver = драйвер управления питанием

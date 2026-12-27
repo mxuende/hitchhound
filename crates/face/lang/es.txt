@@ -1,0 +1,473 @@
+# Español / Spanish: machine translated, not yet checked by a native speaker. Corrections are very welcome.
+# Traducción automática. Cómo mejorarla: docs/TRANSLATING.md. El original es en.txt.
+
+
+# ------------------------------------------------------------ About the language
+
+# What its speakers call it. This stands in the menu.
+language = Español
+# Names of related languages that should get this one too, as Windows writes them, with spaces between them.
+also_for = es-ES es-MX es-419
+
+# How the language counts. Texts with a number {n} may have extra lines for some numbers:
+#   none      no extra lines (Chinese, Japanese, Korean)
+#   one       .one is for exactly 1 (English, German, Spanish). It may leave out the number: "once".
+#   zero-one  .one is for everything below 2 (French, Brazilian Portuguese)
+#   slavic    .one is for 1, 21, 31..., .few for 2, 3, 4, 22..., .many for 5 to 20, 25... (Russian, Ukrainian)
+# Whatever has no extra line uses the plain one, and so do numbers such as 1.5.
+plural = one
+# The sign in 1.5
+decimal = ,
+# Is there a space between two sentences?
+sentence_gap = yes
+# Shall the program put a space between Chinese characters and Latin letters?
+script_gap = no
+# Does a whole sentence after a colon begin with a capital letter (German)?
+capital_after_colon = no
+
+
+# ------------------------------------------------------------ Time
+
+time.under = menos de 0,1 segundos
+time.seconds = {n} segundos
+time.seconds.one = {n} segundo
+time.minutes = {n} min
+time.minutes_seconds = {n} min {seconds} s
+time.hours_minutes = {n} h {minutes} min
+# The same, short, for lists.
+time.short.under = menos de 0,1 s
+time.short.seconds = {n} s
+
+day.today = Hoy
+day.yesterday = Ayer
+day.date = {day} de {month}
+day.date_with_year = {day} de {month} de {year}
+month.1 = enero
+month.2 = febrero
+month.3 = marzo
+month.4 = abril
+month.5 = mayo
+month.6 = junio
+month.7 = julio
+month.8 = agosto
+month.9 = septiembre
+month.10 = octubre
+month.11 = noviembre
+month.12 = diciembre
+# Short names, Monday first.
+weekday.1 = lun
+weekday.2 = mar
+weekday.3 = mié
+weekday.4 = jue
+weekday.5 = vie
+weekday.6 = sáb
+weekday.7 = dom
+
+
+# ------------------------------------------------------------ The note at the bottom right, and the top of the page
+
+# {program} is the one that froze: a program such as "WeChat", or "the whole computer".
+headline.now = {program} acaba de bloquearse durante {time}
+# For a page that is opened later: "Yesterday at 14:32, WeChat froze for 1.2 seconds"
+headline.later = {day} a las {clock}: {program} se bloqueó durante {time}
+
+# Below the headline. {story} is one of the texts further down.
+# "Not sure" must stay "not sure" in every language: do not make it sound more certain than here.
+verdict.sure = {program} no tiene la culpa: {story}.
+verdict.likely = {program} probablemente no tiene la culpa: parece que {story}.
+# The same when there were others between the two ({story} begins with "it was waiting for").
+verdict.likely_chain = {program} probablemente no tiene la culpa: parece que {story}.
+# The same three when the whole computer froze.
+verdict.computer.sure = {story}.
+verdict.computer.likely = Parece que {story}.
+verdict.computer.likely_chain = Parece que {story}.
+
+# When nobody can be named. {clue} is one of the clues below.
+unsure.clue = No pudimos averiguar quién fue, así que no señalamos a nadie. Solo vimos esto: {clue}.
+unsure.no_clue = No pudimos averiguar quién fue, así que no señalamos a nadie. No había pistas útiles.
+# "it" is the program that froze.
+clue.processor = el procesador no daba más de sí
+clue.disk = el disco estaba muy ocupado
+clue.in_use = el programa esperaba algo que estaba en uso
+clue.no_answer = el programa esperaba una respuesta de otro lado
+clue.memory = quedaba poca memoria
+clue.hardware = un componente mantenía ocupado el procesador
+clue.busy = el programa estaba trabajando
+clue.stood_still = el programa estaba parado
+
+# When the trouble was inside the frozen program. We cannot see whether the program did it or an add-on in it, so please
+# do not blame the program. {what} is one of the four below.
+inside.sure = El problema estaba en el interior ({program}): {what}. Todavía no podemos saber si fue el propio programa o un complemento dentro de él.
+inside.likely = El problema estaba probablemente en el interior ({program}): {what}. Todavía no podemos saber si fue el propio programa o un complemento dentro de él.
+inside.what.busy = estaba trabajando y no tenía tiempo para ti
+inside.what.waiting = se paró a esperar algo, por ejemplo un archivo
+inside.what.asked_too_much = le pidió demasiado de golpe a un ayudante y tuvo que esperar
+inside.what.stuck = se quedó atascado
+
+# When the whole computer froze and no program was behind it.
+nobody.sure = No vimos ningún programa que lo causara. Todavía no podemos saber si fue Windows, un controlador o el hardware.
+nobody.likely = Probablemente no lo causó ningún programa. Todavía no podemos saber si fue Windows, un controlador o el hardware.
+
+# {story}: what {culprit} did. A whole sentence, without the full stop.
+# {culprit} and {program} are names from the end of this file, or names of programs on the user's computer. Names never
+# change their form, so write sentences in which they can stay as they are.
+# In these, "it" is the program that froze.
+story.it.processor = {culprit} ocupó el procesador y el programa no tuvo su turno
+story.it.disk = {culprit} mantuvo ocupado el disco y el programa tuvo que hacer cola
+story.it.in_use = {culprit} no soltaba algo que el programa necesitaba
+story.it.helper = el programa estaba haciendo un trabajo que pidió {culprit}
+story.it.no_answer = el programa esperaba a que {culprit} respondiera
+story.it.memory = {culprit} llenó la memoria y el programa tuvo que recuperar datos del disco
+story.it.hardware = {culprit} no soltaba el procesador y todo lo demás tuvo que esperar
+story.it.busy = {culprit} estaba con sus propias tareas y el programa tuvo que esperar
+story.it.waiting = {culprit} también estaba esperando, así que el programa tuvo que esperar
+story.it.unknown = {culprit} hizo esperar al programa
+story.it.add_on_waiting = {culprit} se paró a esperar dentro del programa y lo retuvo
+story.it.add_on_busy = {culprit} estaba trabajando dentro del programa y lo retuvo
+story.it.add_on_stuck = {culprit} se atascó dentro del programa y lo retuvo
+story.it.slow_disk = el programa esperaba al disco, que iba lento aunque ningún programa lo usaba mucho
+story.it.short_memory = faltaba memoria y el programa tuvo que recuperar datos del disco
+story.it.network = el programa esperaba una respuesta de la red
+# The same, but the one who had to wait has a name, or is "everything else".
+story.other.processor = {culprit} ocupó el procesador y {program} no tuvo su turno
+story.other.disk = {culprit} mantuvo ocupado el disco y {program} tuvo que hacer cola
+story.other.in_use = {culprit} no soltaba algo que {program} necesitaba
+story.other.helper = {program} estaba haciendo un trabajo que pidió {culprit}
+story.other.no_answer = {program} esperaba a que {culprit} respondiera
+story.other.memory = {culprit} llenó la memoria y {program} tuvo que recuperar datos del disco
+story.other.hardware = {culprit} no soltaba el procesador y todo lo demás tuvo que esperar
+story.other.busy = {culprit} estaba con sus propias tareas y {program} tuvo que esperar
+story.other.waiting = {culprit} también estaba esperando, así que {program} tuvo que esperar
+story.other.unknown = {program} tuvo que esperar por {culprit}
+story.other.add_on_waiting = {program} tuvo que esperar porque {culprit} se paró a esperar en su interior
+story.other.add_on_busy = {program} tuvo que esperar porque {culprit} estaba trabajando en su interior
+story.other.add_on_stuck = {program} tuvo que esperar porque {culprit} se atascó en su interior
+story.other.slow_disk = {program} esperaba al disco, que iba lento aunque ningún programa lo usaba mucho
+story.other.short_memory = faltaba memoria y {program} tuvo que recuperar datos del disco
+story.other.network = {program} esperaba una respuesta de la red
+
+# {story} when there were others in between. {rest} is a text from above, or the short one just below.
+chain.it.1 = el programa esperaba a que {first} terminara, y {rest}
+chain.it.2 = el programa esperaba a que {first} terminara, {first} esperaba a que {second} terminara, y {rest}
+chain.it.more = el programa esperaba a que {first} terminara, detrás había {n} más en fila, y al final {rest}
+chain.computer.1 = el equipo esperaba a que {first} terminara, y {rest}
+chain.computer.2 = el equipo esperaba a que {first} terminara, {first} esperaba a que {second} terminara, y {rest}
+chain.computer.more = el equipo esperaba a que {first} terminara, detrás había {n} más en fila, y al final {rest}
+
+# {did} is one of the texts below: "OneDrive" + "hogged the processor". Used in {rest} and in lists.
+who_did = {culprit} {did}
+did.processor = ocupó el procesador
+did.disk = mantuvo ocupado el disco
+did.in_use = no soltaba algo
+did.helper = mantuvo ocupado a un ayudante
+did.no_answer = tardó en responder
+did.memory = llenó la memoria
+did.hardware = no soltaba el procesador
+did.busy = estaba con sus propias tareas
+did.waiting = se paró a esperar
+did.unknown = hizo esperar a los demás
+# The same for the program that froze: the trouble was inside it.
+did.inside.waiting = se paró a esperar por dentro
+did.inside.busy = estaba trabajando por dentro
+did.inside.asked_too_much = pidió demasiado a un ayudante
+did.inside.stuck = se atascó por dentro
+# An add-on, inside the program that froze.
+did.add_on.waiting = se paró a esperar en su interior
+did.add_on.busy = estaba trabajando en su interior
+did.add_on.stuck = se atascó en su interior
+# The whole computer, the disk, the memory, the network.
+did.computer = se paró un momento
+did.slow_disk = iba lento por sí solo
+did.short_memory = se quedó corta
+did.network = tardó en responder
+
+# Added when memory was short.
+memory.grew = {program} era lo que más había crecido hasta entonces.
+
+# How sure we are.
+sureness.sure = De esto estamos seguros
+sureness.inside = Hasta aquí es lo que podemos ver
+sureness.likely = Es probable, pero no seguro
+sureness.unsure = De esto no estamos seguros
+sureness.gaps = La grabación tiene huecos, así que tómalo con cautela
+
+# The buttons of the note. Keep them short.
+note.advice = ¿Qué puedo hacer?
+note.mute = No volver a avisar de esto
+note.mute_unclear = No avisar de los dudosos
+note.close = Cerrar
+# Only for people who use the keyboard or a screen reader. Ctrl+Shift+F9 stays as it is.
+note.keyboard = Pulsa Ctrl+Mayús+F9 (Ctrl+Shift+F9) para entrar en este aviso.
+
+# The very first note, right after installing. {n} is 3.
+hello.title = Listo, ya estamos atentos
+hello.text = Cuando un programa se bloquee y podamos decir quién fue, un aviso aquí te lo contará, como mucho {n} veces al día. Un ratón lento, los tirones en juegos y un arranque lento todavía no los detectamos. Nada sale de este equipo.
+hello.example = Ver un ejemplo
+
+
+# ------------------------------------------------------------ The small icon and its menu
+
+menu.last = ¿Quién fue esta vez?
+menu.history = Bloqueos anteriores
+menu.pause = Pausar
+menu.resume = Reanudar
+menu.unmute = Volver a mostrar todos los avisos
+menu.start_with_windows = Iniciar con Windows
+# Keep the word "Language" next to your own, for people who ended up in the wrong language.
+menu.language = Idioma / Language
+menu.same_as_windows = Igual que Windows
+menu.quit = Salir
+# What the icon says when the mouse rests on it. Together at most 90 letters.
+icon.watching = Atento a los bloqueos
+icon.paused = En pausa, no se graba nada
+icon.nothing_yet = Aún no se ha visto ningún bloqueo
+icon.last = Último bloqueo: {day}, {clock}
+icon.cannot_record = No se pudo empezar a grabar, así que no podemos saber quién causa los bloqueos
+# Shown before Windows asks for permission. "Yes" is the button Windows shows.
+start.permission = Cuando un programa se bloquea, este busca quién lo causó.\n\nAhora Windows te pedirá permiso. Elige «Sí»: solo un administrador puede ver qué programa espera a cuál.\n\nLos registros se quedan en este equipo y nunca se envía nada. Para quitarlo, ve a Configuración > Aplicaciones.
+
+
+# ------------------------------------------------------------ The page
+
+page.example = Ejemplo: todo lo que hay en esta página es inventado, no es un registro real.
+page.footer = {product} guarda sus registros solo en este equipo. Esta página se escribió el {day} a las {clock} y no necesita internet.
+# Below the headline. {sureness} is one of the texts above.
+page.when = {day} a las {clock}. {sureness}.
+page.none_since = Desde entonces no hemos visto ninguno más.
+page.advice = Qué puedes hacer
+page.experts = Para expertos
+
+# When recording is off.
+stopped.paused = Lo has puesto en pausa, así que un bloqueo ahora quedaría sin explicar. Para seguir, haz clic derecho en el icono pequeño de abajo a la derecha y elige «Reanudar».
+stopped.broken = La grabación no se inició, así que un bloqueo ahora quedaría sin explicar. Primero reinicia el equipo. Si no sirve, quita el programa en Configuración > Aplicaciones y vuelve a instalarlo.
+
+# When there is nothing to tell. Never say that all is well: we may have missed something.
+quiet.paused = Ahora mismo no estamos atentos
+quiet.broken = Ahora mismo no podemos estar atentos
+quiet.new = Ya estamos atentos
+quiet.yesterday = Ningún bloqueo visto desde ayer
+quiet.days = {n} días sin ver ningún bloqueo
+quiet.new_text = No lo notarás. Después de un bloqueo, abre esta página para ver cuánto duró, qué averiguamos y qué puedes hacer.
+quiet.days_text = Empezamos el {day} y no hemos visto bloquearse ningún programa. No tienes que hacer nada.
+quiet.road = Ningún bloqueo registrado
+quiet.limits = Un ratón lento, los tirones en juegos a pantalla completa y un arranque lento del equipo todavía no los detectamos. Cuando el equipo está muy ocupado, también se nos puede escapar algún bloqueo.
+fact.when = Cuándo te avisamos
+fact.when_text = Solo cuando podemos decir quién fue, con un aviso corto abajo a la derecha. Los dudosos y los muy cortos no te molestan; aparecen en esta página.
+fact.limits = Lo que no detecta
+fact.where = Dónde están los registros
+fact.where_text = Solo en este equipo. Nunca se conecta a internet y no mira dentro de tus archivos ni de tus mensajes.
+fact.icon = Dónde encontrarlo
+fact.icon_text = El icono pequeño de abajo a la derecha, a veces escondido tras la flecha ^. Haz clic para ver esta página y clic derecho para pausar o salir.
+sample.title = Lo que verás después de un bloqueo
+sample.mark = Este ejemplo es inventado, no es tu equipo.
+# Made-up programs. No real product, please.
+sample.chat = App de chat
+sample.keyboard = Ayudante de teclado
+sample.drive = Disco en la nube
+
+# When we are not sure: what we know and what we do not.
+known.title = Lo que sabemos
+known.stopped = {program} se paró de verdad durante {time}. No fueron imaginaciones tuyas.
+known.clue = En ese momento, {clue}.
+open.title = Lo que no sabemos
+open.processor = Quién mantenía tan ocupado el procesador.
+open.disk = Quién mantenía tan ocupado el disco.
+open.in_use = Quién estaba usando lo que necesitaba.
+open.no_answer = De quién esperaba respuesta y por qué no llegó.
+open.memory = Quién llenó la memoria.
+open.hardware = Qué componente fue.
+open.busy = Si trabajaba para sí mismo o para otro.
+open.stood_still = Qué estaba esperando.
+open.unknown = Por qué se paró.
+open.gap = Falta una parte de esta grabación.
+next.title = Qué pasa ahora
+next.text = No tienes que hacer nada. El próximo bloqueo se examina desde cero. Sin pruebas, preferimos decir que no lo sabemos antes que culpar al programa equivocado.
+
+# The drawing: one bar for each program, with its name above and one of these below. Keep them short.
+bar.stood_still = estaba parado
+bar.somebody = Alguien desconocido
+bar.no_proof = faltan pruebas para dar un nombre
+bar.no_turn = no tuvo su turno
+bar.disk_line = hacía cola para el disco
+bar.waited = esperaba a: {program}
+bar.more = {n} más en la cola
+bar.each = cada uno esperaba al siguiente
+bar.froze = Bloqueo
+bar.moved = Vuelve a ir
+bar.help = Cuanto más larga la barra, más larga la espera. Muestra quién esperaba a quién, no los momentos exactos.
+bar.replay_real = Repetir a velocidad real
+bar.replay = Repetir
+# Between two bars when a screen reader reads them out.
+bar.separator = ;
+
+# The sign with the past week.
+week.none = Ningún bloqueo visto en la última semana
+week.count = {n} bloqueos en la última semana
+week.today = {n} bloqueos hoy
+week.days = {n} bloqueos en {days} días
+week.mostly_unknown = La mayoría sigue sin explicación
+week.all_one_program = Todos por el mismo programa
+week.one_program = {n} de ellos por el mismo programa
+week.one_inside = {n} de ellos dentro del mismo programa
+week.one_reason = {n} de ellos por el mismo motivo
+week.some_program = Un programa
+week.others = Otros
+week.unknown = Sin aclarar
+times = {n} veces
+times.one = una vez
+week.dates = {from} a {to}
+week.dates_waited = {from} a {to}, {time} de espera
+week.example = Ejemplo, {product}
+# The name of the picture file.
+week.file = bloqueos-de-la-semana
+week.save = Guardar como imagen
+week.hint = Haz clic en un nombre para taparlo antes de compartir.
+week.hint_hidden = Los programas que no conocemos están tapados. Haz clic en un nombre para taparlo o mostrarlo.
+week.hours = A qué hora se bloqueó
+week.hour = {hour}:00
+week.weekday = {weekday} {day}
+week.other_reason = Otra causa
+
+# The list of earlier freezes.
+list.title = Bloqueos anteriores
+list.day = {times}, {time}
+list.earlier = {n} días anteriores
+list.earlier.one = {n} día anterior
+list.row = {program} {time}, {what}
+list.unclear = Sin aclarar
+list.unclear_clue = Sin aclarar, {clue}
+
+
+# ------------------------------------------------------------ What the user can do
+# Names of buttons and menus of other programs: use the words that Windows, Chrome and so on show in your language.
+
+tip.onedrive = Cuando necesites el equipo, haz clic derecho en la nube de OneDrive, en la esquina de la pantalla, y pausa la sincronización durante 2, 8 o 24 horas. Después sigue sola.
+tip.dropbox = Cuando necesites el equipo, haz clic en el icono de Dropbox, en la esquina de la pantalla, señala la barra de estado y pausa la sincronización durante 30 minutos, una hora o hasta mañana.
+tip.google_drive = Cuando necesites el equipo, haz clic en el icono de Google Drive, en la esquina de la pantalla, abre su menú de ajustes y elige pausar la sincronización. Acuérdate de reanudarla más tarde.
+tip.virus_scan = Protege tu equipo, así que déjalo activado. Puedes cambiarle la hora: abre el Programador de tareas, ve a Microsoft > Windows > Windows Defender y pon el análisis programado a una hora en la que no estés.
+tip.search = Está haciendo una lista de tus archivos para que puedas encontrarlos, y al terminar se calla. Si pasa una y otra vez, abre Configuración > Privacidad y seguridad > Búsqueda en Windows, elige «Clásico» o excluye las carpetas grandes que cambian mucho.
+tip.update = Termina cuando se instala la actualización, así que normalmente no tienes que hacer nada. Si estás ocupado, pausa las actualizaciones unos días en Configuración > Windows Update. Reanúdalas después: cierran fallos de seguridad.
+tip.defrag = Puedes cambiar cuándo se ejecuta: busca «defrag» en la barra de tareas, ábrelo y elige «Cambiar configuración».
+tip.chrome = En Chrome, abre Configuración > Rendimiento y activa el ahorro de memoria. Las pestañas que llevas un rato sin mirar descansan y vuelven con un clic.
+tip.edge = En Edge, abre Configuración > Sistema y rendimiento > Rendimiento y deja que las pestañas se suspendan. Vuelven con un clic.
+tip.steam = Si está descargando o actualizando un juego, puedes limitar la velocidad de descarga en Steam, en Parámetros > Descargas.
+tip.linux = Puedes limitar cuánta memoria y cuántos procesadores puede usar en el archivo .wslconfig de tu carpeta de usuario.
+tip.close = Si no lo necesitas ahora mismo, ciérralo y vuelve a abrirlo cuando te haga falta.
+tip.efficiency = En Windows 11 puedes hacer que sea más considerado: abre el Administrador de tareas, haz clic derecho sobre él y elige «Modo de eficiencia». Si se comporta mal, reinícialo y todo vuelve a ser como antes.
+tip.startup = Si siempre se inicia junto con Windows, desactívalo en Configuración > Aplicaciones > Inicio. Puedes volver a activarlo cuando quieras.
+tip.repair = Si pasa a menudo, primero actualízalo. Si no sirve, búscalo en Configuración > Aplicaciones > Aplicaciones instaladas y mira si hay «Reparar» en «Opciones avanzadas» o en «Modificar».
+tip.add_on = Otro programa lo puso ahí. Primero actualiza ese programa. Si no sirve, repáralo en Configuración > Aplicaciones > Aplicaciones instaladas, o quítalo si no lo necesitas.
+tip.driver = Un controlador es un pequeño programa que hace funcionar un componente. Mira si Windows Update tiene uno más nuevo. Si los bloqueos empezaron después de actualizar un controlador, abre ese dispositivo en el Administrador de dispositivos y elige «Revertir al controlador anterior».
+tip.nvidia = Instala el controlador gráfico más reciente desde la web de NVIDIA y elige una instalación limpia.
+tip.amd = Usa la herramienta de detección de AMD para instalar el controlador más reciente.
+tip.intel_graphics = Instala el controlador gráfico más reciente desde la web de Intel.
+tip.intel_wifi = Instala el controlador de wifi más reciente desde la web de Intel.
+tip.disk = De vez en cuando no importa. Si pasa a menudo, primero haz una copia de lo importante. Luego abre Configuración > Sistema > Almacenamiento > Configuración de almacenamiento avanzada > Discos y volúmenes, elige «Propiedades» de este disco y mira si hay una advertencia (los discos antiguos quizá no la muestren).
+tip.full_disk = Un disco casi lleno también es lento. Puedes liberar espacio en Configuración > Sistema > Almacenamiento.
+tip.memory = Cierra las páginas web y los programas que no necesites. Si el equipo lleva días encendido, reiniciarlo también ayuda.
+tip.network = Si pasa a menudo, desenchufa el router, vuelve a enchufarlo al cabo de un momento y prueba más cerca de él.
+
+# Buttons.
+button.startup = Ajustes de inicio
+button.search = Ajustes de búsqueda
+button.update = Ajustes de actualización
+button.storage = Ajustes de almacenamiento
+button.settings = Abrir Configuración
+button.slow_down = Hacerlo más considerado
+button.slow_scan = Hacer más lento el análisis
+
+# Links to the makers' own pages. If you know the same page in your language, change the address too; it has to stay on
+# the maker's own site. If not, leave out the line with ".url" and say in the text that the page is in English.
+link.onedrive = Microsoft: pausar la sincronización de OneDrive (en inglés)
+link.dropbox = Dropbox: pausar la sincronización (en inglés)
+link.google_drive = Google: pausar la sincronización de Drive
+link.google_drive.url = https://support.google.com/drive/answer/13470231?hl=es
+link.virus_scan = Microsoft: programar un análisis (en inglés)
+link.search = Microsoft: cómo funciona el índice de búsqueda (en inglés)
+link.update = Microsoft: pausar las actualizaciones (en inglés)
+link.defrag = Microsoft: optimizar las unidades (en inglés)
+link.chrome = Google: ahorro de memoria en Chrome
+link.chrome.url = https://support.google.com/chrome/answer/12929150?hl=es
+link.edge = Microsoft: pestañas en suspensión en Edge (en inglés)
+link.steam = Steam: limitar la velocidad de descarga (en inglés)
+link.linux = Microsoft: ajustes de .wslconfig (en inglés)
+link.efficiency = Microsoft: qué hace el modo de eficiencia (en inglés)
+link.startup = Microsoft: gestionar las aplicaciones de inicio (en inglés)
+link.faster = Microsoft: formas de acelerar el equipo (en inglés)
+link.repair = Microsoft: reparar un programa (en inglés)
+link.driver = Microsoft: actualizar un controlador (en inglés)
+link.nvidia = NVIDIA: hacer una instalación limpia (en inglés)
+link.amd = AMD: la herramienta de detección (en inglés)
+link.intel_graphics = Intel: instalar el controlador gráfico (en inglés)
+link.intel_wifi = Intel: instalar el controlador de wifi (en inglés)
+link.disk = Microsoft: qué significa una advertencia del disco (en inglés)
+link.wifi = Microsoft: solucionar problemas de wifi (en inglés)
+
+
+# ------------------------------------------------------------ Names
+# These stand in the middle of a sentence. The program makes the first letter big where a sentence begins.
+
+name.whole_computer = todo el equipo
+name.everything_else = todo lo demás
+name.disk = el disco
+name.network = la red
+name.memory = la memoria
+name.windows_itself = el propio Windows
+name.not_seen = algo que no pudimos ver
+name.no_name = un programa sin nombre
+name.add_on = el complemento {file}
+name.add_on_no_name = un complemento
+name.input_method = el método de entrada {file}
+name.driver = el controlador {file}
+name.driver_no_name = un controlador de hardware
+# In lists of who did it.
+suspect.inside = {program} (por dentro)
+suspect.disk = El propio disco
+suspect.memory = Poca memoria
+suspect.network = La red
+
+# Parts of Windows, and programs. Leave out the ones that have the same name in your language.
+name.windows_sign_in = el inicio de sesión de Windows
+name.windows_background_service = un servicio en segundo plano de Windows
+name.windows_desktop = el escritorio de Windows
+name.file_explorer = el Explorador de archivos
+name.windows_sound = el sonido de Windows
+name.windows_text_input = la entrada de texto de Windows
+name.windows_start_menu = el menú Inicio de Windows
+name.windows_search_box = el cuadro de búsqueda de Windows
+name.windows_printing = la impresión de Windows
+name.task_manager = el Administrador de tareas
+name.windows_error_reporting = el informe de errores de Windows
+name.windows_compatibility_check = la prueba de compatibilidad de Windows
+name.windows_restore_points = Restaurar sistema de Windows
+name.windows_drive_optimizer = el optimizador de unidades de Windows
+name.windows_security_scan = el análisis de Seguridad de Windows
+name.windows_security = Seguridad de Windows
+name.windows_search = la búsqueda de Windows
+name.linux_or_a_virtual_machine = Linux o una máquina virtual
+name.linux_on_windows = Linux en Windows
+name.virtual_machine = una máquina virtual
+name.edge_web_component = el componente web de Edge
+name.epic_games_launcher = el Epic Games Launcher
+name.nvidia_background_program = el programa en segundo plano de NVIDIA
+name.nvidia_app = la aplicación de NVIDIA
+
+# Drivers: small programs that make hardware work.
+name.nvidia_graphics_driver = el controlador gráfico de NVIDIA
+name.nvidia_sound_driver = el controlador de sonido de NVIDIA
+name.amd_graphics_driver = el controlador gráfico de AMD
+name.intel_graphics_driver = el controlador gráfico de Intel
+name.intel_wi_fi_driver = el controlador de wifi de Intel
+name.realtek_wi_fi_driver = el controlador de wifi de Realtek
+name.realtek_network_driver = el controlador de red de Realtek
+name.realtek_sound_driver = el controlador de sonido de Realtek
+name.sound_driver = el controlador de sonido
+name.bluetooth_driver = el controlador de Bluetooth
+name.intel_bluetooth_driver = el controlador de Bluetooth de Intel
+name.usb_driver = el controlador de USB
+name.disk_driver = el controlador del disco
+name.intel_disk_driver = el controlador de disco de Intel
+name.network_driver = el controlador de red
+name.windows_networking = la parte de red de Windows
+name.windows_graphics = la parte gráfica de Windows
+name.power_management_driver = el controlador de energía

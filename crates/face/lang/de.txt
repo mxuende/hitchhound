@@ -1,0 +1,473 @@
+# Deutsch / German: machine translated, not yet checked by a native speaker. Corrections are very welcome.
+# Maschinell übersetzt. Wie man etwas verbessert: docs/TRANSLATING.md. Die Vorlage ist en.txt.
+
+
+# ------------------------------------------------------------ About the language
+
+# What its speakers call it. This stands in the menu.
+language = Deutsch
+# Names of related languages that should get this one too, as Windows writes them, with spaces between them.
+also_for = de-DE de-AT de-CH
+
+# How the language counts. Texts with a number {n} may have extra lines for some numbers:
+#   none      no extra lines (Chinese, Japanese, Korean)
+#   one       .one is for exactly 1 (English, German, Spanish). It may leave out the number: "once".
+#   zero-one  .one is for everything below 2 (French, Brazilian Portuguese)
+#   slavic    .one is for 1, 21, 31..., .few for 2, 3, 4, 22..., .many for 5 to 20, 25... (Russian, Ukrainian)
+# Whatever has no extra line uses the plain one, and so do numbers such as 1.5.
+plural = one
+# The sign in 1.5
+decimal = ,
+# Is there a space between two sentences?
+sentence_gap = yes
+# Shall the program put a space between Chinese characters and Latin letters?
+script_gap = no
+# Does a whole sentence after a colon begin with a capital letter (German)?
+capital_after_colon = yes
+
+
+# ------------------------------------------------------------ Time
+
+time.under = weniger als 0,1 Sekunden
+time.seconds = {n} Sekunden
+time.seconds.one = {n} Sekunde
+time.minutes = {n} Min.
+time.minutes_seconds = {n} Min. {seconds} s
+time.hours_minutes = {n} Std. {minutes} Min.
+# The same, short, for lists.
+time.short.under = unter 0,1 s
+time.short.seconds = {n} s
+
+day.today = Heute
+day.yesterday = Gestern
+day.date = {day}. {month}
+day.date_with_year = {day}. {month} {year}
+month.1 = Januar
+month.2 = Februar
+month.3 = März
+month.4 = April
+month.5 = Mai
+month.6 = Juni
+month.7 = Juli
+month.8 = August
+month.9 = September
+month.10 = Oktober
+month.11 = November
+month.12 = Dezember
+# Short names, Monday first.
+weekday.1 = Mo
+weekday.2 = Di
+weekday.3 = Mi
+weekday.4 = Do
+weekday.5 = Fr
+weekday.6 = Sa
+weekday.7 = So
+
+
+# ------------------------------------------------------------ The note at the bottom right, and the top of the page
+
+# {program} is the one that froze: a program such as "WeChat", or "the whole computer".
+headline.now = {program} war gerade {time} lang eingefroren
+# For a page that is opened later: "Yesterday at 14:32, WeChat froze for 1.2 seconds"
+headline.later = {day}, {clock} Uhr: {program} war {time} lang eingefroren
+
+# Below the headline. {story} is one of the texts further down.
+# "Not sure" must stay "not sure" in every language: do not make it sound more certain than here.
+verdict.sure = {program} kann nichts dafür: {story}.
+verdict.likely = {program} kann wahrscheinlich nichts dafür. Vermutlich war es so: {story}.
+# The same when there were others between the two ({story} begins with "it was waiting for").
+verdict.likely_chain = {program} kann wahrscheinlich nichts dafür. Vermutlich war es so: {story}.
+# The same three when the whole computer froze.
+verdict.computer.sure = {story}.
+verdict.computer.likely = Vermutlich war es so: {story}.
+verdict.computer.likely_chain = Vermutlich war es so: {story}.
+
+# When nobody can be named. {clue} is one of the clues below.
+unsure.clue = Wir konnten nicht herausfinden, wer es war, und nennen deshalb niemanden. Gesehen haben wir nur: {clue}.
+unsure.no_clue = Wir konnten nicht herausfinden, wer es war, und nennen deshalb niemanden. Es gab keine brauchbaren Hinweise.
+# "it" is the program that froze.
+clue.processor = Der Prozessor war voll ausgelastet
+clue.disk = Die Festplatte war stark beschäftigt
+clue.in_use = Es hat auf etwas gewartet, das gerade benutzt wurde
+clue.no_answer = Es hat auf eine Antwort von anderswo gewartet
+clue.memory = Der Arbeitsspeicher war knapp
+clue.hardware = Der Prozessor war mit Hardware beschäftigt
+clue.busy = Es war selbst beschäftigt
+clue.stood_still = Es stand still
+
+# When the trouble was inside the frozen program. We cannot see whether the program did it or an add-on in it, so please
+# do not blame the program. {what} is one of the four below.
+inside.sure = Das Problem lag im Inneren ({program}): {what}. Ob es das Programm selbst war oder ein Add-on darin, können wir noch nicht sagen.
+inside.likely = Das Problem lag wahrscheinlich im Inneren ({program}): {what}. Ob es das Programm selbst war oder ein Add-on darin, können wir noch nicht sagen.
+inside.what.busy = Es war beschäftigt und hatte keine Zeit für Sie
+inside.what.waiting = Es hat auf etwas gewartet, zum Beispiel auf eine Datei
+inside.what.asked_too_much = Es hat einem Helfer zu viel auf einmal aufgetragen und musste warten
+inside.what.stuck = Es ist hängen geblieben
+
+# When the whole computer froze and no program was behind it.
+nobody.sure = Wir haben kein Programm gesehen, das die Ursache war. Ob es Windows, ein Treiber oder die Hardware war, können wir noch nicht sagen.
+nobody.likely = Wahrscheinlich war kein Programm die Ursache. Ob es Windows, ein Treiber oder die Hardware war, können wir noch nicht sagen.
+
+# {story}: what {culprit} did. A whole sentence, without the full stop.
+# {culprit} and {program} are names from the end of this file, or names of programs on the user's computer. Names never
+# change their form, so write sentences in which they can stay as they are.
+# In these, "it" is the program that froze.
+story.it.processor = {culprit} hat den Prozessor belegt, und es kam nicht an die Reihe
+story.it.disk = {culprit} hat die Festplatte beschäftigt, und es musste sich hinten anstellen
+story.it.in_use = {culprit} hat etwas nicht freigegeben, worauf es gewartet hat
+story.it.helper = es war mit Arbeit beschäftigt, die {culprit} geschickt hat
+story.it.no_answer = es hat darauf gewartet, dass {culprit} antwortet
+story.it.memory = {culprit} hat den Arbeitsspeicher belegt, und es musste Daten von der Festplatte zurückholen
+story.it.hardware = {culprit} hat den Prozessor nicht freigegeben, und alles andere musste warten
+story.it.busy = {culprit} war mit eigener Arbeit beschäftigt, und es musste warten
+story.it.waiting = {culprit} hat selbst gewartet, also musste es mitwarten
+story.it.unknown = {culprit} hat es aufgehalten
+story.it.add_on_waiting = {culprit} hat darin auf etwas gewartet und es dadurch aufgehalten
+story.it.add_on_busy = {culprit} war darin beschäftigt und hat es dadurch aufgehalten
+story.it.add_on_stuck = {culprit} ist darin hängen geblieben und hat es dadurch aufgehalten
+story.it.slow_disk = es hat auf die Festplatte gewartet, die langsam war, obwohl kein Programm sie stark beansprucht hat
+story.it.short_memory = der Arbeitsspeicher war knapp, und es musste Daten von der Festplatte zurückholen
+story.it.network = es hat auf eine Antwort aus dem Netzwerk gewartet
+# The same, but the one who had to wait has a name, or is "everything else".
+story.other.processor = {culprit} hat den Prozessor belegt, und {program} kam nicht an die Reihe
+story.other.disk = {culprit} hat die Festplatte beschäftigt, und {program} musste sich hinten anstellen
+story.other.in_use = {culprit} hat etwas nicht freigegeben, worauf {program} gewartet hat
+story.other.helper = {program} war mit Arbeit beschäftigt, die {culprit} geschickt hat
+story.other.no_answer = {program} hat darauf gewartet, dass {culprit} antwortet
+story.other.memory = {culprit} hat den Arbeitsspeicher belegt, und {program} musste Daten von der Festplatte zurückholen
+story.other.hardware = {culprit} hat den Prozessor nicht freigegeben, und alles andere musste warten
+story.other.busy = {culprit} war mit eigener Arbeit beschäftigt, und {program} musste warten
+story.other.waiting = {culprit} hat selbst gewartet, also musste {program} mitwarten
+story.other.unknown = {program} musste warten, weil {culprit} im Weg war
+story.other.add_on_waiting = {program} wurde aufgehalten, weil {culprit} darin auf etwas gewartet hat
+story.other.add_on_busy = {program} wurde aufgehalten, weil {culprit} darin beschäftigt war
+story.other.add_on_stuck = {program} wurde aufgehalten, weil {culprit} darin hängen geblieben ist
+story.other.slow_disk = {program} hat auf die Festplatte gewartet, die langsam war, obwohl kein Programm sie stark beansprucht hat
+story.other.short_memory = der Arbeitsspeicher war knapp, und {program} musste Daten von der Festplatte zurückholen
+story.other.network = {program} hat auf eine Antwort aus dem Netzwerk gewartet
+
+# {story} when there were others in between. {rest} is a text from above, or the short one just below.
+chain.it.1 = es musste warten, bis {first} fertig war; {rest}
+chain.it.2 = es musste warten, bis {first} fertig war, {first} musste warten, bis {second} fertig war; {rest}
+chain.it.more = es musste warten, bis {first} fertig war, dahinter warteten {n} weitere der Reihe nach, und ganz am Ende: {rest}
+chain.computer.1 = der Computer musste warten, bis {first} fertig war; {rest}
+chain.computer.2 = der Computer musste warten, bis {first} fertig war, {first} musste warten, bis {second} fertig war; {rest}
+chain.computer.more = der Computer musste warten, bis {first} fertig war, dahinter warteten {n} weitere der Reihe nach, und ganz am Ende: {rest}
+
+# {did} is one of the texts below: "OneDrive" + "hogged the processor". Used in {rest} and in lists.
+who_did = {culprit} {did}
+did.processor = hat den Prozessor belegt
+did.disk = hat die Festplatte beschäftigt
+did.in_use = hat etwas nicht freigegeben
+did.helper = hat einen Helfer beschäftigt
+did.no_answer = hat lange nicht geantwortet
+did.memory = hat den Arbeitsspeicher belegt
+did.hardware = hat den Prozessor nicht freigegeben
+did.busy = war mit eigener Arbeit beschäftigt
+did.waiting = hat auf etwas gewartet
+did.unknown = hat die anderen aufgehalten
+# The same for the program that froze: the trouble was inside it.
+did.inside.waiting = hat im Inneren gewartet
+did.inside.busy = war im Inneren beschäftigt
+did.inside.asked_too_much = hat einem Helfer zu viel aufgetragen
+did.inside.stuck = ist im Inneren hängen geblieben
+# An add-on, inside the program that froze.
+did.add_on.waiting = hat darin auf etwas gewartet
+did.add_on.busy = war darin beschäftigt
+did.add_on.stuck = ist darin hängen geblieben
+# The whole computer, the disk, the memory, the network.
+did.computer = stand kurz still
+did.slow_disk = war von sich aus langsam
+did.short_memory = war knapp
+did.network = hat lange nicht geantwortet
+
+# Added when memory was short.
+memory.grew = Am meisten zugenommen hatte bis dahin {program}.
+
+# How sure we are.
+sureness.sure = Da sind wir sicher
+sureness.inside = Weiter können wir nicht hineinsehen
+sureness.likely = Das ist wahrscheinlich, aber nicht sicher
+sureness.unsure = Hier sind wir nicht sicher
+sureness.gaps = Die Aufzeichnung hat Lücken, also bitte mit Vorsicht lesen
+
+# The buttons of the note. Keep them short.
+note.advice = Was kann ich tun?
+note.mute = Nicht mehr zeigen
+note.mute_unclear = Unklare nicht mehr zeigen
+note.close = Schließen
+# Only for people who use the keyboard or a screen reader. Ctrl+Shift+F9 stays as it is.
+note.keyboard = Mit Strg+Umschalt+F9 (Ctrl+Shift+F9) kommen Sie in diesen Hinweis.
+
+# The very first note, right after installing. {n} is 3.
+hello.title = Fertig, wir passen jetzt auf
+hello.text = Wenn ein Programm einfriert und wir sagen können, wer es war, erfahren Sie es hier, höchstens {n}-mal am Tag. Eine träge Maus, ruckelnde Spiele und einen langsamen Start bemerken wir noch nicht. Nichts verlässt diesen Computer.
+hello.example = Beispiel zeigen
+
+
+# ------------------------------------------------------------ The small icon and its menu
+
+menu.last = Wer war es gerade eben?
+menu.history = Frühere Hänger
+menu.pause = Pause
+menu.resume = Weitermachen
+menu.unmute = Wieder alle Hinweise zeigen
+menu.start_with_windows = Mit Windows starten
+# Keep the word "Language" next to your own, for people who ended up in the wrong language.
+menu.language = Sprache / Language
+menu.same_as_windows = Wie Windows
+menu.quit = Beenden
+# What the icon says when the mouse rests on it. Together at most 90 letters.
+icon.watching = Achtet auf Hänger
+icon.paused = Pause, nichts wird aufgezeichnet
+icon.nothing_yet = Noch keinen Hänger bemerkt
+icon.last = Letzter Hänger: {day}, {clock}
+icon.cannot_record = Die Aufzeichnung ließ sich nicht starten, daher bleibt offen, wer Hänger verursacht
+# Shown before Windows asks for permission. "Yes" is the button Windows shows.
+start.permission = Wenn ein Programm einfriert, sucht dieses hier nach dem Grund.\n\nWindows fragt gleich um Erlaubnis. Bitte wählen Sie „Ja“: Nur ein Administrator kann sehen, welches Programm auf welches wartet.\n\nDie Aufzeichnungen bleiben auf diesem Computer, es wird nie etwas gesendet. Entfernen können Sie es unter Einstellungen > Apps.
+
+
+# ------------------------------------------------------------ The page
+
+page.example = Beispiel: Alles auf dieser Seite ist erfunden und keine echte Aufzeichnung.
+page.footer = {product} bewahrt seine Aufzeichnungen nur auf diesem Computer auf. Diese Seite entstand am {day} um {clock} Uhr und braucht kein Internet.
+# Below the headline. {sureness} is one of the texts above.
+page.when = {day}, {clock} Uhr. {sureness}.
+page.none_since = Seitdem haben wir keinen Hänger mehr bemerkt.
+page.advice = Was Sie tun können
+page.experts = Für Fachleute
+
+# When recording is off.
+stopped.paused = Sie haben auf Pause gestellt. Ein Hänger bliebe jetzt ungeklärt. Zum Fortsetzen klicken Sie mit der rechten Maustaste auf das kleine Symbol unten rechts und wählen „Weitermachen“.
+stopped.broken = Die Aufzeichnung ist nicht gestartet. Ein Hänger bliebe jetzt ungeklärt. Starten Sie zuerst den Computer neu. Hilft das nicht, entfernen Sie das Programm unter Einstellungen > Apps und installieren es noch einmal.
+
+# When there is nothing to tell. Never say that all is well: we may have missed something.
+quiet.paused = Im Moment passen wir nicht auf
+quiet.broken = Im Moment können wir nicht aufpassen
+quiet.new = Wir passen jetzt auf
+quiet.yesterday = Seit gestern keinen Hänger bemerkt
+quiet.days = {n} Tage, kein Hänger bemerkt
+quiet.new_text = Sie werden nichts davon merken. Öffnen Sie nach einem Hänger diese Seite: Sie zeigt, wie lange er gedauert hat, was wir herausgefunden haben und was Sie tun können.
+quiet.days_text = Wir passen seit {day} auf und haben keinen Hänger bemerkt. Sie müssen nichts tun.
+quiet.road = Kein Hänger verzeichnet
+quiet.limits = Eine träge Maus, Ruckeln in Spielen im Vollbild und einen langsamen Start des Computers bemerken wir noch nicht. Ist der Computer sehr beschäftigt, kann uns auch ein Hänger entgehen.
+fact.when = Wann wir uns melden
+fact.when_text = Nur wenn wir sagen können, wer es war, mit einem kurzen Hinweis unten rechts. Unklare und sehr kurze Hänger stören Sie nicht, sie stehen auf dieser Seite.
+fact.limits = Was wir nicht bemerken
+fact.where = Wo die Aufzeichnungen sind
+fact.where_text = Nur auf diesem Computer. Das Programm geht nie ins Internet und schaut nicht in Ihre Dateien oder Nachrichten.
+fact.icon = Wo Sie es finden
+fact.icon_text = Das kleine Symbol unten rechts, manchmal hinter dem Pfeil ^ versteckt. Ein Klick öffnet diese Seite, ein Rechtsklick führt zu Pause und Beenden.
+sample.title = Das sehen Sie nach einem Hänger
+sample.mark = Dieses Beispiel ist erfunden, es ist nicht Ihr Computer.
+# Made-up programs. No real product, please.
+sample.chat = Chat-App
+sample.keyboard = Tastaturhelfer
+sample.drive = Cloud-Speicher
+
+# When we are not sure: what we know and what we do not.
+known.title = Was wir wissen
+known.stopped = {program} stand wirklich {time} still. Das haben Sie sich nicht eingebildet.
+known.clue = Zu dieser Zeit: {clue}.
+open.title = Was wir nicht wissen
+open.processor = Wer den Prozessor so ausgelastet hat.
+open.disk = Wer die Festplatte so beschäftigt hat.
+open.in_use = Wer das benutzt hat, was es brauchte.
+open.no_answer = Auf wessen Antwort es gewartet hat und warum keine kam.
+open.memory = Wer den Arbeitsspeicher belegt hat.
+open.hardware = Welche Hardware es war.
+open.busy = Ob es für sich selbst oder für andere gearbeitet hat.
+open.stood_still = Worauf es gewartet hat.
+open.unknown = Warum es stehen geblieben ist.
+open.gap = Ein Teil dieser Aufzeichnung fehlt.
+next.title = Wie es weitergeht
+next.text = Sie müssen nichts tun. Der nächste Hänger wird ganz neu untersucht. Ohne Beweis sagen wir lieber, dass wir es nicht wissen, als das falsche Programm zu beschuldigen.
+
+# The drawing: one bar for each program, with its name above and one of these below. Keep them short.
+bar.stood_still = stand still
+bar.somebody = Unbekannt
+bar.no_proof = zu wenig Beweise für einen Namen
+bar.no_turn = kam nicht an die Reihe
+bar.disk_line = stand Schlange an der Festplatte
+bar.waited = wartete auf: {program}
+bar.more = {n} weitere in der Schlange
+bar.each = jeder wartete auf den nächsten
+bar.froze = Eingefroren
+bar.moved = Wieder frei
+bar.help = Je länger der Balken, desto länger die Wartezeit. Gezeigt wird, wer auf wen gewartet hat, nicht der genaue Zeitpunkt.
+bar.replay_real = In echter Geschwindigkeit
+bar.replay = Noch einmal abspielen
+# Between two bars when a screen reader reads them out.
+bar.separator = ;
+
+# The sign with the past week.
+week.none = In den letzten sieben Tagen kein Hänger bemerkt
+week.count = {n} Hänger in den letzten sieben Tagen
+week.today = {n} Hänger heute
+week.days = {n} Hänger in {days} Tagen
+week.mostly_unknown = Die meisten sind noch ungeklärt
+week.all_one_program = Alle durch dasselbe Programm
+week.one_program = {n} davon durch dasselbe Programm
+week.one_inside = {n} davon im selben Programm
+week.one_reason = {n} davon aus demselben Grund
+week.some_program = Ein Programm
+week.others = Andere
+week.unknown = Ungeklärt
+times = {n}-mal
+times.one = einmal
+week.dates = {from} bis {to}
+week.dates_waited = {from} bis {to}, {time} gewartet
+week.example = Beispiel, {product}
+# The name of the picture file.
+week.file = haenger-dieser-woche
+week.save = Als Bild speichern
+week.hint = Klicken Sie auf einen Namen, um ihn vor dem Teilen zu verdecken.
+week.hint_hidden = Programme, die wir nicht kennen, sind verdeckt. Ein Klick auf den Namen verdeckt oder zeigt ihn.
+week.hours = Um wie viel Uhr es hing
+week.hour = {hour} Uhr
+week.weekday = {weekday} {day}.
+week.other_reason = Alles andere
+
+# The list of earlier freezes.
+list.title = Frühere Hänger
+list.day = {times}, {time}
+list.earlier = {n} frühere Tage
+list.earlier.one = {n} früherer Tag
+list.row = {program} {time}, {what}
+list.unclear = Ungeklärt
+list.unclear_clue = Ungeklärt: {clue}
+
+
+# ------------------------------------------------------------ What the user can do
+# Names of buttons and menus of other programs: use the words that Windows, Chrome and so on show in your language.
+
+tip.onedrive = Wenn Sie den Computer brauchen, klicken Sie mit der rechten Maustaste auf die OneDrive-Wolke in der Ecke des Bildschirms und halten die Synchronisierung für 2, 8 oder 24 Stunden an. Danach geht sie von selbst weiter.
+tip.dropbox = Wenn Sie den Computer brauchen, klicken Sie auf das Dropbox-Symbol in der Ecke des Bildschirms, zeigen auf die Statusleiste und halten die Synchronisierung für 30 Minuten, eine Stunde oder bis morgen an.
+tip.google_drive = Wenn Sie den Computer brauchen, klicken Sie auf das Google-Drive-Symbol in der Ecke des Bildschirms, öffnen dort die Einstellungen und halten die Synchronisierung an. Denken Sie daran, sie später fortzusetzen.
+tip.virus_scan = Er schützt Ihren Computer, lassen Sie ihn also eingeschaltet. Sie können ihn verlegen: Öffnen Sie die Aufgabenplanung, gehen Sie zu Microsoft > Windows > Windows Defender und legen Sie die geplante Überprüfung auf eine Zeit, in der Sie nicht da sind.
+tip.search = Sie legt ein Verzeichnis Ihrer Dateien an, damit Sie sie später finden, und gibt danach Ruhe. Passiert es immer wieder, wählen Sie unter Einstellungen > Datenschutz und Sicherheit > Windows durchsuchen „Klassisch“ oder schließen große Ordner aus, die sich oft ändern.
+tip.update = Wenn das Update installiert ist, ist es vorbei. Meist müssen Sie nichts tun. Haben Sie gerade viel zu tun, setzen Sie Updates unter Einstellungen > Windows Update für ein paar Tage aus. Denken Sie daran, sie wieder einzuschalten: Sie schließen Sicherheitslücken.
+tip.defrag = Sie können den Zeitpunkt ändern: Suchen Sie in der Taskleiste nach „defrag“, öffnen Sie das Programm und wählen Sie „Einstellungen ändern“.
+tip.chrome = Öffnen Sie in Chrome Einstellungen > Leistung und schalten Sie den Arbeitsspeicher-Sparmodus ein. Tabs, die Sie länger nicht angesehen haben, ruhen dann und sind mit einem Klick wieder da.
+tip.edge = Öffnen Sie in Edge Einstellungen > System und Leistung > Leistung und lassen Sie Tabs schlafen. Mit einem Klick sind sie wieder da.
+tip.steam = Falls gerade ein Spiel geladen oder aktualisiert wird: In Steam können Sie unter Einstellungen > Downloads die Geschwindigkeit begrenzen.
+tip.linux = Wie viel Arbeitsspeicher und wie viele Prozessoren es benutzen darf, können Sie in der Datei .wslconfig in Ihrem Benutzerordner begrenzen.
+tip.close = Wenn Sie es gerade nicht brauchen, schließen Sie es und öffnen es später wieder.
+tip.efficiency = Unter Windows 11 können Sie es rücksichtsvoller machen: Öffnen Sie den Task-Manager, klicken Sie mit der rechten Maustaste darauf und wählen Sie „Effizienzmodus“. Falls es danach Probleme macht, starten Sie es neu, dann ist alles wie vorher.
+tip.startup = Falls es immer zusammen mit Windows startet, schalten Sie es unter Einstellungen > Apps > Autostart aus. Sie können es jederzeit wieder einschalten.
+tip.repair = Passiert das immer wieder, aktualisieren Sie es zuerst. Hilft das nicht, suchen Sie es unter Einstellungen > Apps > Installierte Apps und schauen unter „Erweiterte Optionen“ oder „Ändern“ nach „Reparieren“.
+tip.add_on = Ein anderes Programm hat es dort eingebaut. Aktualisieren Sie zuerst dieses Programm. Hilft das nicht, reparieren Sie es unter Einstellungen > Apps > Installierte Apps, oder entfernen Sie es, wenn Sie es nicht brauchen.
+tip.driver = Ein Treiber ist ein kleines Programm, das ein Gerät im Computer zum Laufen bringt. Schauen Sie, ob Windows Update einen neueren hat. Begannen die Hänger nach einem Treiber-Update, öffnen Sie das Gerät im Geräte-Manager und wählen „Vorheriger Treiber“.
+tip.nvidia = Installieren Sie den neuesten Grafiktreiber von der Website von NVIDIA und wählen Sie dabei die Neuinstallation.
+tip.amd = Installieren Sie den neuesten Treiber mit dem Erkennungsprogramm von AMD.
+tip.intel_graphics = Installieren Sie den neuesten Grafiktreiber von der Website von Intel.
+tip.intel_wifi = Installieren Sie den neuesten WLAN-Treiber von der Website von Intel.
+tip.disk = Ab und zu ist das in Ordnung. Passiert es oft, sichern Sie zuerst, was Ihnen wichtig ist. Öffnen Sie dann Einstellungen > System > Speicher > Erweiterte Speichereinstellungen > Datenträger und Volumes, wählen Sie bei dieser Festplatte „Eigenschaften“ und achten Sie auf eine Warnung (ältere Festplatten zeigen eventuell keine).
+tip.full_disk = Auch eine fast volle Festplatte ist langsam. Platz schaffen können Sie unter Einstellungen > System > Speicher.
+tip.memory = Schließen Sie Webseiten und Programme, die Sie nicht brauchen. Läuft der Computer seit Tagen, hilft auch ein Neustart.
+tip.network = Passiert das oft, ziehen Sie den Stecker des Routers, stecken ihn nach einem Moment wieder ein und versuchen es näher am Router.
+
+# Buttons.
+button.startup = Autostart öffnen
+button.search = Sucheinstellungen
+button.update = Update-Einstellungen
+button.storage = Speichereinstellungen
+button.settings = Einstellungen öffnen
+button.slow_down = Rücksichtsvoller machen
+button.slow_scan = Scan verlangsamen
+
+# Links to the makers' own pages. If you know the same page in your language, change the address too; it has to stay on
+# the maker's own site. If not, leave out the line with ".url" and say in the text that the page is in English.
+link.onedrive = Microsoft: OneDrive-Synchronisierung anhalten (Englisch)
+link.dropbox = Dropbox: Synchronisierung anhalten (Englisch)
+link.google_drive = Google: Drive-Synchronisierung anhalten
+link.google_drive.url = https://support.google.com/drive/answer/13470231?hl=de
+link.virus_scan = Microsoft: eine Überprüfung planen (Englisch)
+link.search = Microsoft: wie die Suche Dateien erfasst (Englisch)
+link.update = Microsoft: Updates aussetzen (Englisch)
+link.defrag = Microsoft: Laufwerke optimieren (Englisch)
+link.chrome = Google: Arbeitsspeicher-Sparmodus in Chrome
+link.chrome.url = https://support.google.com/chrome/answer/12929150?hl=de
+link.edge = Microsoft: schlafende Tabs in Edge (Englisch)
+link.steam = Steam: Download-Geschwindigkeit begrenzen (Englisch)
+link.linux = Microsoft: Einstellungen in .wslconfig (Englisch)
+link.efficiency = Microsoft: was der Effizienzmodus tut (Englisch)
+link.startup = Microsoft: Autostart verwalten (Englisch)
+link.faster = Microsoft: so wird der PC schneller (Englisch)
+link.repair = Microsoft: ein Programm reparieren (Englisch)
+link.driver = Microsoft: einen Treiber aktualisieren (Englisch)
+link.nvidia = NVIDIA: Treiber sauber neu installieren (Englisch)
+link.amd = AMD: das Erkennungsprogramm für Treiber (Englisch)
+link.intel_graphics = Intel: den Grafiktreiber installieren (Englisch)
+link.intel_wifi = Intel: den WLAN-Treiber installieren (Englisch)
+link.disk = Microsoft: was eine Warnung der Festplatte bedeutet (Englisch)
+link.wifi = Microsoft: WLAN-Probleme beheben (Englisch)
+
+
+# ------------------------------------------------------------ Names
+# These stand in the middle of a sentence. The program makes the first letter big where a sentence begins.
+
+name.whole_computer = der ganze Computer
+name.everything_else = alles andere
+name.disk = die Festplatte
+name.network = das Netzwerk
+name.memory = der Arbeitsspeicher
+name.windows_itself = Windows selbst
+name.not_seen = etwas Unbekanntes
+name.no_name = ein Programm ohne Namen
+name.add_on = das Add-on {file}
+name.add_on_no_name = ein Add-on
+name.input_method = die Eingabemethode {file}
+name.driver = der Treiber {file}
+name.driver_no_name = ein Hardwaretreiber
+# In lists of who did it.
+suspect.inside = {program} (im Inneren)
+suspect.disk = Die Festplatte selbst
+suspect.memory = Zu wenig Arbeitsspeicher
+suspect.network = Das Netzwerk
+
+# Parts of Windows, and programs. Leave out the ones that have the same name in your language.
+name.windows_sign_in = die Windows-Anmeldung
+name.windows_background_service = ein Windows-Hintergrunddienst
+name.windows_desktop = der Windows-Desktop
+name.file_explorer = der Datei-Explorer
+name.windows_sound = die Windows-Tonausgabe
+name.windows_text_input = die Windows-Texteingabe
+name.windows_start_menu = das Windows-Startmenü
+name.windows_search_box = das Windows-Suchfeld
+name.windows_printing = der Windows-Druckdienst
+name.task_manager = der Task-Manager
+name.windows_error_reporting = die Windows-Fehlerberichterstattung
+name.windows_compatibility_check = die Windows-Kompatibilitätsprüfung
+name.windows_restore_points = der Windows-Wiederherstellungsdienst
+name.windows_drive_optimizer = die Windows-Laufwerksoptimierung
+name.windows_security_scan = der Virenscan von Windows
+name.windows_security = die Windows-Sicherheit
+name.windows_search = die Windows-Suche
+name.linux_or_a_virtual_machine = Linux oder eine virtuelle Maschine
+name.linux_on_windows = Linux unter Windows
+name.virtual_machine = eine virtuelle Maschine
+name.edge_web_component = die Web-Komponente von Edge
+name.epic_games_launcher = der Epic Games Launcher
+name.nvidia_background_program = das NVIDIA-Hintergrundprogramm
+name.nvidia_app = die NVIDIA App
+
+# Drivers: small programs that make hardware work.
+name.nvidia_graphics_driver = der NVIDIA-Grafiktreiber
+name.nvidia_sound_driver = der NVIDIA-Audiotreiber
+name.amd_graphics_driver = der AMD-Grafiktreiber
+name.intel_graphics_driver = der Intel-Grafiktreiber
+name.intel_wi_fi_driver = der Intel-WLAN-Treiber
+name.realtek_wi_fi_driver = der Realtek-WLAN-Treiber
+name.realtek_network_driver = der Realtek-Netzwerktreiber
+name.realtek_sound_driver = der Realtek-Audiotreiber
+name.sound_driver = der Audiotreiber
+name.bluetooth_driver = der Bluetooth-Treiber
+name.intel_bluetooth_driver = der Intel-Bluetooth-Treiber
+name.usb_driver = der USB-Treiber
+name.disk_driver = der Festplattentreiber
+name.intel_disk_driver = der Intel-Festplattentreiber
+name.network_driver = der Netzwerktreiber
+name.windows_networking = der Netzwerkteil von Windows
+name.windows_graphics = der Grafikteil von Windows
+name.power_management_driver = der Treiber für die Energieverwaltung

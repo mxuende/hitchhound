@@ -8,6 +8,7 @@ plural = none
 decimal = .
 sentence_gap = no
 script_gap = yes
+capital_after_colon = no
 
 
 # ------------------------------------------------------------ 时间
