@@ -60,6 +60,18 @@ pub fn input_ago_ms() -> u64 {
     }
 }
 
+/// The same, but 0 while a program keeps the screen on: a film, a call, a game played with a controller. Somebody is
+/// watching then, although Windows sees no input.
+pub fn nobody_for_ms() -> u64 {
+    let mut state = 0u32;
+    let rc = unsafe { CallNtPowerInformation(SystemExecutionState, null(), 0, &mut state as *mut u32 as *mut _, 4) };
+    if rc == 0 && state & ES_DISPLAY_REQUIRED != 0 {
+        0
+    } else {
+        input_ago_ms()
+    }
+}
+
 pub fn why(code: u32) -> String {
     format!("{} ({code})", std::io::Error::from_raw_os_error(code as i32).to_string().split(" (os error").next().unwrap_or("").trim())
 }

@@ -2,7 +2,7 @@
 use crate::logic::{known_read, option, qpc_ms, read_stalls, ring_kb, verdict_json, Asked, MIN_MS};
 use lagcam_core::model::{Kind, Ns, Off, Stall, Sure, Tid, Trace, Verdict, Waker, Why};
 use lagcam_etl::{read_with, Known, Recording};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub struct Answer {
     pub verdict: Verdict,
@@ -60,6 +60,50 @@ pub fn answered(l: &Look, a: &Asked, asker: u32) -> Option<u64> {
     let end = events.filter(|e| e.kind == Kind::Wake { target: me, by: Waker::Thread(victim) }).map(|e| e.t).next();
     let end = end.map_or(a.to, |t| a.from + ((t - from) as u128 * l.r.qpc_freq as u128 / 1_000_000_000) as u64);
     (qpc_ms(end - a.from, l.r.qpc_freq) >= MIN_MS).then_some(end)
+}
+
+/// Takes our own questions out of the recording. A window that waits for the answer of another program wakes up for our
+/// empty message, answers and goes on waiting. Without this the wait would seem to end with us, and we would be the one
+/// it waited for (seen on real Windows). The processor counts as idle for that moment, which takes some 50 millionths.
+pub fn without_us(t: &mut Trace, asker: Tid) {
+    const SHORT: Ns = 2_000_000;
+    let mut poked: HashMap<Tid, usize> = HashMap::new(); // woken by us, not running yet: where
+    let mut up: HashMap<Tid, (usize, usize, usize)> = HashMap::new(); // running: woken where, running since where, answered where
+    let mut gone = HashSet::new();
+    for i in 0..t.events.len() {
+        match t.events[i].kind {
+            Kind::Wake { target, by: Waker::Thread(by) } if by == asker => drop(poked.insert(target, i)),
+            Kind::Wake { target, by } => {
+                poked.remove(&target); // somebody else woke it as well, and that counts
+                if let Waker::Thread(by) = by {
+                    match up.get_mut(&by) {
+                        Some(u) if target == asker => u.2 = i,
+                        Some(_) => drop(up.remove(&by)), // it did more than answer us
+                        None => {}
+                    }
+                }
+            }
+            Kind::Switch { cpu, prev, next, off, next_prio } => {
+                if let Some((woken, since, answered)) = up.remove(&prev) {
+                    // If it got no processor for long, that is no trace of ours but the freeze itself.
+                    let short = t.events[i].t - t.events[woken].t < SHORT;
+                    if let (true, Off::Wait(_), Kind::Switch { cpu: c, prev: before, off: why, next_prio: p, .. }) = (short, off, t.events[since].kind) {
+                        t.events[since].kind = Kind::Switch { cpu: c, prev: before, next: 0, off: why, next_prio: p };
+                        t.events[i].kind = Kind::Switch { cpu, prev: 0, next, off: Off::Runnable, next_prio };
+                        gone.extend([woken, answered]);
+                        gone.extend([(before, since), (next, i)].into_iter().filter(|x| x.0 == 0).map(|x| x.1));
+                    }
+                }
+                if let Some(woken) = poked.remove(&next) {
+                    up.insert(next, (woken, i, woken));
+                }
+            }
+            Kind::IoStart { tid, .. } | Kind::HardFault { tid, .. } => drop(up.remove(&tid)),
+            _ => {}
+        }
+    }
+    let mut i = 0;
+    t.events.retain(|_| (!gone.contains(&i), i += 1).0);
 }
 
 /// Whoever wants to run at the beginning of a freeze has wanted it since a little earlier: since then it stands still.
@@ -262,6 +306,42 @@ mod tests {
         assert_eq!(world(210, Some(211), 1_700), (None, 100), "answered at once, only we were held up");
         assert_eq!(world(150, Some(211), 1_700), (None, 200), "it was at work when we asked");
         assert_eq!(world(900, None, 1_000), (Some(1_000), 100), "nothing to be seen: believe the clock");
+    }
+
+    #[test]
+    fn our_questions_leave_no_trace() {
+        let e = |t: u64, kind: Kind| Event { t, kind };
+        let to = |prev: Tid, next: Tid, off: Off| Kind::Switch { cpu: 0, prev, next, off, next_prio: 8 };
+        let wake = |target: Tid, by: Tid| Kind::Wake { target, by: Waker::Thread(by) };
+        let wait = Off::Wait(Why::Object);
+        let clean = |events: Vec<Event>| {
+            let mut t = trace(events);
+            without_us(&mut t, 7);
+            t.events
+        };
+        // Thread 5 waits for 9. We (7) ask, it answers us and waits on, first on an idle processor, then instead of thread 3.
+        let begin = e(100, to(5, 0, wait));
+        let end = [e(9_000, wake(5, 9)), e(9_010, to(0, 5, Off::Runnable))];
+        let poke = [e(200, wake(5, 7)), e(210, to(0, 5, Off::Runnable)), e(220, wake(7, 5)), e(260, to(5, 0, wait))];
+        let mut all = vec![begin];
+        all.extend(poke);
+        all.extend(end);
+        assert_eq!(clean(all.clone()), [begin, end[0], end[1]]);
+        let busy = [e(200, wake(5, 7)), e(210, to(3, 5, wait)), e(260, to(5, 3, wait))];
+        assert_eq!(clean([&[begin], &busy[..], &end].concat()), [begin, e(210, to(3, 0, wait)), e(260, to(0, 3, Off::Runnable)), end[0], end[1]]);
+        // What must stay: it was woken by the other one as well, it did more than answer, it worked for long, it was thrown off.
+        for (at, extra) in [(1, e(205, wake(5, 9))), (3, e(250, wake(11, 5)))] {
+            let mut real = all.clone();
+            real.insert(at + 1, extra);
+            real.sort_by_key(|e| e.t);
+            assert_eq!(clean(real.clone()), real);
+        }
+        let long = [begin, poke[0], poke[1], e(3_000_000, to(5, 0, wait))];
+        assert_eq!(clean(long.to_vec()), long);
+        let starved = [begin, poke[0], e(700_000_000, to(3, 5, Off::Runnable)), e(700_000_050, to(5, 0, wait))];
+        assert_eq!(clean(starved.to_vec()), starved);
+        let thrown = [begin, poke[0], poke[1], e(260, to(5, 3, Off::Runnable))];
+        assert_eq!(clean(thrown.to_vec()), thrown);
     }
 
     #[test]

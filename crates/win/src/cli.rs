@@ -86,7 +86,7 @@ fn alone() -> Result<Handle, String> {
     Ok(m)
 }
 
-/// Runs in the helper process started by `hub`: file, lost events, size of the ring, time, then one word per freeze,
+/// Runs in the helper process started by `hub`: file, lost events, size of the ring, time, our asking thread, then one word per freeze,
 /// `pid:tid:from:to:desktop:asker:name`.
 /// J lines go to the log, H lines to the history.
 fn analyze(args: &[String]) -> Result<Vec<String>, String> {
@@ -101,12 +101,12 @@ fn analyze(args: &[String]) -> Result<Vec<String>, String> {
     let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
     let size = bytes.len();
     step();
-    let r = explain::open(&bytes, &known, lost, args.get(3).and_then(|s| s.parse().ok()))?;
+    let mut r = explain::open(&bytes, &known, lost, args.get(3).and_then(|s| s.parse().ok()))?;
     drop(bytes);
     step();
     let mut out = Vec::new();
-    let mut all = Vec::new();
-    for (n, spec) in args.iter().skip(5).enumerate() {
+    let mut asked = Vec::new();
+    for (n, spec) in args.iter().skip(6).enumerate() {
         let f: Vec<&str> = spec.splitn(7, ':').collect();
         let num = |i: usize| f.get(i).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
         let mut a = Asked { pid: num(0) as u32, tid: num(1) as u32, from: num(2), to: num(3) };
@@ -122,9 +122,15 @@ fn analyze(args: &[String]) -> Result<Vec<String>, String> {
             };
             a.to = to;
         }
+        asked.push((n, desktop, f.get(6).unwrap_or(&"").to_string(), a));
+    }
+    if let Some(asker) = args.get(5).and_then(|s| s.parse().ok()).filter(|t| *t != 0) {
+        explain::without_us(&mut r.r.trace, asker); // `answered` needed them, nobody else may see them
+    }
+    let mut all = Vec::new();
+    for (n, desktop, name, a) in asked {
         let x = explain::answer(&r, &a);
-        let ms = began.elapsed().as_millis();
-        all.push(explain::Told { n, desktop, name: f.get(6).unwrap_or(&"").to_string(), a, x, ms });
+        all.push(explain::Told { n, desktop, name, a, x, ms: began.elapsed().as_millis() });
     }
     let parent = tables::parent();
     for t in &all {
