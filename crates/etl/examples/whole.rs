@@ -22,7 +22,7 @@ mod windows {
     use std::ffi::c_void;
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Child, ChildStdin, Command, Stdio};
-    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering::Relaxed};
+    use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering::Relaxed};
     use std::sync::mpsc::{channel, Receiver};
     use std::sync::OnceLock;
     use std::time::{Duration, Instant};
@@ -103,6 +103,7 @@ mod windows {
         fn SetCursorPos(x: i32, y: i32) -> i32;
         fn SetWindowPos(h: isize, after: isize, x: i32, y: i32, w: i32, height: i32, flags: u32) -> i32;
         fn SetForegroundWindow(h: isize) -> i32;
+        fn keybd_event(key: u8, scan: u8, flags: u32, extra: usize);
         fn PeekMessageW(msg: *mut [u64; 6], window: isize, first: u32, last: u32, remove: u32) -> i32;
         fn GetForegroundWindow() -> isize;
         fn GetWindowThreadProcessId(h: isize, pid: *mut u32) -> u32;
@@ -159,6 +160,9 @@ mod windows {
         compute(ms);
         std::hint::black_box(ms);
     }
+    /// Nobody moves the mouse at the moment.
+    static QUIET: AtomicBool = AtomicBool::new(false);
+
     /// Moves the mouse a little to the side.
     fn nudge(x: i32) {
         let m = Mouse { kind: 0, x, y: 0, data: 0, flags: 1, time: 0, extra: 0 };
@@ -166,30 +170,42 @@ mod windows {
     }
 
     /// Windows lets only the one that made the last input change the window in front, and Windows 11 sometimes shows a window of
-    /// its own ("Microsoft account") that does not give way. So: a click on our own window, above all others, read by the
-    /// thread of the window; then as one input queue with the one in front. (Found out by exam/rough.)
+    /// its own ("Microsoft account") that does not give way at once. All ways one after the other, as in exam/rough.
     fn to_front(h: isize) {
-        for _ in 0..12 {
+        for i in 0..12 {
             unsafe {
                 let other = GetForegroundWindow();
                 if other == h {
                     return;
                 }
-                nudge(0);
+                let (me, them) = (GetCurrentThreadId(), GetWindowThreadProcessId(other, std::ptr::null_mut()));
                 // above all others, without moving it (1 | 2) but shown (0x40)
                 SetWindowPos(h, -1, 0, 0, 0, 0, 0x43);
-                SetCursorPos(200, 250);
-                for flags in [2, 4] {
-                    SendInput(1, &Mouse { kind: 0, x: 0, y: 0, data: 0, flags, time: 0, extra: 0 }, size_of::<Mouse>() as i32);
-                }
-                let (me, them) = (GetCurrentThreadId(), GetWindowThreadProcessId(other, std::ptr::null_mut()));
-                if them != 0 && them != me {
-                    AttachThreadInput(me, them, 1);
-                    BringWindowToTop(h);
-                    SetForegroundWindow(h);
-                    AttachThreadInput(me, them, 0);
+                match i % 4 {
+                    // a click into our own window
+                    0 => {
+                        SetCursorPos(200, 250);
+                        for flags in [2, 4] {
+                            SendInput(1, &Mouse { kind: 0, x: 0, y: 0, data: 0, flags, time: 0, extra: 0 }, size_of::<Mouse>() as i32);
+                        }
+                    }
+                    1 if them != 0 && them != me => {
+                        AttachThreadInput(me, them, 1);
+                        BringWindowToTop(h);
+                        SetForegroundWindow(h);
+                        AttachThreadInput(me, them, 0);
+                    }
+                    2 if other != 0 && i > 4 => {
+                        ShowWindowAsync(other, 6);
+                    }
+                    // a key without a meaning
+                    _ => {
+                        keybd_event(0xe8, 0, 0, 0);
+                        keybd_event(0xe8, 0, 2, 0);
+                    }
                 }
                 SetForegroundWindow(h);
+                // The click has to be read by this very thread.
                 let mut m = [0; 6];
                 while PeekMessageW(&mut m, 0, 0, 0, 1) != 0 {
                     DispatchMessageW(&m);
@@ -446,7 +462,9 @@ mod windows {
             Frozen { p, window: n[0] as isize, tid: n[1] as u32, pid: n[2] as u32 }
         }
         fn to_front(&self) -> bool {
-            (0..4).any(|i| {
+            (0..4).any(|_| {
+                QUIET.store(true, Relaxed); // the one that moves the mouse would be the one with the last input
+                std::thread::sleep(Duration::from_millis(100));
                 unsafe { PostMessageW(self.window, 0x8003, 0, 0) };
                 let there = || unsafe { GetForegroundWindow() } == self.window;
                 let until = Instant::now() + Duration::from_millis(1500);
@@ -454,11 +472,9 @@ mod windows {
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 if !there() {
-                    println!("{} is in front{}", front(), if i > 0 { ", puts it away" } else { "" });
-                    if i > 0 {
-                        unsafe { ShowWindowAsync(GetForegroundWindow(), 6) };
-                    }
+                    println!("{} is in front", front());
                 }
+                QUIET.store(false, Relaxed);
                 there()
             })
         }
@@ -577,7 +593,9 @@ mod windows {
         std::thread::spawn(|| {
             unsafe { SetThreadPriority(GetCurrentThread(), 15) };
             for x in [3, -3].into_iter().cycle() {
-                nudge(x);
+                if !QUIET.load(Relaxed) {
+                    nudge(x);
+                }
                 std::thread::sleep(Duration::from_millis(80));
             }
         });
