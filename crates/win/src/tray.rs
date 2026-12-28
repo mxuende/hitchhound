@@ -234,6 +234,7 @@ pub fn say(text: &str) {
 
 /// Writes the page and opens it in the user's browser. `at` = a place on the page.
 fn open_page(at: &str) {
+    note::close(); // the page says the same and more, and must not lie under it
     let Some(lang) = with(|a| a.settings.lang) else { return };
     let page = page::render(&Report { history: &history(), now: local_now(), lang });
     let file = my_data_folder().join(PAGE);
@@ -272,12 +273,13 @@ const REST_MS: u64 = 2_000;
 fn show_note(hwnd: HWND, h: Hiccup, lang: Lang, asked: bool) {
     let hwnd = hwnd as isize;
     let _ = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
-        if !asked && !a_good_moment() {
-            return; // it is in the list anyway
-        }
-        let mut n = note_for(&h, lang, &[Act::OpenSettings("")]);
-        n.asked |= asked;
-        let c = note::show(&n, lang);
+        let c = if asked || a_good_moment() {
+            let mut n = note_for(&h, lang, &[Act::OpenSettings("")]);
+            n.asked |= asked;
+            note::show(&n, lang)
+        } else {
+            Choice::NotShown // it is in the list anyway
+        };
         CHOICES.lock().unwrap_or_else(|e| e.into_inner()).push((c, words::mute_key(&h)));
         unsafe { PostMessageW(hwnd as HWND, WM_CHOICE, 0, 0) };
     });
@@ -333,6 +335,8 @@ fn chosen() {
             Choice::OpenAdvice => open_page("advice"),
             Choice::Act(Act::OpenSettings(address)) => setup::open(address),
             Choice::Mute => change(|s| s.muted.push(key)),
+            // Nobody saw it, so it does not count as one of today's three, nor as "said already".
+            Choice::NotShown => change(|s| s.notes.shown.retain(|k| *k != key)),
             _ => {}
         }
     }

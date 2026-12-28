@@ -752,7 +752,10 @@ impl Watch {
         let pace = self.hub.s.pace.load(Relaxed);
         // Memory is back, but the recording that waits is not saved yet: that is a matter of a second.
         let soon = self.held.is_some() && !self.shortage.short(awake_clock_ms());
-        let no = if soon || !may_overlap(self.hub.s.busy.load(Relaxed), waits) { Err(No::Later) } else { self.limits.allow(awake_clock_ms(), longest, waits, pace) };
+        let short = self.shortage.short(awake_clock_ms());
+        // To stop the recording costs nothing, whoever is still at work.
+        let holds = short && self.held.is_none() && !self.limits.off;
+        let no = if soon || !holds && !may_overlap(self.hub.s.busy.load(Relaxed), waits, short) { Err(No::Later) } else { self.limits.allow(awake_clock_ms(), longest, waits, pace) };
         match no {
             Ok(()) => {
                 let found = std::mem::take(&mut self.waiting);

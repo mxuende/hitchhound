@@ -184,7 +184,17 @@ Start-Sleep 3
 Check 'first-freeze' (Test-Path "$data\history.txt") "history=$(if (Test-Path "$data\history.txt") { (Get-Content "$data\history.txt" | Measure-Object -Line).Lines }) note=$([bool]$note)"
 Stop-Process $f -Force -ErrorAction SilentlyContinue
 Get-Content "$data\history.txt" -ErrorAction SilentlyContinue | ForEach-Object { Say "history: $_" }
-Check 'note-by-itself' ([bool]$note -or $quiet -eq 6) "note=$([bool]$note) windows_says=$quiet"
+if (!$note -and $quiet -eq 6) {
+  # Windows keeps the first hour of a new account quiet, and so do we. Three hours later by its clock:
+  Stop-Service w32time -Force -ErrorAction SilentlyContinue; Set-Date (Get-Date).AddHours(3) | Out-Null; Start-Sleep 5
+  [void][U]::SHQueryUserNotificationState([ref]$quiet); $before = [U]::All()
+  $f = Start-Process $Freeze -ArgumentList '--ms', '3000', '--every', '15000', '--count', '1', '--input' -PassThru
+  $note = Await $before 'HitchhoundNote' 60
+  Start-Sleep 1; Picture 'note-by-itself'
+  if ($note) { Say "STEP the note by itself: $(Words $note.h)" }
+  Stop-Process $f -Force -ErrorAction SilentlyContinue; Set-Date (Get-Date).AddHours(-3) | Out-Null
+}
+Check 'note-by-itself' ([bool]$note) "note=$([bool]$note) windows_says=$quiet"
 # The menu of our icon, first line: show the last one again.
 $before = [U]::All(); [void][U]::SetCursorPos(500, 300)
 [void][U]::PostMessageW((Ours), 0x8003, [IntPtr]::Zero, [IntPtr]0x205); Start-Sleep 1; Picture 'menu'
@@ -193,8 +203,10 @@ $note = Await $before 'HitchhoundNote' 8
 Start-Sleep 1; Picture 'note-from-the-menu'
 Check 'note-from-the-menu' ([bool]$note) "$(if ($note) { $note.text; Words $note.h })"
 
-$r = Walk 'started-again' "$down\Hitchhound.exe"
+$noted = [bool]$note; $r = Walk 'started-again' "$down\Hitchhound.exe"
+$covered = @([U]::All() | Where-Object { $_ -match 'HitchhoundNote' }).Count
 Check 'started-again-shows-the-page' ($r.page -and !$r.box) "question=$($r.box) seconds=$([int]$r.s)"
+Check 'the-page-closes-the-note' ($covered -eq 0 -and $noted) "a note was there before=$([bool]$noted), over the page=$covered"
 
 Copy-Item $Newer "$down\Hitchhound (1).exe"
 $r = Walk 'newer' "$down\Hitchhound (1).exe"

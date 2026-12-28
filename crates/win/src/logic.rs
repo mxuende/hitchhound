@@ -347,8 +347,9 @@ pub fn age_ms(born: u64, now: u64) -> Option<u64> {
 
 /// Usually one look after the other. But a helper can wait for a crowded disk for many seconds, and the recording holds no more than
 /// about ten: then the next one is saved meanwhile, or everything behind the slow one is lost (seen: 110 s, seven freezes).
-pub fn may_overlap(busy: u64, waits_ms: u64) -> bool {
-    busy == 0 || busy < 3 && waits_ms >= 2_000
+/// Not when memory is short: every helper takes 24 to 82 MB.
+pub fn may_overlap(busy: u64, waits_ms: u64, short: bool) -> bool {
+    busy == 0 || busy < 3 && waits_ms >= 2_000 && !short
 }
 
 /// A look costs one 24 MB file and a tenth of a second of work, so it has a price: one per 5 s, of which three may come
@@ -422,7 +423,8 @@ impl Limits {
             return Err(No::Later);
         }
         // The ring would not hold the freeze until then, so there is no use in waiting. One that is much worse is looked at all the same.
-        if now_ms < self.rest.0 && (self.short || took_ms < (4 * self.rest.1).max(2_000)) {
+        // But what it writes is added to the rest (see `burden`), and a debt of a minute is the limit.
+        if now_ms < self.rest.0 && (self.short || took_ms < (4 * self.rest.1).max(2_000) || self.rest.0 - now_ms > 60_000) {
             return Err(No::Never(if self.short { NO_MEMORY } else { SLOW_DISK }));
         }
         if took_ms < self.need_ms() {
@@ -433,7 +435,7 @@ impl Limits {
         }
         self.looks.push_back(now_ms);
         self.full = self.full.max(now_ms) + LOOK_EVERY_MS;
-        self.rest = (0, took_ms);
+        self.rest.1 = took_ms;
         Ok(())
     }
 
@@ -442,9 +444,13 @@ impl Limits {
     /// measured on four computers, 16 minutes together for each way: 0 freezes without us, 14 with the usual looks, 5 with one look in
     /// 20 s. So one look tells the cause, and there is no other until memory is back; where it never comes back, one in ten minutes.
     pub fn burden(&mut self, now_ms: u64, save_ms: u64, short: bool) {
-        let rest = if short { 600_000 } else { (10 * save_ms).min(60_000) };
-        if rest > LOOK_EVERY_MS && !self.off {
-            (self.rest.0, self.short) = (now_ms + rest, short);
+        if self.off {
+            return;
+        }
+        if short {
+            (self.rest.0, self.short) = (now_ms + 600_000, true);
+        } else if 10 * save_ms > LOOK_EVERY_MS {
+            (self.rest.0, self.short) = (self.rest.0.max(now_ms) + 10 * save_ms, false);
         }
     }
 
@@ -1191,7 +1197,23 @@ mod tests {
 
     #[test]
     fn a_slow_helper_does_not_hold_up_the_rest() {
-        assert!(may_overlap(0, 0) && !may_overlap(1, 1_999) && may_overlap(1, 2_000) && may_overlap(2, 2_000) && !may_overlap(3, 60_000));
+        assert!(may_overlap(0, 0, true) && !may_overlap(1, 1_999, false) && !may_overlap(1, 2_000, true) && may_overlap(2, 2_000, false) && !may_overlap(3, 60_000, false));
+    }
+
+    #[test]
+    fn never_more_than_a_tenth_of_the_time_writing() {
+        // An hour of freezes, each much longer than the last, on a disk that needs 1, 3 or 12 s for our 24 MB.
+        for save in [1_000, 3_000, 12_000] {
+            let (mut l, mut now, mut wrote, mut looks, mut took) = (Limits::default(), 0, 0, 0, 2_000);
+            while now < 3_600_000 {
+                now += 1_000;
+                if l.allow(now, took, 2_000, 0).is_ok() {
+                    (now, wrote, looks, took) = (now + save, wrote + save, looks + 1, 4 * took.min(1 << 50));
+                    l.burden(now, save, false);
+                }
+            }
+            assert!(10 * wrote <= now + 60_000 + 20 * save && looks >= 20, "{save}: {wrote} of {now}, {looks} looks");
+        }
     }
 
     #[test]

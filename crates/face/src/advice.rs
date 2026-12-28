@@ -31,9 +31,11 @@ pub const LATER: &[(Act, &str, &str)] = &[
 
 /// Best step first, at most three. Empty when we are not sure or know nothing that is safe and documented.
 pub fn advice(h: &Hiccup, lang: Lang) -> Vec<Advice> {
+    // Whom to close, update or switch off: "it" could be the wrong one of two.
+    let whom = names::program(if let Culprit::Program { name, .. } = &h.verdict.culprit { name } else { &h.victim }, lang);
     let tip = |link: &str, act: Option<Act>, key: &str| {
         let link = format!("link.{link}");
-        Advice { text: text(lang, key).to_string(), source: text(lang, &link), url: text(lang, &(link + ".url")), act }
+        Advice { text: text(lang, key).replace("{program}", &whom), source: text(lang, &link), url: text(lang, &(link + ".url")), act }
     };
     if words::sure(h) == Sure::Unsure {
         return vec![];
@@ -135,6 +137,7 @@ mod tests {
                 let said: std::collections::BTreeSet<_> = tips.iter().map(|t| t.source).collect();
                 assert_eq!(said.len(), tips.len(), "{said:?}");
                 for t in tips {
+                    assert!(!t.text.contains('{'), "{}", t.text);
                     assert!(t.url.starts_with("https://") && t.url.is_ascii() && !t.source.is_empty());
                     let vendor = ["microsoft.com", "google.com", "dropbox.com", "steampowered.com", "nvidia.custhelp.com", "amd.com", "intel.com"];
                     let host = t.url[8..].split('/').next().unwrap();
@@ -150,6 +153,13 @@ mod tests {
             }
         }
         assert!(urls.len() > 10, "{urls:?}");
+    }
+
+    #[test]
+    fn says_whom_to_close_and_whom_to_update() {
+        let say = |h: &Hiccup| advice(h, Lang::find("en").unwrap()).into_iter().map(|t| t.text).collect::<Vec<_>>().join(" ");
+        assert!(say(&hiccup("notes.exe", program("backup.exe"), How::TookProcessor, Sure::Certain, &[])).starts_with("If you do not need backup right now"));
+        assert!(say(&hiccup("notes.exe", Culprit::Itself, How::OwnWork, Sure::Certain, &[])).contains("update notes first"));
     }
 
     #[test]
