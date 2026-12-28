@@ -196,7 +196,6 @@ Not broken on purpose yet: the dead network drive, screens, power plans, called-
 ## Open
 * ❌ Ten freezes in a row: the later answers take up to 4.9 s, 2 s wanted. A limit on how often we look, on purpose.
 * ❌ After the clock jumps by an hour an answer took up to 3.7 s: Windows starts overdue jobs, and our recording waits for the disk. The same with 300 more programs, once (2.4 s).
-* ❌ Made-up worlds: a file whose last pieces are missing gave three wrong names. Real files know how many pieces they should have; the reader does not compare yet.
 * ❌ Made-up worlds: a few seeds are wrong if one kind of event is missing altogether without a word, for example everything about drivers. We have not seen Windows do that.
 * 🔧 Handles after user switches: now and then 4 more (2025, ARM), not at every switch. Nothing grew in five hours without switches.
 
@@ -206,3 +205,4 @@ Repaired since the last full run, and repeated:
 * ✅ The second process of a killed program ended the recording of the next one: now 0 of 40 (same run, 2022).
 * ✅ Killed and then removed: nothing stays (three systems, "Days" above).
 * ✅ Made-up worlds: if the ring had written over the beginning, "a system thread writes for somebody else" was called a slow disk (2 seeds). Both are right or "not sure" with 2195e48.
+* ✅ Made-up worlds: a file whose last pieces were missing gave three wrong names. The reader now compares with the number in the head of the file (e629459), all three are "not sure". That number was right in 12 of 12 real files, also in a ring that had gone round.
