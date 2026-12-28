@@ -403,17 +403,21 @@ fn culprit(o: Orders) -> Result<Play, String> {
                     sleep_until(from);
                     let (exe, words) = (exe.clone(), format!("eat {} {more} {to}", o.memory_cap_mb));
                     let eater = std::thread::spawn(move || run_program(&exe, &words, 0, 40_000));
-                    let (mut least, mut promised) = (u64::MAX, u64::MAX);
+                    let (mut least, mut promised, mut short, mut last) = (u64::MAX, u64::MAX, 0, qpc());
                     while !eater.is_finished() {
-                        least = least.min(memory_mb().1);
+                        let left = memory_mb().1;
+                        least = least.min(left);
                         promised = promised.min(promised_mb());
                         sleep_ms(50);
+                        let now = qpc();
+                        short += if left < 100 { now - last } else { 0 };
+                        last = now;
                     }
                     let gone = ms(used - qpc());
                     let pid = eater.join().ok().flatten();
                     println!("{}", Json::obj([("children", Json::Arr(pid.iter().map(|p| i64::from(*p).into()).collect()))]));
                     let (all, free) = memory_mb();
-                    note(&format!("eater {} left {least} of {all} MB free ({promised} MB with the swap file) and was gone {gone:.0} ms before the freeze, then {free} MB free", i + 1));
+                    note(&format!("eater {} left {least} of {all} MB free ({promised} MB with the swap file), under 100 MB for {:.0} ms, and was gone {gone:.0} ms before the freeze, then {free} MB free", i + 1, ms(short)));
                 }
             })
         }

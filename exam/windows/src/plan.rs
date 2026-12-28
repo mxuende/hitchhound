@@ -17,7 +17,8 @@ pub const REST_MS: u32 = 62_000;
 /// longer ago than `REST_MS`: LagCam may have looked at such a standstill, and then it rests.
 pub fn eaten_ms(n: usize) -> [u32; 3] {
     let end = if n % 2 == 0 { 13_000 } else { REST_MS + 4_000 };
-    [end + 23_000, end + 7_000, end]
+    // The first time the disk needs longer: what is sent to it was never written before.
+    [end + 31_000, end + 15_000, end]
 }
 /// A silence of the victim this long is written down, and voids the round if the culprit was silent.
 pub const STALL_MS: f64 = 100.0;
