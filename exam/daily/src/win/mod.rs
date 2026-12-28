@@ -18,6 +18,7 @@ pub fn run(args: &[String]) -> i32 {
     let number = |n: &str, or: u64| option(n).and_then(|v| v.parse().ok()).unwrap_or(or);
     let word = |i: usize| args.get(i).cloned().unwrap_or_default();
     fault::guard();
+    sys::keep_our_output();
     match args.first().map(String::as_str) {
         Some("chains") => return fault::chains(&word(1)),
         Some("act") => act::run(&args[1..]),

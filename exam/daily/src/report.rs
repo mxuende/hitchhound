@@ -127,7 +127,7 @@ impl Day {
                 }
             }
             if self.off.iter().any(|o| s.from > o.0 + 3_000.0 && s.to < o.1 - 1_000.0) {
-                out.push(format!("spoke while paused: at {at}"));
+                out.push(format!("spoke while paused: at {at} about {} for {:.0} ms: {who} {:?}, said {:.0} ms after, held {:.0} ms", s.hiccup.victim, s.to - s.from, s.hiccup.verdict.sure, s.after_ms, s.held_ms));
             }
         }
         // Real notes: only after a freeze that somebody felt, at most three a day, never in the way.
@@ -153,7 +153,8 @@ impl Day {
         }
         // Flat: the lowest value of the last third of its life like that of the first. What is only used for a moment, during
         // a look, comes and goes; what is lost never comes back, so it lifts the lowest value too.
-        for w in self.weight.iter().filter(|w| w.len() >= 9) {
+        // The very first weighing is of a program that has just begun.
+        for w in self.weight.iter().filter_map(|w| w.get(1..)).filter(|w| w.len() >= 9) {
             let third = w.len() / 3;
             let lowest = |f: &dyn Fn(&Weight) -> u64, part: &[Weight]| part.iter().map(f).min().unwrap_or(0);
             for (what, f, more) in [("memory in KB", (|w: &Weight| w.private_kb) as fn(&Weight) -> u64, 1_500), ("handles", |w: &Weight| w.handles.into(), 15), ("windows and drawings", |w: &Weight| w.drawings.into(), 10)] {

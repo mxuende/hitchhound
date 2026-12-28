@@ -113,6 +113,15 @@ pub fn start(line: &str, dir: &Path, flags: u32) -> Result<Child, String> {
         .map_err(|e| format!("{line}: {e}"))
 }
 
+/// Whoever reads our output waits until everybody who holds it has ended. Without this, an Explorer that we started would hold
+/// it, and the job would never end.
+pub fn keep_our_output() {
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
+    for h in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        unsafe { SetHandleInformation(GetStdHandle(h), HANDLE_FLAG_INHERIT, 0) };
+    }
+}
+
 /// Runs Windows PowerShell and returns what it said.
 pub fn ps(script: &str) -> String {
     let o = Command::new("powershell.exe").args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script]).creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null()).output();

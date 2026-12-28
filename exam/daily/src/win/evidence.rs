@@ -367,7 +367,9 @@ fn table(buffer: &mut Vec<u64>, tid: u32) -> Option<Table> {
         let pid = i64_at(p + 0x50)? as u32;
         let (len, name_at) = (u32_at(p + 0x38)? as usize & 0xFFFF, (i64_at(p + 0x40)? as usize).wrapping_sub(base));
         let name = bytes.get(name_at..name_at.wrapping_add(len)).map(|b| String::from_utf16_lossy(&b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>())).unwrap_or_default();
-        t.programs.insert(pid, (name.to_lowercase(), i64_at(p + 0x28)? + i64_at(p + 0x30)?, i64_at(p + 0xE8)? + i64_at(p + 0xF0)?));
+        // The full table gives the whole path, the plain one the file name.
+        let name = name.rsplit('\\').next().unwrap_or_default().to_lowercase();
+        t.programs.insert(pid, (name, i64_at(p + 0x28)? + i64_at(p + 0x30)?, i64_at(p + 0xE8)? + i64_at(p + 0xF0)?));
         for i in 0..threads {
             let q = p + 0x100 + i * size;
             if i64_at(q + 0x30)? as u32 == tid {

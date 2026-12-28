@@ -32,8 +32,11 @@ pub struct Evidence {
     pub blocker: Option<String>,
     /// Free memory as a share of all, and promised memory as a share of the limit, at the worst moment.
     pub memory: Option<(f64, f64)>,
-    /// Processor time of the frozen program, all its threads, as a share of the silence.
+    /// Processor time of the frozen program, all its threads, as a share of the silence. Programs of the same name together: a
+    /// folder window may wait for the other explorer.exe.
     pub own: f64,
+    /// The same for this one program alone, counted by the processor.
+    pub program: f64,
     /// Share of the looks that found the thread waiting inside Windows for a file or a disk, not for another program.
     pub io: f64,
     /// How much of all processors was in use, 0 to 1.
@@ -54,7 +57,7 @@ impl Evidence {
         if both > 0.0 {
             (self.ready, self.waited) = ((1.0 - thread) * self.ready / both, (1.0 - thread) * self.waited / both);
         }
-        (self.ran, self.own, self.exact) = (thread, program, true);
+        (self.ran, self.program, self.own, self.exact) = (thread, program, program.max(self.own), true);
         self.text = format!("counted: it ran {:.0}%, its program {:.0}% of the silence; {}", thread * 100.0, program * 100.0, self.text);
     }
 }
@@ -274,7 +277,7 @@ pub fn guess(e: &Evidence, victim: &str) -> Vec<String> {
         };
     }
     // The window waited for the other threads of its own program, and they computed.
-    if e.exact && e.own >= 0.6 && e.ready < 0.2 && e.io < 0.2 && !others_hold_it {
+    if e.exact && e.program >= 0.6 && e.ready < 0.2 && e.io < 0.2 && !others_hold_it {
         return vec!["itself".into()];
     }
     match &e.blocker {
@@ -535,6 +538,14 @@ mod tests {
         assert!((e.ready - 0.2).abs() < 1e-9 && (e.waited - 0.2).abs() < 1e-9);
         e.count(0.4, 0.4);
         assert!(guess(&e, "x.exe").is_empty());
+        // The other explorer.exe computed: nothing refutes "itself".
+        let mut e = Evidence { waited: 1.0, own: 0.9, ..Evidence::default() };
+        e.count(0.0, 0.02);
+        let mut s = line("itself", "", "Certain", 1000, 1600);
+        s.hiccup.verdict.how = How::OwnWork;
+        assert_eq!(natural(&e, &s, "x.exe"), Mark::Unexplained);
+        e.own = 0.02;
+        assert_eq!(natural(&e, &s, "x.exe"), Mark::Refuted);
         // Its other threads computed while the window waited for them; not if another program held it up.
         let mut e = Evidence { waited: 1.0, ..Evidence::default() };
         e.count(0.05, 0.8);
