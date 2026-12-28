@@ -311,7 +311,7 @@ pub fn told(x: &Silence, all: &[Said]) -> f64 {
 
 /// The reasons in the log for not looking that are our program's own restraint.
 pub fn restraint(why: &str) -> bool {
-    why.starts_with("seen, not looked into: ") || why.contains("looked often in the past hour") || why.contains("looked 30 times in the past hour")
+    why.starts_with("seen, not looked into: ") || why == "the computer just woke up"
 }
 
 /// The verdict that counts: every one would be told, so a bad one counts even beside a good one.
@@ -380,7 +380,7 @@ mod tests {
             }
         }
         assert!(!why.is_empty() && why.iter().all(|w| restraint(w)), "{why:?}");
-        assert!(!restraint("the computer just woke up") && !restraint("not the window in front") && !restraint("never seen"));
+        assert!(!restraint("shorter than 200 ms") && !restraint("not the window in front") && !restraint("never seen"));
     }
     #[test]
     fn how_much_of_a_freeze_is_told() {
