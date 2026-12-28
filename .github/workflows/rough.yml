@@ -90,8 +90,9 @@ jobs:
           rustc -vV | grep host
           mkdir -p out
           cargo build --release --locked --manifest-path crates/win/Cargo.toml
+          cargo build --release --locked --manifest-path crates/win/Cargo.toml --example handles
           cargo build --release --locked --manifest-path exam/rough/Cargo.toml
-          cp target/release/lagcam.exe exam/rough/target/release/rough.exe out/
+          cp target/release/lagcam.exe target/release/examples/handles.exe exam/rough/target/release/rough.exe out/
           ls -l out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

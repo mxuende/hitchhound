@@ -459,6 +459,7 @@ impl Watch {
             // why it did not dare; the engine's author needs this
             let l = self.answer(t, 0).unwrap_or_default();
             let part = |k: &str| l.find(&format!("\"{k}\":[")).map_or("", |a| &l[a..a + l[a..].find(']').unwrap_or(0)]).to_string();
+            println!("  why unsure: {}", value(&l, "", "why").unwrap_or_default().chars().take(300).collect::<String>());
             println!("  unsure {what}, truth {}: {} {} complete={} {} {}", t.who, value(&l, "", "culprit").unwrap_or_default(), value(&l, "\"culprit\":", "name").unwrap_or_default(), value(&l, "", "complete").unwrap_or_default(), part("chain").chars().take(260).collect::<String>(), part("shares").chars().take(260).collect::<String>());
         }
         sum.add(&s, what);

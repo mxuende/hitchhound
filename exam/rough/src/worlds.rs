@@ -24,6 +24,15 @@ pub fn to_etl(t: &Trace, buffer: usize, extra: &dyn Fn(&mut builder::Buf)) -> (V
     let mut begun: HashMap<u64, (u64, Tid, u32, bool, u64)> = HashMap::new();
     let mut files: HashMap<Str, u64> = HashMap::new();
     let ts = |ns: Ns| 10_000 + ns / TICK;
+    let net = t.strings.iter().position(|s| s == "tcpip.sys").unwrap_or(0) as u64;
+    // the list at the beginning of a recording, and every start during it
+    let mut starts: Vec<(Ns, Pid)> = t.started.iter().map(|(p, at)| (*at, *p)).collect();
+    starts.sort();
+    for (at, pid) in starts {
+        let name = t.processes.get(&pid).map_or(String::new(), |p| p.name.clone());
+        let (now, opcode) = if at == 0 { (10_000, 3) } else { (ts(at), 1) };
+        all[0].push(Box::new(move |b| b.process(now, opcode, pid, 4, &name, &name)));
+    }
     for ev in &t.events {
         let now = ts(ev.t);
         match ev.kind {
@@ -53,11 +62,17 @@ pub fn to_etl(t: &Trace, buffer: usize, extra: &dyn Fn(&mut builder::Buf)) -> (V
                     _ => None,
                 };
                 let c = cpu.unwrap_or(target as usize) % n;
+                // Windows notes data that has arrived and for which program, then wakes who waited for it.
+                if by == Waker::Network {
+                    let pid = t.threads.get(&target).map_or(0, |x| x.pid);
+                    all[c].push(Box::new(move |b| b.received(now, false, pid)));
+                }
                 all[c].push(Box::new(move |b| b.ready(now, target, cpu.is_none() as u8)));
                 let routine = match by {
                     _ if cpu.is_some() => None,
                     Waker::Timer => Some((69, CORE + 0x1000)),
                     Waker::Driver(m) => Some((68, DRIVERS + m as u64 * 0x10_0000 + 0x100)),
+                    Waker::Network => Some((68, DRIVERS + net * 0x10_0000 + 0x100)),
                     _ => Some((68, CORE + 0x1000)),
                 };
                 if let Some((kind, address)) = routine {
@@ -78,15 +93,23 @@ pub fn to_etl(t: &Trace, buffer: usize, extra: &dyn Fn(&mut builder::Buf)) -> (V
                     all[id as usize % n].push(Box::new(move |b| b.io_done(now, write as u16, dev, bytes, key, 0xffff_a000_0000_0000 + id * 16, now - from, tid)));
                 }
             }
-            Kind::HardFault { tid, took, .. } => {
+            Kind::HardFault { tid, took, file } => {
                 let c = at.get(&tid).copied().unwrap_or(0) % n;
-                all[c].push(Box::new(move |b| b.hard_fault(now, now - took / TICK, 0, tid)));
+                let key = file.map_or(0, |f| {
+                    let k = files.len() as u64 + 1;
+                    *files.entry(f).or_insert(0xffff_c000_0000_0000 + k * 0x100)
+                });
+                all[c].push(Box::new(move |b| b.hard_fault(now, now - took / TICK, key, tid)));
             }
             Kind::Driver { cpu, took, module } => {
                 let address = DRIVERS + module as u64 * 0x10_0000 + 0x100;
                 all[cpu as usize % n].push(Box::new(move |b| b.routine(now, 68, now - took / TICK, address)));
             }
         }
+    }
+    let names = files.iter().map(|(f, key)| (*key, t.strings.get(*f as usize).cloned().unwrap_or_default())).collect::<Vec<_>>();
+    for (key, name) in names {
+        all[0].insert(0, Box::new(move |b| b.file(10_000, 0, key, &name)));
     }
     for (c, puts) in all.into_iter().enumerate() {
         let mut puts = puts.into_iter().peekable();
@@ -120,6 +143,7 @@ pub fn to_etl(t: &Trace, buffer: usize, extra: &dyn Fn(&mut builder::Buf)) -> (V
             .map(|(i, s)| Driver { base: DRIVERS + i as u64 * 0x10_0000, size: 0x10_0000, name: s.clone() })
             .chain([Driver { base: CORE, size: 0x10_0000, name: "ntoskrnl.exe".into() }])
             .collect(),
+        ..Default::default()
     };
     (e.bytes(), known)
 }
@@ -171,13 +195,16 @@ fn gone(c: &Case, end: Ns, reused: bool) -> Option<(Vec<u8>, Known)> {
     Some((file, known))
 }
 
+/// Windows counts what it could not write, but says nothing about what a full ring overwrote, or about programs
+/// it no longer knows. The other holes cannot happen silently; the engine should still notice them.
+fn silent(k: usize) -> bool {
+    matches!(k, 3 | 4 | 5 | 12)
+}
+
 /// The rule about holes, on worlds. True = kept everywhere.
 pub fn holes(worlds: u64, seed: u64, only: Option<&str>) -> bool {
     let mut tally = vec![[Tally::default(); 2]; holes::KINDS.len()];
     let mut etl = [Tally::default(); 5];
-    // Windows counts what it could not write, but says nothing about what a full ring overwrote, or about programs
-    // it no longer knows. The other holes cannot happen silently; the engine should still notice them.
-    let silent = |k: usize| matches!(k, 3 | 4 | 5 | 12);
     let mut full_wrong = 0;
     let mut answers = 0;
     let mut empty = vec![];
@@ -243,7 +270,8 @@ pub fn holes(worlds: u64, seed: u64, only: Option<&str>) -> bool {
                             f[at] = r.next() as u8;
                         }
                     }
-                    let Ok(rec) = read_with(&f, &known) else { continue };
+                    let Ok(mut rec) = read_with(&f, &known) else { continue };
+                    rec.trace.free = c.trace.free; // the program asks Windows for this itself
                     let stall = stall_in(&rec, c.victim, s);
                     let mut v = safe(&rec.trace, &stall);
                     if stall.from < rec.whole_from {
@@ -282,6 +310,78 @@ pub fn holes(worlds: u64, seed: u64, only: Option<&str>) -> bool {
     let good = bad == 0 && full_wrong == 0 && right > 0 && empty.is_empty();
     println!("CHECK holes-never-make-it-wrong {} wrong={bad} right={right} stalls={answers} wrong_without_hole={full_wrong} causes_without_a_stall={empty:?}", if good { "PASS" } else { "FAIL" });
     println!("CHECK holes-that-cannot-happen {} wrong={unlikely}", if unlikely == 0 { "PASS" } else { "FAIL" });
+    good
+}
+
+/// The same worlds with less said, or with an older story: what must the engine not conclude from them?
+/// * Only the name of a network driver is there, no word of data that arrived: that never proves the network.
+/// * The shortage of memory is over, much is free again, and a program that was there before (or of which nobody knows
+///   since when) fetches its pages back: never its own fault. Shown: with one that has just started it may be.
+/// Every one also with every kind of hole.
+pub fn told_less(worlds: u64, seed: u64) -> bool {
+    let kinds: [(&str, &[&str]); 3] = [
+        ("network, only a driver's name", &["network", "network behind helper"]),
+        ("pages come back, old program", &["memory", "memory without a swap file"]),
+        ("pages come back, start unknown", &["memory", "memory without a swap file"]),
+    ];
+    let mut good = true;
+    for (i, (what, causes)) in kinds.iter().enumerate() {
+        let (mut stalls, mut bad, mut unlikely, mut unsure, mut right) = (0, 0, 0, 0, 0);
+        let mut told: std::collections::BTreeMap<String, u32> = Default::default();
+        for cause in causes.iter() {
+            for w in 0..worlds {
+                let id = seed + w * 7919;
+                let mut c = world(id, cause);
+                if i == 0 {
+                    let Some(net) = c.trace.strings.iter().position(|s| s == "tcpip.sys") else { continue };
+                    for e in &mut c.trace.events {
+                        match &mut e.kind {
+                            Kind::Wake { by, .. } if *by == Waker::Network => *by = Waker::Driver(net as Str),
+                            _ => {}
+                        }
+                    }
+                } else {
+                    let app = c.trace.threads[&c.victim].pid;
+                    c.trace.free = Some((3 << 30, 8 << 30));
+                    c.trace.started.remove(&app);
+                    if i == 1 {
+                        c.trace.started.insert(app, 0);
+                    }
+                }
+                for s in c.stalls.iter().take(3) {
+                    let stall = Stall { victim: c.victim, from: s.0, to: s.1 };
+                    let mut r = crate::rng::Rng::new(id ^ s.0);
+                    let holes = (0..holes::KINDS.len() * 2).map(|k| holes::cut(&c.trace, &stall, k / 2, k % 2 == 0, &mut r));
+                    let all: Vec<Trace> = std::iter::once(c.trace.clone()).chain(holes).collect();
+                    stalls += 1;
+                    for (k, t) in all.iter().enumerate() {
+                        let v = safe(t, &stall);
+                        let named = holes::name(&v.culprit);
+                        if v.sure == Sure::Unsure {
+                            unsure += 1;
+                        } else if i > 0 && named == c.truth {
+                            right += 1;
+                        } else {
+                            let (hole, honest) = (k.wrapping_sub(1) / 2, k % 2 == 1);
+                            if k == 0 || honest || silent(hole) {
+                                bad += 1;
+                            } else {
+                                unlikely += 1;
+                            }
+                            let hole = if k == 0 { "no hole".into() } else { format!("hole \"{}\", {}", holes::KINDS[hole], if honest { "told" } else { "not told" }) };
+                            let n = told.entry(hole.clone()).or_default();
+                            *n += 1;
+                            if *n == 1 && told.len() <= 4 {
+                                println!("WRONG {what}: {cause}, seed {id}, stall {}..{} ms, {hole}: got {named} {:?} {:?}", s.0 / MS, s.1 / MS, v.how, v.sure);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        good &= bad == 0 && stalls > 0;
+        println!("CHECK told-less-{} {} {what}: stalls={stalls} right={right} unsure={unsure} WRONG={bad} wrong_after_holes_that_cannot_happen={unlikely}", i + 1, if bad == 0 && stalls > 0 { "PASS" } else { "FAIL" });
+    }
     good
 }
 

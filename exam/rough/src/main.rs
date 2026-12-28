@@ -4,6 +4,7 @@
 //!   rough run GROUP --lagcam FILE                                   one group of checks on Windows, as administrator
 //!   rough soak --how watch|tray --minutes N --lagcam FILE           the long run
 //!   rough holes [--worlds N] [--seed N] [--cause NAME]              events missing: less certain, never wrong
+//!   rough told-less [--worlds N] [--seed N]                         less said, or an older story: never a wrong name
 mod fuzz;
 mod holes;
 mod memory;
@@ -42,6 +43,8 @@ fn main() {
             std::panic::set_hook(Box::new(|_| ())); // crashes are counted by `fuzz`
             worlds::holes(num("--worlds", 4), num("--seed", 1), option(&args, "--cause"))
         }
+        #[cfg(not(windows))]
+        Some("told-less") => worlds::told_less(num("--worlds", 20), num("--seed", 1)),
         #[cfg(windows)]
         Some("act") => win::act::main(&args[1..]),
         #[cfg(windows)]

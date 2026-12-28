@@ -1555,6 +1555,7 @@ fn days(s: &mut Stage, r: &mut Report) {
     auto_logon("0");
     way_back(true);
     let (mut done, mut quiet, mut sum, mut away, mut handles) = (0, 0, Sum::default(), Sum::default(), vec![]);
+    let mut kinds = vec![];
     for _ in 0..20 {
         leave_screen();
         sleep(1500);
@@ -1573,11 +1574,15 @@ fn days(s: &mut Stage, r: &mut Report) {
         done += (gone && session_state() == 0) as u32;
         sum.join(rounds(s, &w, &mut v, &held, 1, 700, "back again"));
         handles.push(usage(w.p.pid).unwrap_or_default().handles);
+        if handles.len() < 2 || handles[handles.len() - 1] != handles[handles.len() - 2] {
+            kinds.push((handles.len(), run("handles.exe", &[&w.p.pid.to_string()]).1)); // which ones came or went
+        }
     }
     way_back(false);
     auto_logon("1");
     r.check("user-comes-and-goes", done == 20 && quiet == 20 && sum.wrong + away.wrong == 0 && sum.answered() == 20 && w.alive() && recording() >= 2, format!("switched={done} no_recording_while_away={quiet} while away: {} | back: {}", away.text(), sum.text()));
 
+    println!("  kinds, before and after: {kinds:?}");
     // Windows' parts come once and stay; what is lost at every switch would be 10 more in the second half
     r.check("switching-costs-no-handles", handles.len() == 20 && handles[9] > 0 && handles[19] <= handles[9] + 1, format!("after each: {handles:?}"));
     clean_end(s, r, "days-clean-end", w);
