@@ -161,7 +161,11 @@ impl Draw {
         if let Some(e) = t.events.last().copied().filter(|e| e.t >= ms(to)) {
             t.events.push(Event { t: e.t + ms(60.0), kind: Kind::Wake { target: 1, by: Waker::Interrupt } });
         }
-        check(&explain(&t, &Stall { victim, from: ms(from), to: ms(to) }))
+        let stall = Stall { victim, from: ms(from), to: ms(to) };
+        if std::env::var("WHY").is_ok() {
+            println!("WHY {}", lagcam_core::explain_with_notes(&t, &stall, 0).1);
+        }
+        check(&explain(&t, &stall))
     }
     /// The recording ends where the drawing ends.
     pub fn ask_cut(&self, victim: Tid, from: f64, to: f64) -> Verdict {

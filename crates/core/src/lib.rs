@@ -47,13 +47,13 @@ fn find(trace: &Trace, stall: &Stall, us: Pid, notes: &mut String) -> Verdict {
     };
     let ix = Index::new(trace, stall.to.saturating_add(AFTERMATH));
     let Some(victim) = ix.by_tid.get(&stall.victim).copied().filter(|_| stall.victim != 0) else { return nobody };
-    let b = Blame::new(&ix, victim, stall.from, stall.to);
-    let v = judge(&ix, &b, victim, nobody.clone(), stall, notes);
-    let v = with_biggest(v, trace, us);
     let ours = |p: Prog| {
         let p = &ix.programs[p as usize];
         is_ours(&p.name) || us != 0 && p.threads.iter().any(|t| ix.threads[*t as usize].pid == us)
     };
+    let b = Blame::new(&ix, victim, stall.from, stall.to, (0..ix.programs.len() as Prog).filter(|p| ours(*p)).collect());
+    let v = judge(&ix, &b, victim, nobody.clone(), stall, notes);
+    let v = with_biggest(v, trace, us);
     let named = match &v.culprit {
         Culprit::Itself => ours(ix.prog(victim)),
         Culprit::Program { name, .. } => ix.programs.iter().enumerate().any(|(i, p)| p.name == *name && ours(i as Prog)),

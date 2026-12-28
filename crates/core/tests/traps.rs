@@ -1282,3 +1282,78 @@ fn whoever_moves_the_mouse_ends_no_wait_for_a_window() {
         assert!(v.sure == Unsure, "{wait:?} {asked} {stuck} {v:#?}");
     }
 }
+
+/// app.exe waits from 1000.5 to 1700 for hung.exe, which sleeps. A program called `us` asks both every 100 ms whether they still
+/// answer; app.exe does, even while it waits. From 1300 on it is asked no more.
+fn asked_by_us(us: &str, wait: Off) -> Verdict {
+    let mut d = Draw::new(4);
+    let (app, hung, we) = (d.program("app.exe"), d.program("hung.exe"), d.program(us));
+    d.driver(3, 1.0, 1.1, "storport.sys");
+    let ask = |d: &mut Draw, cpu: u16, whom: Tid, t: f64, off: Off| {
+        d.woken_by(t, we, Waker::Timer).run(2, we, t + 0.05, t + 0.25, WAIT).wake(t + 0.2, whom, we).run(cpu, whom, t + 0.25, t + 0.31, off);
+        d.wake(t + 0.28, we, whom).run(2, we, t + 0.32, t + 0.4, SLEEP);
+    };
+    for i in 0..9 {
+        ask(&mut d, 0, app, 100.0 * i as f64, wait);
+        ask(&mut d, 1, hung, 100.0 * i as f64 + 50.0, WAIT);
+    }
+    d.interrupt(950.0, hung).run(1, hung, 950.1, 950.5, SLEEP).interrupt(1000.0, app).run(0, app, 1000.05, 1000.5, wait);
+    for t in [1100.0, 1200.0, 1300.0] {
+        ask(&mut d, 0, app, t, wait);
+    }
+    d.woken_by(1700.0, hung, Waker::Timer).run(1, hung, 1700.1, 1700.5, SLEEP).wake(1700.3, app, hung).run(0, app, 1700.35, 1706.0, WAIT);
+    d.ask(app, 1000.5, 1701.0)
+}
+
+#[test]
+fn our_own_question_ends_no_wait() {
+    for wait in [WAIT, REPLY, Off::Wait(Why::Window)] {
+        let v = asked_by_us("lagcam.exe", wait);
+        assert!(name(&v.culprit) == "hung.exe" && v.sure == Certain, "{wait:?} {v:#?}");
+    }
+    let v = asked_by_us("other.exe", WAIT);
+    assert!(v.sure == Unsure || name(&v.culprit) == "hung.exe", "{v:#?}");
+}
+
+#[test]
+fn a_question_to_a_thread_without_a_name_is_no_lock() {
+    // app.exe asks a pool: one thread takes the questions, another answers. Whose the first one is, is not in the recording.
+    // For the last one it needs 700 ms.
+    for known in [true, false] {
+        let mut d = Draw::new(4);
+        let (app, pool) = (d.program("app.exe"), d.program("pool.exe"));
+        let front = d.thread(pool);
+        d.driver(3, 1.0, 1.1, "storport.sys").run(1, front, 0.0, 0.5, WAIT).run(2, pool, 0.0, 0.5, WAIT);
+        for (t, takes) in [(100.0, 5.0), (300.0, 4.0), (500.0, 6.0), (700.0, 5.0), (1000.0, 700.0)] {
+            d.interrupt(t - 1.0, app).run(0, app, t - 0.9, t, WAIT).wake(t - 0.1, front, app).run(1, front, t - 0.05, t + 0.3, WAIT);
+            d.wake(t + 0.2, pool, front).run(2, pool, t + 0.25, t + takes, WAIT).wake(t + takes - 0.1, app, pool);
+            d.run(0, app, t + takes + 0.05, t + takes + 3.0, WAIT);
+        }
+        if !known {
+            d.trace.threads.remove(&front);
+        }
+        let v = d.ask(app, 1000.0, 1701.0);
+        assert!(if known { name(&v.culprit) == "pool.exe" && v.how == How::SlowAnswer } else { v.sure == Unsure || v.how != How::HeldLock }, "{known} {v:#?}");
+    }
+}
+
+#[test]
+fn an_own_worker_that_ends_after_its_work_kills_nobody() {
+    // app.exe waits for a thread of its own, which computes and then ends; the recording stops soon after
+    for after in [30.0, 100.0, 190.0, 500.0] {
+        for tells in [true, false] {
+            let mut d = Draw::new(4);
+            let app = d.program("app.exe");
+            let worker = d.thread(app);
+            let ends = Off::Wait(Why::Exited);
+            d.driver(3, 1.0, 1.1, "storport.sys").run(0, app, 0.0, 1.0, WAIT).wake(0.9, worker, app).run(1, worker, 1.1, 900.0, if tells { WAIT } else { ends });
+            d.wake(899.8, app, worker).run(0, app, 900.1, 903.0, WAIT);
+            if tells {
+                d.interrupt(901.0, worker).run(1, worker, 901.1, 901.5, ends);
+            }
+            let mut t = d.trace();
+            t.events.push(Event { t: ms(900.0 + after), kind: Kind::Wake { target: 1, by: Waker::Interrupt } });
+            expect(&explain(&t, &Stall { victim: app, from: ms(1.0), to: ms(901.0) }), "itself", How::OwnWork, Certain);
+        }
+    }
+}

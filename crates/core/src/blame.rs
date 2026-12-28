@@ -174,6 +174,8 @@ struct Refusal {
 pub struct Blame<'a> {
     ix: &'a Index<'a>,
     me: Prog,
+    /// Our own program: it asks every window whether it still answers, and nothing else.
+    ours: Vec<Prog>,
     from: Ns,
     to: Ns,
     paging_programs: Option<Vec<Prog>>,
@@ -222,11 +224,12 @@ fn len(a: Ns, b: Ns) -> f64 {
 }
 
 impl<'a> Blame<'a> {
-    pub fn new(ix: &'a Index<'a>, victim: Th, from: Ns, to: Ns) -> Blame<'a> {
+    pub fn new(ix: &'a Index<'a>, victim: Th, from: Ns, to: Ns, ours: Vec<Prog>) -> Blame<'a> {
         let me = ix.prog(victim);
         let mut b = Blame {
             ix,
             me,
+            ours,
             from,
             to,
             paging_programs: None,
@@ -409,7 +412,7 @@ impl<'a> Blame<'a> {
         if a < tw.min(b) {
             let by = wake.map_or(INTERRUPT, |w| w.by);
             // Woken only to go: somebody ended the program. That ends every wait and says nothing about its reason.
-            if wake.is_some_and(|w| w.by < SPECIAL && !self.others_live_on(th, w)) && self.only_exits(th, k, q.depth == 0) {
+            if wake.is_some_and(|w| w.by < SPECIAL && !self.others_live_on(th, w) && self.only_exits(th, k, q.depth == 0, ix.prog(w.by) != ix.prog(th))) {
                 return if why == Why::Sleep { self.sleep(th, g0, tw, a, b.min(tw), at, q) } else { self.lost_track(at, len(a, b)) };
             }
             let was = self.guessing;
@@ -473,7 +476,8 @@ impl<'a> Blame<'a> {
         let n = w.partition_point(|w| ix.wakes[*w as usize].t <= began.b);
         let asked = n.checked_sub(1).map(|n| ix.wakes[w[n] as usize]).filter(|x| x.t >= began.a && began.b.saturating_sub(x.t) < MS / 2).map(|x| ix.prog(x.target));
         let from = began.b;
-        if let Some(asked) = asked.filter(|p| ix.programs[*p as usize].sort == Sort::User) {
+        // (we ask every window whether it still answers: what it tells us is no question)
+        if let Some(asked) = asked.filter(|p| ix.programs[*p as usize].sort == Sort::User && !self.ours.contains(p)) {
             if let Some(w) = (k..=last).filter_map(ended).find(|w| w.by < SPECIAL && ix.prog(w.by) == asked) {
                 // the end is here: nothing special
                 return (ended(k).is_none_or(|x| x.t != w.t)).then_some(Real { by: w.by, from, to: w.t, sure: true });
@@ -489,6 +493,10 @@ impl<'a> Blame<'a> {
         }
         // (Somebody it had asked before is no poker: that was an answer, and the next question to him.)
         let answered = (k..last).all(|j| self.poke(th, j) == Some(true));
+        // Our own question ends no wait: we hold nothing and answer nobody.
+        if here.by < SPECIAL && self.ours.contains(&ix.prog(here.by)) && !(end.by < SPECIAL && self.ours.contains(&ix.prog(end.by))) {
+            return Some(Real { by: end.by, from, to: end.t, sure: end.by >= SPECIAL || self.steady(end.by, from.max(self.from), end.t) });
+        }
         // It waits for a window, not for a lock, and is woken by somebody who often turns to it and whom it never asked
         // for anything: whoever moves the mouse, or asks whether it still answers. (Had that one been stuck itself all
         // the time, it may have been the one that did not answer.)
@@ -633,6 +641,8 @@ impl<'a> Blame<'a> {
             let next = self.next_customer(th, by, q);
             self.guessing |= q.owner != NOBODY || why == Why::Sleep || next;
             let how = if self.asked(th, by, g0, tw) || self.usually_asks(th, by) { How::SlowAnswer } else { How::HeldLock };
+            // it turned to a thread that nobody can put a name to: was that a question to this one?
+            self.guessing |= how == How::HeldLock && sort == Sort::User && self.told_a_stranger(th, g0, tw);
             let n = self.step(at, self.actor(by), how);
             let many = if how == How::SlowAnswer { self.one_of_many(th, by, q.many) } else { q.many };
             let deeper = Quest { asker: th, since: a, until: tw, depth: q.depth + 1, strict: false, owner: NOBODY, owner_depth: 0, many };
@@ -811,7 +821,7 @@ impl<'a> Blame<'a> {
     /// Does `th` do nothing more from its run `k` on but end? Dying takes many short runs (windows are closed,
     /// other threads are waited for), so time and work count, not the number of runs. The clock wakes nobody who dies,
     /// and a helper that still did its work for somebody was not dying: it has to be gone at once.
-    fn only_exits(&self, th: Th, k: usize, victim: bool) -> bool {
+    fn only_exits(&self, th: Th, k: usize, victim: bool, from_outside: bool) -> bool {
         let ix = self.ix;
         let runs = &ix.threads[th as usize].runs;
         let runs = &runs[k.min(runs.len())..];
@@ -832,13 +842,14 @@ impl<'a> Blame<'a> {
         }
         // The recording ends before it did anything of its own: it may have been about to end. Dying takes some
         // milliseconds of work too; if another thread of the same process has just ended, it may take longer.
+        // (An own thread that has done its work and ends is no such sign: somebody else does the killing.)
         let me = &ix.threads[th as usize];
         let sister = || {
             ix.programs[me.prog as usize].threads.iter().filter(|t| **t != th).map(|t| &ix.threads[*t as usize]).filter(|t| t.pid == me.pid).any(|t| {
                 t.runs.last().map(|r| ix.runs[*r as usize]).is_some_and(|r| r.end == End::Wait(Why::Exited) && r.b.saturating_add(5 * MS) > first && r.b < first.saturating_add(20 * MS))
             })
         };
-        victim && (ix.end < first.saturating_add(20 * MS) || ix.end < limit && sister())
+        victim && (ix.end < first.saturating_add(20 * MS) || from_outside && ix.end < limit && sister())
     }
 
     /// Many short sleeps in a row: it looks again and again for something that leaves no trace in the recording.
@@ -965,6 +976,13 @@ impl<'a> Blame<'a> {
         let w = &ix.threads[th as usize].wakes;
         let k = w.partition_point(|w| ix.wakes[*w as usize].t < g0.saturating_sub(MS));
         ix.prog(by) != p && w[k..].iter().map(|w| ix.wakes[*w as usize]).take_while(|x| x.t < tw).take(1000).any(|x| ix.prog(x.target) == ix.prog(by))
+    }
+
+    /// Did `th` wake a thread shortly before or during this wait of which the recording does not say whose it is?
+    fn told_a_stranger(&self, th: Th, g0: Ns, tw: Ns) -> bool {
+        let w = &self.ix.threads[th as usize].wakes;
+        let k = w.partition_point(|w| self.ix.wakes[*w as usize].t < g0.saturating_sub(MS));
+        w[k..].iter().map(|w| self.ix.wakes[*w as usize]).take_while(|x| x.t < tw).take(1000).any(|x| self.ix.sort(x.target) == Sort::Stranger)
     }
 
     /// While the helper is busy a new question leaves no trace, but earlier ones did.
@@ -1713,8 +1731,8 @@ impl<'a> Blame<'a> {
                 t = x.t;
                 continue;
             }
-            // the window system is told of every new thread and window; it orders nothing
-            if c == p || ix.sort(x.target) != Sort::User || self.passes_on(x.target) {
+            // the window system is told of every new thread and window; it orders nothing, and neither do we
+            if c == p || ix.sort(x.target) != Sort::User || self.passes_on(x.target) || self.ours.contains(&c) {
                 continue;
             }
             let ns = len(t, x.t);
