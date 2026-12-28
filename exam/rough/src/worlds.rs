@@ -40,6 +40,9 @@ pub fn to_etl(t: &Trace, buffer: usize, extra: &dyn Fn(&mut builder::Buf)) -> (V
                     Off::Wait(Why::Reply) => (5, 17),
                     Off::Wait(Why::Window) => (5, 13),
                     Off::Wait(Why::Exited) => (4, 22),
+                    Off::Wait(Why::NoMemory) => (5, 8),
+                    Off::Wait(Why::Quota) => (5, 24),
+                    Off::Wait(Why::Lock) => (5, 28),
                     Off::Wait(Why::Unknown) => (5, 60),
                 };
                 all[cpu as usize % n].push(Box::new(move |b| b.switch(now, prev, next, state, reason)));
@@ -177,6 +180,7 @@ pub fn holes(worlds: u64, seed: u64, only: Option<&str>) -> bool {
     let silent = |k: usize| matches!(k, 3 | 4 | 5 | 12);
     let mut full_wrong = 0;
     let mut answers = 0;
+    let mut empty = vec![];
     let mut shown: HashMap<String, u32> = HashMap::new();
     // one example of each sort is enough to repeat it
     let mut tell = |sort: String, text: String| {
@@ -187,6 +191,7 @@ pub fn holes(worlds: u64, seed: u64, only: Option<&str>) -> bool {
         }
     };
     for cause in CAUSES.iter().filter(|c| only.is_none_or(|o| **c == o)) {
+        let before = answers;
         for w in 0..worlds {
             let id = seed + w * 7919;
             let c = world(id, cause);
@@ -250,7 +255,12 @@ pub fn holes(worlds: u64, seed: u64, only: Option<&str>) -> bool {
                 }
             }
         }
+        if answers == before {
+            empty.push(*cause);
+        }
     }
+    // a cause nobody ever waited for has not been tested, and an engine that only says "not sure" is no engine
+    let right: u64 = tally.iter().flatten().map(|x| x.right as u64).sum();
     println!("{answers} stalls in {worlds} worlds for each of {} causes; {full_wrong} wrong without any hole", if only.is_some() { 1 } else { CAUSES.len() });
     let (mut bad, mut unlikely) = (0, 0);
     for honest in [1, 0] {
@@ -269,9 +279,10 @@ pub fn holes(worlds: u64, seed: u64, only: Option<&str>) -> bool {
         say(how, x);
         bad += x.wrong;
     }
-    println!("CHECK holes-never-make-it-wrong {} wrong={bad} stalls={answers} wrong_without_hole={full_wrong}", if bad == 0 { "PASS" } else { "FAIL" });
+    let good = bad == 0 && full_wrong == 0 && right > 0 && empty.is_empty();
+    println!("CHECK holes-never-make-it-wrong {} wrong={bad} right={right} stalls={answers} wrong_without_hole={full_wrong} causes_without_a_stall={empty:?}", if good { "PASS" } else { "FAIL" });
     println!("CHECK holes-that-cannot-happen {} wrong={unlikely}", if unlikely == 0 { "PASS" } else { "FAIL" });
-    bad == 0
+    good
 }
 
 /// A small recording of an invented world, and its buffer size.
