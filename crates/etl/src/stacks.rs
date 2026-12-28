@@ -13,6 +13,14 @@ const REMOTE: [&str; 7] = ["mup.sys", "rdbss.sys", "mrxsmb.sys", "mrxsmb20.sys",
 /// Beginnings of the names of drivers that also answer to a path like \\name\folder, but from this computer: Linux inside
 /// Windows, virtual machines, cloud folders that pretend to be a server.
 const NEARBY: [&str; 9] = ["p9rdr", "p9np", "vmhgfs", "vboxsf", "prl_fs", "winfsp", "dokan", "cbfs", "mrxdav"];
+/// Windows' own connections: made, given up, tried again. The second of each pair is for the long addresses.
+const CONNECTED: [u16; 2] = [0x060c, 0x061c];
+const GIVEN_UP: [u16; 2] = [0x060d, 0x061d];
+const TRIED_AGAIN: [u16; 2] = [0x0610, 0x0620];
+/// Folders of other computers are asked for here.
+const FOLDERS: [u16; 2] = [445, 139];
+/// Windows gives up its connection at most so long before the wait for the folder ends (0.8 to 1.3 ms were measured).
+const GIVEN_UP_US: u64 = 2000;
 /// Programs live below, Windows' core above.
 const PROGRAMS_END: u64 = 1 << 47;
 const CORE_BEGINS: u64 = 0xffff_8000_0000_0000;
@@ -56,6 +64,37 @@ struct Parts {
     /// Twice the same moment would mean that something is mixed up.
     times: u32,
     program: Vec<u64>,
+}
+
+/// Windows' own connections to folders of other computers that never came about.
+#[derive(Default)]
+struct Silent {
+    tried: HashMap<Vec<u8>, u64>,
+    /// When it was tried again for the first time, and when it was given up.
+    given_up: Vec<(u64, u64)>,
+}
+
+impl Silent {
+    fn event(&mut self, ts: u64, hook: u16, data: &[u8]) {
+        let kinds = [CONNECTED, GIVEN_UP, TRIED_AGAIN];
+        let Some(long) = (0..2).find(|i| kinds.iter().any(|k| k[*i] == hook)) else { return };
+        let n = [4, 16][long];
+        // program, bytes, there, here, port there, port here
+        let (Some(pid), Some(who), Some(port)) = (data.get(..4), data.get(8..12 + 2 * n), data.get(8 + 2 * n..10 + 2 * n)) else { return };
+        if pid != [4, 0, 0, 0] || !FOLDERS.contains(&u16::from_be_bytes([port[0], port[1]])) || who[..n] == who[n..2 * n] {
+            return;
+        }
+        if hook == TRIED_AGAIN[long] {
+            self.tried.entry(who.to_vec()).or_insert(ts);
+        } else if let Some(first) = self.tried.remove(who).filter(|_| hook == GIVEN_UP[long]) {
+            self.given_up.push((first, ts));
+        }
+    }
+
+    /// Did such a wait end because nobody answered? All tries lie within it, and it ended right after the last one.
+    fn ended(&self, from: u64, to: u64, near: u64) -> bool {
+        self.given_up.iter().any(|g| from < g.0 && g.1 <= to && to - g.1 <= near)
+    }
 }
 
 struct Names<'a> {
@@ -155,6 +194,7 @@ impl Recording {
         let mut switches: HashMap<Tid, Vec<(u64, bool)>> = HashMap::new(); // it comes = true, it goes = false
         let mut samples: Vec<(u64, Tid)> = vec![];
         let mut parts: HashMap<(u64, Tid), Parts> = HashMap::new();
+        let mut silent = Silent::default();
         raw(bytes, |e| {
             let u32_at = |i: usize| e.data.get(i..i + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
             match e.hook {
@@ -180,6 +220,7 @@ impl Recording {
                         p.core = addresses;
                     }
                 }
+                hook if hook >> 8 == 6 => silent.event(e.ts, hook, e.data),
                 _ => {}
             }
         })?;
@@ -187,21 +228,33 @@ impl Recording {
         let whole = |p: &&Parts| p.times == 1;
         let moment = (self.qpc_freq / 1_000_000 * MOMENT_US).max(1);
         let nearby = self.drivers.names().any(|d| NEARBY.iter().any(|n| d.get(..n.len()).is_some_and(|d| d.eq_ignore_ascii_case(n))));
+        let near = (self.qpc_freq / 1_000_000 * GIVEN_UP_US).max(1);
         // time, thread, the program's addresses, those of the core if it was a wait: then the innermost one says what was called
         let mut found: Vec<(u64, Tid, &[u64], Option<&[u64]>)> = vec![];
+        // Waits of which it is certain that they were for another computer, whoever else may answer to such paths here.
+        let mut certain: HashSet<(u64, Tid)> = HashSet::new();
         for (tid, all) in &switches {
             for (i, (ts, _)) in all.iter().enumerate().filter(|s| s.1 .1) {
                 // Windows writes the program's part when the thread returns to its own code. If it only came back for a
                 // moment inside the core and waited again, that part is missing here, and the next one is the same.
                 let core = parts.get(&(*ts, *tid)).map_or(&[][..], |p| &p.core);
                 let before = found.len();
+                // Where it began, if it only came back for a moment in between.
+                let mut from = i;
+                while from >= 3 && !all[from - 1].1 && all[from - 2].1 && all[from - 1].0.saturating_sub(all[from - 2].0) <= moment {
+                    from -= 2;
+                }
+                let nearby = nearby && !(from > 0 && !all[from - 1].1 && silent.ended(all[from - 1].0, *ts, near));
+                if !nearby {
+                    certain.insert((*ts, *tid));
+                }
                 for k in (i..all.len()).step_by(2).take(MOMENTS) {
                     let Some(p) = parts.get(&(all[k].0, *tid)).filter(|_| all[k].1) else { break };
                     if p.times > 0 {
                         found.extend(whole(&p).then_some((*ts, *tid, &p.program[..], Some(core))));
                         break;
                     }
-                    if p.core.is_empty() || all.get(k + 1).is_none_or(|n| n.1 || n.0 - all[k].0 > moment) {
+                    if p.core.is_empty() || all.get(k + 1).is_none_or(|n| n.1 || n.0.saturating_sub(all[k].0) > moment) {
                         break;
                     }
                 }
@@ -222,6 +275,7 @@ impl Recording {
                 continue;
             }
             let (files, complete) = names.files(addresses);
+            let nearby = nearby && !certain.contains(&(ts, tid));
             let mut drivers: Vec<Str> = vec![];
             for d in core.unwrap_or_default().iter().map(|a| self.drivers.find(*a)).filter(|d| !d.is_empty() && !is_core(d) && !(nearby && is_remote(d))) {
                 let d = names.string(&mut self.trace.strings, d);

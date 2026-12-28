@@ -91,6 +91,57 @@ fn a_wait_and_a_sample() {
     assert_eq!(r.trace.strings[r.trace.stacks[0].modules[2].file as usize], HOOK);
 }
 
+/// Linux in Windows also answers to such paths. But if Windows' own connection to another computer was tried again and then
+/// given up, all within this wait and right before its end, it was that one.
+#[test]
+fn a_computer_that_never_answers() {
+    let [core, mup, other] = [0, 2, 4].map(|i| CORE + i * 0x10_0000);
+    let there = [192, 0, 2, 7];
+    // when it was tried again and given up, by whom, where, from which address
+    let drivers = |wide: bool, [first, last]: [u64; 2], pid: u32, port: u16, here: [u8; 4], made: bool| {
+        let (r, _) = recording(&inside(), |b| {
+            for (at, name) in [(core, "ntoskrnl.exe"), (mup, "mup.sys"), (other, "p9rdr.sys")] {
+                b.image(1100, 0x1403, 0, at, 0x1_0000, &format!(r"\SystemRoot\System32\drivers\{name}"));
+            }
+            let mut to = |b: &mut Buf, ts: u64, v4: u16| {
+                let mut d = b.p().u32(pid).u32(0);
+                for a in [there, here] {
+                    d = d.raw(&a.repeat(if wide { 4 } else { 1 }));
+                }
+                let d = d.raw(&port.to_be_bytes()).raw(&[0xd1, 0x36]).u32(0).u32(0);
+                b.perf(ts, v4 + if wide { 16 } else { 0 }, 2, d);
+            };
+            b.switch(5000, 0, TID, 0, 0);
+            b.switch(5400, TID, 0, 5, 0);
+            to(b, first, 0x0610);
+            if made {
+                to(b, last - 10, 0x060c);
+            }
+            to(b, last, 0x060d);
+            b.switch(80_000, 0, TID, 0, 0);
+            b.stack(80_003, 80_000, PID, TID, &[core, mup, core]);
+            b.stack(80_020, 80_000, PID, TID, &[SLEEP, KB, EXE, START]);
+            b.switch(89_000, TID, 0, 5, 0);
+        });
+        seen(&r).iter().any(|s| s.2.first() == Some(&("mup.sys".to_string(), Windows)))
+    };
+    let here = [10, 0, 0, 5];
+    for wide in [false, true] {
+        assert!(drivers(wide, [6000, 79_000], 4, 445, here, false));
+        assert!(drivers(wide, [6000, 79_000], 4, 139, here, false));
+        for (what, ok) in [
+            ("tried before the wait began", drivers(wide, [5300, 79_000], 4, 445, here, false)),
+            ("given up long before its end", drivers(wide, [6000, 50_000], 4, 445, here, false)),
+            ("by a program", drivers(wide, [6000, 79_000], 77, 445, here, false)),
+            ("not a folder", drivers(wide, [6000, 79_000], 4, 443, here, false)),
+            ("this computer itself", drivers(wide, [6000, 79_000], 4, 445, there, false)),
+            ("it was made after all", drivers(wide, [6000, 79_000], 4, 445, here, true)),
+        ] {
+            assert!(!ok, "{what}, long addresses: {wide}");
+        }
+    }
+}
+
 /// The drivers a thread waited in come first. That is how a folder on a computer that does not answer is recognised.
 #[test]
 fn the_drivers_of_a_wait() {
