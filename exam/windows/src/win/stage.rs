@@ -235,7 +235,8 @@ pub fn play(r: &Round) -> Result<Json, String> {
     let silent = r.contestant.name == CONTROL.name;
     let mut cast = Cast::raise(plan, silent, r.work, r.memory_cap_mb)?;
     // LagCam looks at most once in ten seconds and judges a freeze in between at the next look.
-    let tail_ms = 15_000;
+    // When memory is short it keeps the recording for up to 120 s before it looks at it.
+    let tail_ms = if plan.cause.plain() == Cause::Memory && !silent { 135_000 } else { 15_000 };
     let mut trouble = Json::Null;
     let mut running = None;
     if let Some(exe) = r.exe {

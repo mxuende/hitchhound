@@ -381,3 +381,18 @@ pub fn for_people() -> bool {
         VerifyVersionInfoW(&mut v, VER_PRODUCT_TYPE, VerSetConditionMask(0, VER_PRODUCT_TYPE, 1)) != 0
     }
 }
+
+/// The build number of Windows: 20348 is Server 2022, 26100 Server 2025.
+pub fn build() -> u32 {
+    use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn RtlGetVersion(v: *mut OSVERSIONINFOW) -> i32;
+    }
+    unsafe {
+        let mut v: OSVERSIONINFOW = std::mem::zeroed();
+        v.dwOSVersionInfoSize = std::mem::size_of::<OSVERSIONINFOW>() as u32;
+        RtlGetVersion(&mut v);
+        v.dwBuildNumber
+    }
+}

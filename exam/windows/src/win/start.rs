@@ -13,9 +13,10 @@ const LIBRARY_MB: usize = 256;
 /// The same for each of the two that start beside it.
 const BESIDE_MB: usize = 128;
 /// Where 64 pages come sooner than this, those two pause after each 64. At full speed on such a disk
-/// they made the third one's start 1.7 times as long, and then it was not its own fault any more.
+/// they made the third one's start 1.7 times as long, with a pause of 5 ms still 1.4 to 1.6 times, and
+/// then it was not its own fault any more.
 const QUICK_MS: f64 = 4.0;
-const PAUSE_MS: u32 = 5;
+const PAUSE_MS: u32 = 15;
 const PAGE: usize = 4096;
 /// The new window stays this long after its first answer.
 const STAY_MS: f64 = 5_000.0;

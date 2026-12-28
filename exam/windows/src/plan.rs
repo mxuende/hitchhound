@@ -365,7 +365,8 @@ impl Plan {
             // Stuttometer ignores gaps of 2 s and more, WTFIsStalling waits of more than 2 s, and
             // LagCam only hears of delays above about 200 ms: stay where all three can see.
             // Somebody who comes back has to see enough of the freeze: at least 480 ms.
-            let (least, most) = if cause.back() { (1_100, 1_900) } else if cause == Cause::DeadFolder { (GIVES_UP_MS, GIVES_UP_MS) } else if cause.starts() { (700, 1_400) } else { (300, 1_200) };
+            // A little more than `PLANTED_MS`: planned as 300 ms, some froze for 291 to 299 and were void.
+            let (least, most) = if cause.back() { (1_100, 1_900) } else if cause == Cause::DeadFolder { (GIVES_UP_MS, GIVES_UP_MS) } else if cause.starts() { (700, 1_400) } else { (330, 1_200) };
             list.push(Planned { at_ms: at, hold_ms: r.range(least, most) });
             // Our own program looks at one stall in 10 s at most, by default. The pause keeps it at
             // its normal settings, and gives every press of "I felt it" a window of its own.
@@ -558,7 +559,7 @@ mod tests {
     fn stalls_stay_where_every_contestant_can_see_them() {
         for seed in 0..500 {
             let p = Plan::new(seed, Cause::Mutex, 3);
-            assert!(p.stalls.iter().all(|s| (300..=1200).contains(&s.hold_ms)));
+            assert!(p.stalls.iter().all(|s| (330..=1200).contains(&s.hold_ms)));
             assert!(p.stalls.windows(2).all(|w| w[1].at_ms - w[0].at_ms >= 11_000));
         }
     }

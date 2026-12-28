@@ -221,6 +221,16 @@ fn just_above() -> u32 {
     }
 }
 
+/// Server 2022 needs more for the few busy threads of hog: at 10 the window in front got its turn after
+/// a time slice of 188 ms or so (24 of 24 void in hog-back and hog-alone).
+fn above_for_hog() -> u32 {
+    if for_people() || build() < 26_100 {
+        HIGH_PRIORITY_CLASS
+    } else {
+        ABOVE_NORMAL_PRIORITY_CLASS
+    }
+}
+
 fn culprit(o: Orders) -> Result<Play, String> {
     let n = processors();
     Ok(match o.plan.cause.plain() {
@@ -230,7 +240,7 @@ fn culprit(o: Orders) -> Result<Play, String> {
         Cause::Hog | Cause::HighBurst => {
             let high = o.plan.cause == Cause::HighBurst;
             // At normal priority Windows lets the window in front pass, and nothing freezes.
-            process_class(if high { HIGH_PRIORITY_CLASS } else { just_above() });
+            process_class(if high { HIGH_PRIORITY_CLASS } else { above_for_hog() });
             from_start(move |start| {
                 o.at_each_stall(start, 0, |end| {
                     if !o.silent {
