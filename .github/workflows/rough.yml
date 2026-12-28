@@ -20,6 +20,10 @@ on:
         type: choice
         default: "0"
         options: ["0", "20", "60", "300"]
+      only_tray:
+        description: The long run only with the installed kind of the program, not also with the test command
+        type: boolean
+        default: false
       damage:
         description: "Break the program on purpose first, to see that the checks notice; empty for not"
         type: string
@@ -129,7 +133,7 @@ jobs:
       fail-fast: false
       matrix:
         system: ${{ fromJSON(needs.plan.outputs.systems) }}
-        how: [watch, tray]
+        how: ${{ fromJSON(inputs.only_tray && '["tray"]' || '["watch","tray"]') }}
     name: soak ${{ matrix.system.name }} ${{ matrix.how }}
     runs-on: ${{ matrix.system.os }}
     timeout-minutes: 350
