@@ -141,3 +141,10 @@ pub fn cut_off(file: &str, victim: Tid, from: u64, to: u64, truth: &str) -> Resu
     }
     Ok((format!("the_head_says={written} buffers_in_the_file={all} | every length: right={right} unsure={unsure} WRONG={wrong} unreadable={unreadable} {}", examples.join("; ")), right, wrong))
 }
+
+/// How many buffers the head of the file promises, how many are there, and from when on the recording is whole.
+pub fn count(file: &str) -> Result<(u32, u32, u64), String> {
+    let r = open(file)?;
+    let len = std::fs::metadata(file).map_err(|e| e.to_string())?.len();
+    Ok((r.info.buffers_written, len.div_ceil(r.info.buffer_size.max(1) as u64) as u32, r.whole_from))
+}

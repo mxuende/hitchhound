@@ -181,6 +181,17 @@ pub fn stop_session(name: &str) -> u32 {
     unsafe { ControlTraceW(CONTROLTRACE_HANDLE { Value: 0 }, wide(name).as_ptr(), &mut x.p, EVENT_TRACE_CONTROL_STOP) }
 }
 
+/// Writes what a ring holds into a file, as the program does it; the recording goes on.
+pub fn save_session(name: &str, file: &str) -> u32 {
+    let mut x = props();
+    let to = wide(file);
+    unsafe {
+        let at = (&mut x as *mut Props as *mut u8).add(x.p.LogFileNameOffset as usize) as *mut u16;
+        std::ptr::copy_nonoverlapping(to.as_ptr(), at, to.len().min(250));
+        ControlTraceW(CONTROLTRACE_HANDLE { Value: 0 }, wide(name).as_ptr(), &mut x.p, EVENT_TRACE_CONTROL_FLUSH)
+    }
+}
+
 /// Starts a recording of ours that takes a place. `kernel` = one of the eight that may record the whole system.
 pub fn start_session(name: &str, kernel: bool) -> u32 {
     let mut x = props();

@@ -787,6 +787,34 @@ fn loss(s: &mut Stage, r: &mut Report) {
     }
 
     // Somebody ends the frozen program. Whoever does that ends its wait, but has not caused it.
+    // The reader may only trust the number in the head of a file if it is right in every kind of ring.
+    r.step("how many buffers a file says it has: a fresh ring, a full one, saved again and again");
+    if let Ok(w) = s.watch(&[]) {
+        let name = sessions().into_iter().map(|x| x.name).find(|n| ours(n) && n.ends_with("Recorder")).unwrap_or_default();
+        let file = format!("{}\\counted.etl", s.dir);
+        let (mut good, mut full, mut seen) = (0, 0, vec![]);
+        for i in 0..6 {
+            if i == 2 {
+                if let Ok(mut p) = Player::start(&s.actor("storm.exe"), &["act", "storm", "8000"]) {
+                    p.ended(15_000);
+                }
+            }
+            sleep(300);
+            let _ = std::fs::remove_file(&file);
+            let rc = save_session(&name, &file);
+            match crate::real::count(&file) {
+                Ok((says, has, whole)) => {
+                    good += (says == has) as u32;
+                    full += (whole > 0) as u32;
+                    seen.push(format!("says {says} has {has} whole_from_ms {}", whole / 1_000_000));
+                }
+                Err(e) => seen.push(format!("{rc}: {e}")),
+            }
+        }
+        r.check("head-counts-its-buffers", good == 6 && full > 0, format!("right={good} of 6, rings_that_had_gone_round={full}: {}", seen.join(", ")));
+        clean_end(s, r, "head-counts-clean-end", w);
+    }
+
     r.step("frozen programs that are ended, a recording of each");
     let (mut wrong, mut n) = (0, 0);
     let file = format!("{}\\ended.etl", s.dir);
