@@ -27,7 +27,7 @@
 
 | | Goal | Latest result |
 | --- | --- | --- |
-| Right when it names a cause | at least 99% | **81.9%** in the first third of the fourth secret exam (Linux, 20 new causes); 98.98% in the third. Real Windows, last full run over all 28 causes: **all 329 named causes right**. But in the days of people drawn by lot it is still wrong now and then: 3 of 23 freezes of one person that same night |
+| Right when it names a cause | at least 99% | **81.9%** in the first third of the fourth secret exam (Linux, 20 new causes); 98.98% in the third. Real Windows, last full run over all 28 causes: **all 329 named causes right**. But a 29th cause, added afterwards because of the secret exam, was **wrong 8 times out of 9** (an old program gets its memory back after another one had eaten it), and in the days of people drawn by lot it is still wrong now and then: 3 of 23 freezes of one person that same night |
 | Innocent programs blamed | 0 | 54 of 572 in the first third of the fourth secret exam (Linux); 3 of 750 in the third. Real Windows: 0 of 448 in the last full run; but once a part of Windows in the day of one person drawn by lot |
 | Processor use of its own process | under 0.1% of one core | 0 at rest, 0.04 to 0.09% while watching a busy computer |
 | Memory | under 10 MB, plus at most 32 MB of buffers | 2 to 3 MB, plus 24 MB of buffers |

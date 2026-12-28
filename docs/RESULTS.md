@@ -281,3 +281,10 @@ Run: https://github.com/mxuende/hitchhound/actions/runs/52207252485, version 273
 
 ## 2026-12-28: cost, ten runs
 Agreed beforehand, all counted: a busy computer becomes **0.56% slower on average** (2 x standard error 0.28); one of the ten was over the line (1.4%). Packing with 7-Zip on all processors: no loss that could be measured (-0.9%, 0.8). Only a job that does nothing but hand over between threads loses 6% to 15% ([how](WINDOWS.md#4-what-it-costs)).
+
+## 2026-12-28: a new cause on real Windows: wrong 8 times out of 9
+Runs: https://github.com/mxuende/hitchhound/actions/runs/52238901843, https://github.com/mxuende/hitchhound/actions/runs/52238993116, https://github.com/mxuende/hitchhound/actions/runs/52239083006, version ef9a492, Windows Server 2022, 2025 and Windows 11 on ARM, 2 machines each.
+The secret exam had found the mistake on Linux, so the contest got a cause for it: another program eats the memory and ends; ten seconds later an old program is used again and has to fetch its memory back. We said "it is the program's own fault, certain" in **8 of 9** freezes. That is wrong: something else had pushed its memory out. All causes of these three trials together: 50 freezes, 22 right, 16 "not sure", 3 not noticed, **9 wrong** (the ninth: a frozen window waited for another program, and we named the Windows Explorer). Repair on its way: a program only counts as "just started" if the recording saw it start.
+
+## 2026-12-28: our own look makes a bad moment worse
+Windows with 16 GB filled up, 12 blocks of 20 s each, freezes of 0.2 s and more in a window that needs its memory: 3.0 a minute without us, 4.8 with our usual rhythm (+1.8, standard error 0.9), 5.0 with one look in 20 s (+2.0, standard error 1.2). Few blocks, so not certain, but it points the wrong way. So from the next version on: when memory is nearly gone we look once and then leave the computer alone until there is memory again, and the history says so. To be measured again on four machines.
