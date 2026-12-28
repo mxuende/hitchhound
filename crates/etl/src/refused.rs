@@ -2,7 +2,8 @@
 //! How it was checked: docs/ETL.md, "Locked files".
 use crate::{raw, Error};
 use lagcam_core::model::{Pid, Tid};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::io::{self, Read, Seek, SeekFrom};
 
 const OPEN: u16 = 0x0440;
 /// Give a file the name of another one. The old way (MoveFileEx) is refused with 0xC0000022 if anybody has the other file open,
@@ -24,28 +25,129 @@ pub struct Refusal {
 
 /// Everything thread `tid` was refused, oldest first.
 pub fn refusals(bytes: &[u8], tid: Tid) -> Result<Vec<Refusal>, Error> {
-    let (mut open, mut out) = (HashMap::new(), vec![]);
-    raw(bytes, |e| {
-        let u32_at = |i: usize| e.data.get(i..i + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
-        let (Some(low), Some(high), Some(third)) = (u32_at(0), u32_at(4), u32_at(16)) else { return };
-        match e.hook {
-            // The number of a request is used again, so one of another thread ends ours.
-            OPEN if third != tid => drop(open.remove(&(low, high))),
-            RENAME if u32_at(32) != Some(tid) => drop(open.remove(&(low, high))),
-            OPEN | RENAME => {
-                let name = e.data.get(if e.hook == OPEN { 32 } else { 40 }..).unwrap_or_default().chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0);
-                let name = String::from_utf16_lossy(&name.collect::<Vec<_>>());
-                open.insert((low, high), name.strip_prefix(r"\??\").map_or(name.clone(), String::from));
-            }
-            ANSWER => {
-                if let Some(file) = open.remove(&(low, high)).filter(|f| third == SHARING_VIOLATION && !f.is_empty()) {
-                    out.push(Refusal { ts: e.ts, file });
+    raw(bytes, |_| {})?;
+    let mut w = Watch::new(tid);
+    w.more(&mut std::io::Cursor::new(bytes)).map_err(|_| Error::NotEtl)?;
+    Ok(w.seen)
+}
+
+/// So much of a recording is in memory at a time, or one buffer if that is larger.
+const PIECE: u64 = 256 << 10;
+
+/// Hands out a recording from the byte `from` in pieces of whole buffers. Says where it ended.
+pub(crate) fn pieces(file: &mut (impl Read + Seek), from: u64, mut f: impl FnMut(&[u8])) -> io::Result<u64> {
+    let mut size = [0; 4];
+    file.rewind()?;
+    file.read_exact(&mut size)?;
+    let size = u32::from_le_bytes(size) as u64;
+    if !(1 << 10..=16 << 20).contains(&size) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    file.seek(SeekFrom::Start(from))?;
+    let (mut piece, mut at) = (Vec::with_capacity((size * (PIECE / size).max(1)) as usize), from);
+    loop {
+        piece.clear();
+        file.take(size * (PIECE / size).max(1)).read_to_end(&mut piece)?;
+        let whole = piece.len() - piece.len() % size as usize;
+        if whole == 0 {
+            return Ok(at); // the rest is still being written
+        }
+        f(&piece[..whole]);
+        at += whole as u64;
+        file.seek(SeekFrom::Start(at))?;
+    }
+}
+
+/// The same for a recording that goes on: only what is new is read, and never all of it at once. Every part of it must have
+/// been written completely up to one moment (Windows does that when it is asked to).
+#[derive(Debug, Default)]
+pub struct Watch {
+    tid: Tid,
+    /// Read so far.
+    pub bytes: u64,
+    /// Requests of this thread that have no answer yet, by their number.
+    open: HashMap<u64, String>,
+    pub seen: Vec<Refusal>,
+}
+
+enum What {
+    Ours(String),
+    /// The number of a request is used again, so one of another thread ends ours.
+    Theirs,
+    Answer { refused: bool },
+}
+
+impl Watch {
+    pub fn new(tid: Tid) -> Watch {
+        Watch { tid, ..Default::default() }
+    }
+
+    pub fn more(&mut self, file: &mut (impl Read + Seek)) -> io::Result<()> {
+        let tid = self.tid;
+        let u32_at = |d: &[u8], i: usize| d.get(i..i + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
+        let request = |d: &[u8]| Some(u32_at(d, 0)? as u64 | (u32_at(d, 4)? as u64) << 32);
+        let who = |hook: u16, d: &[u8]| u32_at(d, if hook == OPEN { 16 } else { 32 });
+        // First only the numbers of its requests: there are few, and all others need not be kept.
+        let mut ours: HashSet<u64> = self.open.keys().copied().collect();
+        let to = pieces(file, self.bytes, |b| {
+            let _ = raw(b, |e| {
+                if matches!(e.hook, OPEN | RENAME) && who(e.hook, e.data) == Some(tid) {
+                    ours.extend(request(e.data));
+                }
+            });
+        })?;
+        let mut all: Vec<(u64, u64, What)> = vec![];
+        if !ours.is_empty() {
+            // What came while we were reading is for the next time.
+            pieces(&mut Until(file, to), self.bytes, |b| {
+                let _ = raw(b, |e| {
+                    let Some(n) = request(e.data).filter(|n| matches!(e.hook, OPEN | RENAME | ANSWER) && ours.contains(n)) else { return };
+                    let what = match e.hook {
+                        ANSWER => match u32_at(e.data, 16) {
+                            Some(rc) => What::Answer { refused: rc == SHARING_VIOLATION },
+                            None => return,
+                        },
+                        _ if who(e.hook, e.data) != Some(tid) => What::Theirs,
+                        _ => {
+                            let name = e.data.get(if e.hook == OPEN { 32 } else { 40 }..).unwrap_or_default().chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0);
+                            let name = String::from_utf16_lossy(&name.collect::<Vec<_>>());
+                            What::Ours(name.strip_prefix(r"\??\").map_or(name.clone(), String::from))
+                        }
+                    };
+                    all.push((e.ts, n, what));
+                });
+            })?;
+        }
+        self.bytes = to;
+        all.sort_by_key(|a| a.0); // every processor writes for itself
+        for (ts, n, what) in all {
+            match what {
+                What::Ours(name) => drop(self.open.insert(n, name)),
+                What::Theirs => drop(self.open.remove(&n)),
+                What::Answer { refused } => {
+                    if let Some(file) = self.open.remove(&n).filter(|f| refused && !f.is_empty()) {
+                        self.seen.push(Refusal { ts, file });
+                    }
                 }
             }
-            _ => {}
         }
-    })?;
-    Ok(out)
+        Ok(())
+    }
+}
+
+/// A file that ends here, whatever is added.
+struct Until<'a, F>(&'a mut F, u64);
+
+impl<F: Read + Seek> Read for Until<'_, F> {
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        let left = self.1.saturating_sub(self.0.stream_position()?).min(to.len() as u64);
+        self.0.read(&mut to[..left as usize])
+    }
+}
+impl<F: Seek> Seek for Until<'_, F> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.0.seek(to)
+    }
 }
 
 /// Who was in the way, from when to when.

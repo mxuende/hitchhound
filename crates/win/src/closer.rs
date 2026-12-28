@@ -5,7 +5,7 @@ use crate::etw::{self, control, props};
 use crate::setup::Folder;
 use crate::sys::*;
 use lagcam_core::model::{Kind, Off, PartOf, Pid, Refused, Tid, Trace};
-use lagcam_etl::{refusals, strangers, swap_files, whose, Facts, Held, Inside, Loaded, Proof, Recording};
+use lagcam_etl::{strangers, swap_files_in, whose, Facts, Held, Inside, Loaded, Proof, Recording, Watch};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::io::{Read, Write};
@@ -87,6 +87,8 @@ struct Shared {
     state: Mutex<State>,
     bell: Condvar,
     guard: Mutex<Option<Child>>,
+    /// Whoever uses the recording of files holds this.
+    filing: Mutex<()>,
 }
 
 pub struct Closer(Arc<Shared>);
@@ -140,7 +142,12 @@ impl Closer {
     /// `names`: the sessions of the recorder, of the delays and of the files. `one`: the mutex that says there is only one of us.
     pub fn new(names: [String; 3], one: &str) -> Closer {
         etw::stop(&names[FILES]); // left over from a crash
-        Closer(Arc::new(Shared { names, one: one.into(), state: Mutex::default(), bell: Condvar::new(), guard: Mutex::default() }))
+        let shared = Arc::new(Shared { names, one: one.into(), state: Mutex::default(), bell: Condvar::new(), guard: Mutex::default(), filing: Mutex::default() });
+        // Or the pages that come out of the swap file during the first freeze have no name. If it cannot be done now, the
+        // first look asks again.
+        let s = shared.clone();
+        let _ = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || swap_at_start(&s));
+        Closer(shared)
     }
 
     /// This thread has not looked at its messages for a while. Returns at once.
@@ -200,23 +207,28 @@ impl Closer {
     }
 }
 
+/// There is nothing to clean up.
+fn goodbye(guard: Option<Child>) {
+    let Some(mut g) = guard else { return };
+    if let Some(mut pipe) = g.stdin.take() {
+        let _ = pipe.write_all(GOODBYE);
+    }
+    for _ in 0..50 {
+        if !matches!(g.try_wait(), Ok(None)) {
+            return;
+        }
+        std::thread::sleep(STEP / 5);
+    }
+    let _ = g.kill();
+}
+
 impl Drop for Closer {
     fn drop(&mut self) {
         self.over();
         let s = self.0.state();
         drop(self.0.bell.wait_timeout_while(s, Duration::from_secs(2), |s| s.busy > 0));
-        if let Some(mut g) = self.0.guard.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            if let Some(mut pipe) = g.stdin.take() {
-                let _ = pipe.write_all(GOODBYE); // nothing to clean up
-            }
-            for _ in 0..50 {
-                if !matches!(g.try_wait(), Ok(None)) {
-                    return;
-                }
-                std::thread::sleep(STEP / 5);
-            }
-            let _ = g.kill();
-        }
+        let guard = self.0.guard.lock().unwrap_or_else(|e| e.into_inner()).take();
+        goodbye(guard);
     }
 }
 
@@ -570,16 +582,16 @@ fn with_letter(path: &str, letters: &[(String, String)]) -> String {
 /// moment (up to 0.2 s).
 struct Opens<'a>(&'a str);
 
+const OPENED: u32 = EVENT_TRACE_FLAG_FILE_IO | EVENT_TRACE_FLAG_FILE_IO_INIT;
+/// Also which file has which key. Windows 11 tells all of them at the end (0.05 s more), servers each one when it is used
+/// for the first time; when memory is short, that is the swap file.
+const NAMES: u32 = EVENT_TRACE_FLAG_DISK_IO | EVENT_TRACE_FLAG_DISK_FILE_IO;
+
 impl<'a> Opens<'a> {
-    /// `names`: also which file has which key. Some Windows tell all of them at the end (0.05 s more), others each one when it
-    /// is used for the first time; when memory is short, that is the swap file.
-    fn start(name: &'a str, file: &str, names: bool) -> Result<Opens<'a>, String> {
+    fn start(name: &'a str, file: &str, flags: u32) -> Result<Opens<'a>, String> {
         let mut x = props();
         x.p.LogFileMode = EVENT_TRACE_FILE_MODE_SEQUENTIAL | EVENT_TRACE_SYSTEM_LOGGER_MODE | EVENT_TRACE_STOP_ON_HYBRID_SHUTDOWN;
-        x.p.EnableFlags = EVENT_TRACE_FLAG_FILE_IO | EVENT_TRACE_FLAG_FILE_IO_INIT;
-        if names {
-            x.p.EnableFlags |= EVENT_TRACE_FLAG_DISK_IO | EVENT_TRACE_FLAG_DISK_FILE_IO;
-        }
+        x.p.EnableFlags = flags;
         (x.p.BufferSize, x.p.MinimumBuffers, x.p.MaximumBuffers, x.p.MaximumFileSize) = (64, 16, 64, FILES_MB);
         x.p.LogFileNameOffset = std::mem::offset_of!(etw::Props, file) as u32;
         x.file.iter_mut().zip(wide(file)).for_each(|(to, c)| *to = c);
@@ -596,6 +608,23 @@ impl Drop for Opens<'_> {
     }
 }
 
+/// Asks which files Windows swaps memory to, before anything has frozen.
+fn swap_at_start(s: &Shared) {
+    let _mine = s.filing.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(folder) = s.protect().and_then(|_| Folder::new()) else { return };
+    let file = folder.file("names.etl");
+    let Ok(opens) = Opens::start(&s.names[FILES], &file, NAMES) else { return };
+    drop(opens);
+    let swap = std::fs::File::open(&file).and_then(|mut f| swap_files_in(&mut f)).unwrap_or_default();
+    drop(folder);
+    // Until the first freeze nobody needs the second process.
+    let mut state = s.state();
+    state.swap = swap;
+    let guard = if state.busy == 0 { s.guard.lock().unwrap_or_else(|e| e.into_inner()).take() } else { None };
+    drop(state);
+    goodbye(guard);
+}
+
 fn files(s: &Shared, pid: Pid, tid: Tid, began: Instant) -> Result<(), String> {
     if open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).is_none_or(|p| is_ours(&p)) {
         return Ok(());
@@ -606,23 +635,27 @@ fn files(s: &Shared, pid: Pid, tid: Tid, began: Instant) -> Result<(), String> {
     if free_bytes(&file).is_some_and(|b| b < 4 * ((FILES_MB as u64) << 20)) {
         return Err("the system disk is nearly full".into());
     }
+    let _mine = s.filing.lock().unwrap_or_else(|e| e.into_inner());
     let named = !s.state().swap.is_empty();
-    let opens = Opens::start(&s.names[FILES], &file, !named)?;
-    s.note(began, "files on");
+    let opens = Opens::start(&s.names[FILES], &file, if named { OPENED } else { OPENED | NAMES })?;
+    s.note(began, if named { "files on, swap files known" } else { "files on" });
     let letters = letters();
     let mut held = Held::default();
+    // The recording grows to many MB; in this program, which always runs, only a small piece of it is in memory at a time.
+    let mut watch = Watch::new(tid);
     let mut step = FILES_STEP;
     loop {
         let last = s.rest(began, step);
         let start = Instant::now();
         control(&s.names[FILES], &mut props(), EVENT_TRACE_CONTROL_FLUSH);
-        let seen = std::fs::read(&file).ok().and_then(|b| refusals(&b, tid).ok()).unwrap_or_default();
-        held.look(&seen);
+        let _ = std::fs::File::open(&file).and_then(|mut f| watch.more(&mut f));
+        let seen = &watch.seen;
+        held.look(seen);
         s.change(|l| l.locked = held.proof().map(|p| Proof { file: with_letter(&p.file, &letters), ..p.clone() }));
         if last {
             break;
         }
-        if let Some(f) = held.question(&seen) {
+        if let Some(f) = held.question(seen) {
             held.answer(f, &holders(&with_letter(f, &letters)), qpc());
         }
         // Once we know who it is, we only watch how long it goes on.
@@ -633,9 +666,9 @@ fn files(s: &Shared, pid: Pid, tid: Tid, began: Instant) -> Result<(), String> {
         }
     }
     drop(opens); // or the folder cannot go
-    s.note(began, "files off");
+    s.note(began, &format!("files off, {} KB", std::fs::metadata(&file).map_or(0, |m| m.len()) >> 10));
     if !named {
-        let swap = std::fs::read(&file).map(|b| swap_files(&b)).unwrap_or_default();
+        let swap = std::fs::File::open(&file).and_then(|mut f| swap_files_in(&mut f)).unwrap_or_default();
         s.note(began, &format!("{} swap files known", swap.len()));
         s.state().swap = swap;
     }

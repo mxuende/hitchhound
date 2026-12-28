@@ -12,7 +12,7 @@ mod whose;
 mod xpress;
 
 pub use kernel::{Info, DEV_UNKNOWN};
-pub use refused::{refusals, Held, Proof, Refusal};
+pub use refused::{refusals, Held, Proof, Refusal, Watch};
 pub use stacks::{Inside, Loaded};
 pub use summary::{summary, Count, Summary};
 pub use whose::{strangers, whose, Facts};
@@ -130,7 +130,17 @@ pub fn raw(bytes: &[u8], mut f: impl FnMut(Raw<'_>)) -> Result<(), Error> {
 ///
 /// "swapfile.sys" is another one than "pagefile.sys": apps from the store are put there even if memory is not short.
 pub fn swap_files(bytes: &[u8]) -> Vec<(u64, String)> {
+    swap_files_in(&mut std::io::Cursor::new(bytes)).unwrap_or_default()
+}
+
+/// The same from a file, of which never more than a piece is in memory.
+pub fn swap_files_in(file: &mut (impl std::io::Read + std::io::Seek)) -> std::io::Result<Vec<(u64, String)>> {
     let mut all: Vec<(u64, String)> = vec![];
+    refused::pieces(file, 0, |b| learn(b, &mut all))?;
+    Ok(all)
+}
+
+fn learn(bytes: &[u8], all: &mut Vec<(u64, String)>) {
     let _ = raw(bytes, |e| {
         let Some(key) = e.data.get(..8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes) else { return };
         if !matches!(e.hook, 0x0400 | 0x0420 | 0x0423 | 0x0424) {
@@ -145,7 +155,6 @@ pub fn swap_files(bytes: &[u8]) -> Vec<(u64, String)> {
             all.push((key, name));
         }
     });
-    all
 }
 
 /// Two years. A later time can only be damage; whoever adds up times must not overflow because of it.

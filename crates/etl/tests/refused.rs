@@ -1,7 +1,8 @@
 //! Locked files: what was refused, and who may be named.
 mod builder;
 use builder::*;
-use lagcam_etl::{refusals, Held, Proof, Refusal};
+use lagcam_etl::{refusals, Held, Proof, Refusal, Watch};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 
 const NO: u32 = 0xc000_0043;
 const DOC: &str = r"\Device\HarddiskVolume3\数据\report 1.docx";
@@ -91,4 +92,67 @@ fn who_may_be_named() {
     // Several files: the one it wants now.
     let mixed: Vec<_> = every(20, 170).into_iter().map(|r| (r.0, r"\a.txt")).chain(every(180, 900)).collect();
     assert_eq!(run(&mixed, &[&[], &[7], &[7]]).map(|p| (p.file, p.holder)), Some((DOC.into(), 7)));
+}
+
+/// Counts what is asked of it.
+struct Counted(Cursor<Vec<u8>>, usize, usize);
+impl Read for Counted {
+    fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.0.read(to)?;
+        (self.1, self.2) = (self.1.max(to.len()), self.2 + n);
+        Ok(n)
+    }
+}
+impl Seek for Counted {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        self.0.seek(to)
+    }
+}
+
+/// The resident program follows a recording that grows. It sees the same as if it read all of it every time, but reads only
+/// what is new, and never much of it at once.
+#[test]
+fn a_recording_that_grows() {
+    let mut e = Etl { size: 65536, ..Default::default() };
+    let mut expected = vec![];
+    // Every round: a request begins on one processor and is answered on the other, whose piece is written first; the last one
+    // is answered in the next round only.
+    for round in 0..200u64 {
+        let t = 10_000 + round * 1000;
+        e.buf(1, |b| {
+            if round > 0 {
+                b.opened(t, 0xb, NO);
+                expected.push((t, "late"));
+            }
+            b.open(t + 5, 0xa, 804, DOC); // somebody else's
+            b.opened(t + 8, 0xa, NO);
+            b.opened(t + 20, 0xa, NO);
+            expected.push((t + 20, "here"));
+        });
+        e.buf(0, |b| {
+            b.open(t + 10, 0xa, 404, "here");
+            b.open(t + 30, 0xb, 404, "late");
+        });
+    }
+    let bytes = e.bytes();
+    let expected: Vec<Refusal> = expected.into_iter().map(|(ts, f)| Refusal { ts, file: f.into() }).collect();
+    assert_eq!(refusals(&bytes, 404).unwrap(), expected);
+
+    let mut w = Watch::new(404);
+    let head = bytes.len() - 400 * 65536;
+    let mut file = Counted(Cursor::new(vec![]), 0, 0);
+    for step in [0, 1, 1, 7, 20, 200] {
+        let to = head + step * 2 * 65536;
+        let from = file.0.get_ref().len();
+        file.0.get_mut().extend(&bytes[from..to.min(bytes.len()).max(from)]);
+        w.more(&mut file).unwrap();
+        assert_eq!(w.seen.len(), (2 * step).saturating_sub(1), "after round {step}");
+    }
+    assert_eq!(w.seen, expected);
+    assert!(file.1 <= 256 << 10, "{} bytes at once", file.1);
+    assert!(file.2 < 3 * bytes.len(), "{} bytes read of a recording of {}", file.2, bytes.len());
+    // One that is still being written: the rest comes next time.
+    let mut w = Watch::new(404);
+    w.more(&mut Cursor::new(&bytes[..head + 65536 + 5000])).unwrap();
+    assert_eq!((w.bytes, w.seen.len()), (head as u64 + 65536, 0));
 }
