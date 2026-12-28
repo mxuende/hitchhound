@@ -2,6 +2,7 @@
 //! * the watcher: asks the window in front all the time, from a thread nobody can hold up;
 //! * the sampler: Windows' own table of all threads ten times a second while a window is silent (did the frozen thread run,
 //!   want to run, or wait? who used the processors?) and Windows' own wait chains (who has what it waits for?).
+use super::disk;
 use super::sys::*;
 use super::view::{BUSY, CLASS, LAST};
 use crate::judge::Evidence;
@@ -46,6 +47,8 @@ struct Shared {
     fronts: Mutex<Vec<(i64, String)>>,
     /// The memory, 20 times a second, so that no silence is without it.
     rooms: Mutex<Vec<(i64, Room)>>,
+    /// Which program a thread belonged to since when. Numbers are used again.
+    whose: Mutex<HashMap<u32, Vec<(i64, u32, String)>>>,
     stop: AtomicBool,
 }
 pub struct Watch(Arc<Shared>);
@@ -58,7 +61,11 @@ pub struct Seen {
 
 impl Watch {
     pub fn new() -> Watch {
-        let s = Arc::new(Shared { open: 0.into(), asked: 0.into(), gaps: Mutex::new(vec![]), seen: Mutex::new(HashMap::new()), late: Mutex::new(vec![]), alive: Mutex::default(), fronts: Mutex::default(), rooms: Mutex::default(), stop: false.into() });
+        let s = Arc::new(Shared { open: 0.into(), asked: 0.into(), gaps: Mutex::new(vec![]), seen: Mutex::new(HashMap::new()), late: Mutex::new(vec![]), alive: Mutex::default(), fronts: Mutex::default(), rooms: Mutex::default(), whose: Mutex::default(), stop: false.into() });
+        match disk::listen() {
+            Ok(()) => {}
+            Err(e) => println!("  # no disk recording for the watcher, error {e}: he says nothing about the disk"),
+        }
         let t = s.clone();
         std::thread::Builder::new().name("watcher".into()).spawn(move || watcher(&t)).expect("a thread");
         let t = s.clone();
@@ -76,7 +83,13 @@ impl Watch {
     }
     pub fn stop(&self) -> Seen {
         self.0.stop.store(true, Relaxed);
-        sleep(700);
+        sleep(1_500); // the last disk events are on their way
+        disk::hush();
+        let requests = disk::requests();
+        let whose = self.0.whose.lock().unwrap_or_else(|e| e.into_inner());
+        // The owner known at that time, or the first one after it: a new thread is seen half a second later.
+        let who = |tid: u32, at: i64| whose.get(&tid).and_then(|v| v.iter().rev().find(|x| x.0 <= at).or(v.first())).map_or_else(|| "unknown thread".into(), |x| x.2.clone());
+        println!("  # the watcher's disk recording: {} requests", requests.len());
         let mut g = self.0.gaps.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let seen = self.0.seen.lock().unwrap_or_else(|e| e.into_inner());
         let rooms = self.0.rooms.lock().unwrap_or_else(|e| e.into_inner());
@@ -86,6 +99,17 @@ impl Watch {
             }
             if let Some((thread, program)) = x.counted {
                 x.evidence.count(thread, program);
+            }
+            if !requests.is_empty() {
+                let e = &mut x.evidence;
+                (e.disk, e.disk_rate) = disk::load(&requests, x.from, x.to, who);
+                let mine: Vec<_> = requests.iter().filter(|r| r.tid == x.w.tid && r.to > x.from && r.from < x.to).collect();
+                e.text = format!(
+                    "disk {:.0} MB/s {:.0} requests/s, bytes/requests of {}; its own thread asked {} times, longest {:.0} ms; {}",
+                    e.disk_rate.0, e.disk_rate.1,
+                    e.disk.iter().take(4).map(|d| format!("{} {:.0}%/{:.0}%", d.0, d.1 * 100.0, d.2 * 100.0)).collect::<Vec<_>>().join(" "),
+                    mine.len(), mine.iter().map(|r| ms(r.to - r.from)).fold(0.0, f64::max), e.text
+                );
             }
             // The worst moment from just before to just after.
             let near = rooms.iter().filter(|r| r.0 > x.from - freq() / 5 && r.0 < x.to + freq() / 5).map(|r| r.1);
@@ -206,8 +230,7 @@ impl Drop for Meter {
     }
 }
 
-/// Do the two counters say what is known? A thread that computes, one that sleeps, one that does both; and 48 MB written to
-/// the disk by ourselves.
+/// Do the signs say what is known? A thread that computes, one that sleeps, one that does both; and the disk.
 pub fn counters_are_right() -> bool {
     let mut good = true;
     for (name, busy, idle, low, high) in [("computes", 400, 0, 0.8, 1.01), ("sleeps", 0, 400, -0.01, 0.02), ("does both", 20, 20, 0.3, 0.7)] {
@@ -233,65 +256,30 @@ pub fn counters_are_right() -> bool {
         println!("counters: a thread that {name}: {share:.3?}");
         good &= share.is_some_and(|s| s.0 >= low && s.0 <= high && s.1 >= s.0 - 0.02);
     }
-    for way in ["as it is", "after diskperf -y"] {
-        if way != "as it is" {
-            println!("counters: {}", ps("diskperf -y"));
-        }
-        for direct in [false, true] {
-            println!("counters: 48 MB written {}, {way}: Windows counted {:.1?} (MB, requests) for us", if direct { "past the cache" } else { "and flushed" }, written(48, direct));
-        }
-    }
-    let mut buffer = vec![0u64; 262_144];
-    println!("counters: behind our threads: {}", what_moves(&mut buffer));
-    good
+    good & disk_is_right()
 }
-/// How much Windows counts for us when we write so many MB.
-fn written(mb: usize, direct: bool) -> Option<(f64, i64)> {
+/// 48 MB written past the cache by ourselves: the watcher's disk recording has to say so.
+pub fn disk_is_right() -> bool {
     use std::os::windows::fs::OpenOptionsExt;
-    let mut buffer = vec![0u64; 262_144];
-    let me = std::process::id();
-    let a = table(&mut buffer, 0)?.disk.get(&me).copied()?;
+    if let Err(e) = disk::listen() {
+        println!("counters: no disk recording, error {e}");
+        return false;
+    }
+    sleep(500);
+    let from = qpc();
     let file = std::env::temp_dir().join("daily-counters.bin");
     let data = vec![0x0707_0707_0707_0707u64; (1 << 20) / 8 + 512];
     let skip = (4096 - data.as_ptr() as usize % 4096) % 4096; // past the cache only whole pages at whole addresses are written
     let bytes = unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>().add(skip), 1 << 20) };
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
-    if direct {
-        o.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_NO_BUFFERING);
-    }
-    let done = o.open(&file).and_then(|mut f| (0..mb).try_for_each(|_| std::io::Write::write_all(&mut f, bytes)).and_then(|()| f.sync_all()));
-    let b = table(&mut buffer, 0).and_then(|t| t.disk.get(&me).copied());
+    let done = std::fs::OpenOptions::new().write(true).create(true).truncate(true).custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_NO_BUFFERING).open(&file).and_then(|mut f| (0..48).try_for_each(|_| std::io::Write::write_all(&mut f, bytes)));
+    let (to, me) = (qpc(), unsafe { GetCurrentThreadId() });
+    sleep(2_500);
+    disk::hush();
     let _ = std::fs::remove_file(&file);
-    done.ok()?;
-    b.map(|b| ((b.0 - a.0) as f64 / 1048576.0, b.1 - a.1))
-}
-/// Our own raw part of the full table: number of threads and everything behind them.
-fn behind(buffer: &mut Vec<u64>) -> Option<(usize, Vec<u8>)> {
-    table(buffer, 0)?;
-    let bytes: &[u8] = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast(), buffer.len() * 8) };
-    let u32_at = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
-    let mut p = 0;
-    loop {
-        let (next, threads) = (u32_at(p)?, u32_at(p + 4)?);
-        if u32_at(p + 0x50)? == std::process::id() as usize {
-            let from = p + 0x100 + threads * 0x50;
-            return Some((threads, bytes.get(from..if next == 0 { from + threads * 0x40 + 0x180 } else { p + next })?.to_vec()));
-        }
-        if next == 0 {
-            return None;
-        }
-        p += next;
-    }
-}
-/// Which of these numbers move when we write 48 MB?
-fn what_moves(buffer: &mut Vec<u64>) -> String {
-    let (Some(a), _, Some(b)) = (behind(buffer), written(48, true), behind(buffer)) else { return "we are not in the table".into() };
-    let at = |v: &[u8], i: usize| v.get(i..i + 8).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap_or_default()));
-    let n = a.1.len().min(b.1.len()) / 8;
-    let moved: Vec<String> = (0..n).filter(|i| at(&a.1, i * 8) != at(&b.1, i * 8)).map(|i| format!("+{:#x}: {:x} -> {:x}", i * 8, at(&a.1, i * 8), at(&b.1, i * 8))).collect();
-    let tail: Vec<String> = (n.saturating_sub(48)..n).map(|i| format!("{:x}", at(&b.1, i * 8))).collect();
-    format!("{} then {} threads, {} then {} bytes; moved: {}; the last: {}", a.0, b.0, a.1.len(), b.1.len(), moved.join(", "), tail.join(" "))
+    let (list, rate) = disk::load(&disk::requests(), from, to, |t, _| if t == me { "we".into() } else { "others".into() });
+    let ours = list.iter().find(|x| x.0 == "we").map_or(0.0, |x| x.1 * rate.0 * ms(to - from) / 1000.0);
+    println!("counters: 48 MB written ({}) in {:.0} ms: the disk recording saw {ours:.1} MB of us; all {list:.2?}", done.is_ok(), ms(to - from));
+    (40.0..60.0).contains(&ours)
 }
 
 // ---- the table of all threads ------------------------------------------------------------
@@ -301,8 +289,8 @@ struct Table {
     at: i64,
     /// pid -> name, processor time in 100 ns, bytes read and written.
     programs: HashMap<u32, (String, i64, i64)>,
-    /// pid -> bytes and requests that really went to a disk. Empty when Windows does not tell.
-    disk: HashMap<u32, (i64, i64)>,
+    /// Thread -> its program.
+    threads: Vec<(u32, u32)>,
     /// The thread we ask for: processor time in 100 ns, state, reason of the wait.
     thread: Option<(i64, u32, u32)>,
     room: Option<Room>,
@@ -339,23 +327,15 @@ fn fetched(t: &Table) -> u32 {
     t.room.map_or(0, |r| r.fetched)
 }
 
-/// Windows' full table (148) has the disk counters of every program; only an administrator gets it. Else the plain one (5).
-static FULL: AtomicBool = AtomicBool::new(true);
-
 fn table(buffer: &mut Vec<u64>, tid: u32) -> Option<Table> {
     let mut need = 0;
-    for _ in 0..5 {
-        let r = unsafe { NtQuerySystemInformation(if FULL.load(Relaxed) { 148 } else { 5 }, buffer.as_mut_ptr().cast(), (buffer.len() * 8) as u32, &mut need) };
+    for _ in 0..4 {
+        let r = unsafe { NtQuerySystemInformation(5, buffer.as_mut_ptr().cast(), (buffer.len() * 8) as u32, &mut need) };
         if r == 0 {
             break;
         }
-        if r != STATUS_INFO_LENGTH_MISMATCH {
-            FULL.store(false, Relaxed);
-        }
         buffer.resize(buffer.len().max(need as usize / 8 + 32_768), 0);
     }
-    let full = FULL.load(Relaxed);
-    let size = if full { 0x88 } else { 0x50 }; // of one thread
     let bytes: &[u8] = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast(), buffer.len() * 8) };
     let u32_at = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     let i64_at = |at: usize| bytes.get(at..at + 8).map(|b| i64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]));
@@ -367,19 +347,13 @@ fn table(buffer: &mut Vec<u64>, tid: u32) -> Option<Table> {
         let pid = i64_at(p + 0x50)? as u32;
         let (len, name_at) = (u32_at(p + 0x38)? as usize & 0xFFFF, (i64_at(p + 0x40)? as usize).wrapping_sub(base));
         let name = bytes.get(name_at..name_at.wrapping_add(len)).map(|b| String::from_utf16_lossy(&b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>())).unwrap_or_default();
-        // The full table gives the whole path, the plain one the file name.
-        let name = name.rsplit('\\').next().unwrap_or_default().to_lowercase();
-        t.programs.insert(pid, (name, i64_at(p + 0x28)? + i64_at(p + 0x30)?, i64_at(p + 0xE8)? + i64_at(p + 0xF0)?));
+        t.programs.insert(pid, (name.to_lowercase(), i64_at(p + 0x28)? + i64_at(p + 0x30)?, i64_at(p + 0xE8)? + i64_at(p + 0xF0)?));
         for i in 0..threads {
-            let q = p + 0x100 + i * size;
+            let q = p + 0x100 + i * 0x50;
+            t.threads.push((i64_at(q + 0x30)? as u32, pid));
             if i64_at(q + 0x30)? as u32 == tid {
                 t.thread = Some((i64_at(q)? + i64_at(q + 8)?, u32_at(q + 0x44)?, u32_at(q + 0x48)?));
             }
-        }
-        if full {
-            // Behind the threads: bytes read, bytes written, reads, writes, flushes.
-            let q = p + 0x100 + threads * size;
-            t.disk.insert(pid, (i64_at(q)? + i64_at(q + 8)?, i64_at(q + 16)? + i64_at(q + 24)?));
         }
         if next == 0 {
             return Some(t);
@@ -472,6 +446,15 @@ fn wait_chain(session: *const core::ffi::c_void, tid: u32) -> (String, Option<St
 
 /// Notes who is there. Somebody seen twice within three seconds was there all the time between.
 fn register(s: &Shared, t: &Table) {
+    {
+        let mut whose = s.whose.lock().unwrap_or_else(|e| e.into_inner());
+        for (tid, pid) in &t.threads {
+            let v = whose.entry(*tid).or_default();
+            if v.last().is_none_or(|l| l.1 != *pid) {
+                v.push((t.at, *pid, t.programs.get(pid).map_or(String::new(), |p| p.0.clone())));
+            }
+        }
+    }
     let mut all = s.alive.lock().unwrap_or_else(|e| e.into_inner());
     for (name, _, _) in t.programs.values() {
         match all.get_mut(name) {
@@ -591,18 +574,6 @@ fn sampler(s: &Shared) {
                     x.1 += io - old.map_or(0, |o| o.2);
                 }
             }
-            let mut real: HashMap<&str, (f64, f64)> = HashMap::new();
-            for (pid, d) in &after.disk {
-                let (old, name) = (b.disk.get(pid).copied().unwrap_or_default(), after.programs.get(pid).map_or("", |p| p.0.as_str()));
-                let x = real.entry(name).or_default();
-                (x.0, x.1) = (x.0 + (d.0 - old.0).max(0) as f64, x.1 + (d.1 - old.1).max(0) as f64);
-            }
-            let sum = real.values().fold((0.0, 0.0), |a, x| (a.0 + x.0, a.1 + x.1));
-            e.disk_rate = (sum.0 / 1048.576 / time, sum.1 * 1000.0 / time);
-            // The kernel writes for everybody: under its name it stands as "system".
-            e.disk = real.into_iter().filter(|x| x.1.0 + x.1.1 > 0.0).map(|(n, x)| (n.to_string(), x.0 / sum.0.max(1.0), x.1 / sum.1.max(1.0))).collect();
-            e.disk.sort_by(|a, b| (b.1 + b.2).total_cmp(&(a.1 + a.2)));
-            e.disk.truncate(6);
             let processors = unsafe { GetActiveProcessorCount(0) }.max(1);
             e.full = Some(busy.values().map(|x| x.0).sum::<f64>() / time / f64::from(processors));
             let mut disk: Vec<_> = busy.iter().map(|(n, x)| (n.to_string(), x.1)).collect();
@@ -613,13 +584,11 @@ fn sampler(s: &Shared) {
             let mut st: Vec<_> = states.iter().collect();
             st.sort_by_key(|x| std::cmp::Reverse(x.1));
             e.text = format!(
-                "states {}; over {time:.0} ms: processors {:.0}% in use, cpu {}; files {}; disk {:.0} MB/s {:.0} requests/s {}; memory {:.0} MB free, {:.0}% promised, {} pages fetched; chain {}",
+                "states {}; over {time:.0} ms: processors {:.0}% in use, cpu {}; files {}; memory {:.0} MB free, {:.0}% promised, {} pages fetched; chain {}",
                 st.iter().take(3).map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(" "),
                 e.full.unwrap_or(0.0) * 100.0,
                 list.iter().take(5).map(|(n, t)| format!("{n} {t:.0}")).collect::<Vec<_>>().join(" "),
                 disk.iter().take(3).filter(|d| d.1 > 1 << 20).map(|(n, b)| format!("{n} {} MB", b >> 20)).collect::<Vec<_>>().join(" "),
-                e.disk_rate.0, e.disk_rate.1,
-                e.disk.iter().take(3).map(|d| format!("{} {:.0}%/{:.0}%", d.0, d.1 * 100.0, d.2 * 100.0)).collect::<Vec<_>>().join(" "),
                 low.map_or(-1.0, |l| l.free_mb), low.map_or(-1.0, |l| l.promised * 100.0), fetched(&after).wrapping_sub(fetched(b)), chain.0
             );
             e.own = list.iter().find(|x| x.0 == name_of(w.pid)).map_or(0.0, |x| x.1 / time);

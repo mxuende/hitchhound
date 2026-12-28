@@ -43,7 +43,7 @@ pub struct Evidence {
     pub full: Option<f64>,
     /// `ran` and `own` were counted by the processor itself for exactly this silence, not by looking now and then.
     pub exact: bool,
-    /// Who really moved data to and from the disk, by Windows' own counters: share of the bytes, share of the requests, most first.
+    /// Who really moved data to and from the disk, by Windows' own events: share of the bytes, share of the requests, most first.
     pub disk: Vec<(String, f64, f64)>,
     /// All programs together: MB and requests per second.
     pub disk_rate: (f64, f64),
@@ -292,7 +292,7 @@ pub fn changed(e: &Evidence, s: &Said, victim: &str) -> Option<&'static str> {
     let before = natural(&Evidence { exact: false, disk: vec![], ..e.clone() }, s, victim);
     match (before, natural(e, s, victim)) {
         (Mark::Unexplained, Mark::Agrees) if e.ran >= 0.5 => Some("half: it computed 50 to 70% of the silence"),
-        (Mark::Unexplained, Mark::Agrees) if e.io >= 0.6 => Some("disk: by the disk counters"),
+        (Mark::Unexplained, Mark::Agrees) if e.io >= 0.6 => Some("disk: by the disk requests"),
         (Mark::Unexplained, Mark::Agrees) => Some("threads: the other threads of the same program computed"),
         (Mark::Agrees, Mark::Unexplained) => Some("lost: it agreed by the rules before"),
         _ => None,

@@ -1,5 +1,6 @@
 mod act;
 mod crew;
+mod disk;
 mod evidence;
 mod fault;
 mod game;
