@@ -360,6 +360,9 @@ mod real {
         println!("files to swap to: {before:x?}\n");
         println!("{:<34} page reads: pagefile.sys / swapfile.sys / other file / no name / no key", "");
         let mut wrong = 0;
+        // Every page read of every program: which case, was it one of our program's, key, why its thread waited last.
+        let mut all: Vec<(&str, bool, u64, String)> = vec![];
+        let mut known: BTreeMap<u64, String> = first.iter().filter(|f| is_swap(f.1)).map(|f| (*f.0, f.1.clone())).collect();
         // Eating comes last: what others lose then they fetch back later.
         let healthy = ["own, large files", "programs start", "own", "mapped", "copied"].map(|w| (0..rounds).map(move |r| (r, w)));
         for (round, what) in healthy.into_iter().flatten().chain((0..rounds).map(|r| (r, "own, by eating"))) {
@@ -433,6 +436,26 @@ mod real {
                     let pid = r.threads.get(&tid).map_or(0, |t| t.pid);
                     r.processes.get(&pid).map_or(format!("program {pid}"), |p| p.name.clone())
                 };
+                known.extend(now.iter().filter(|f| is_swap(f.1)).map(|f| (*f.0, f.1.clone())));
+                known.extend(lagcam_etl::swap_files(&std::fs::read("pages.etl").unwrap_or_default()));
+                let mut last: HashMap<u32, (u64, String)> = HashMap::new();
+                let mut whys = vec![];
+                for e in &r.events {
+                    match e.kind {
+                        Kind::Switch { prev, off: Off::Wait(why), .. } => drop(last.insert(prev, (e.t, format!("{why:?}")))),
+                        Kind::HardFault { tid, took, .. } => {
+                            let w = last.get(&tid).filter(|w| w.0 + took >= e.t);
+                            whys.push((tid, w.map_or("did not wait".into(), |w| w.1.clone())));
+                        }
+                        _ => {}
+                    }
+                }
+                // Both lists hold the page reads in the same order.
+                if whys.len() == faults.len() && whys.iter().zip(&faults).all(|(w, f)| w.0 == f.tid) {
+                    all.extend(faults.iter().zip(whys).map(|(f, w)| (what, inside(&f) || rest(&f), f.key, w.1)));
+                } else {
+                    println!("    {} and {} page reads: not counted below", whys.len(), faults.len());
+                }
                 let mut who: BTreeMap<String, u32> = BTreeMap::new();
                 faults.iter().filter(|f| now.get(&f.key).is_some_and(|n| is_swap(n))).for_each(|f| *who.entry(program(f.tid)).or_default() += 1);
                 let mut who: Vec<_> = who.into_iter().collect();
@@ -466,6 +489,12 @@ mod real {
                     println!("    the key has changed: {:x?}", swap(&now));
                 }
             }
+        }
+        println!("\nwith what is known at the end: {known:x?}\ncase, whose pages, from a swap file or not, why the thread waited last: how many");
+        let mut table: BTreeMap<(&str, bool, bool, &str), u32> = BTreeMap::new();
+        all.iter().for_each(|a| *table.entry((a.0, a.1, known.contains_key(&a.2), &a.3)).or_default() += 1);
+        for ((what, own, swap, why), n) in table {
+            println!("count: {what}, {}, {}, {why}: {n}", if own { "the program's" } else { "others'" }, if swap { "SWAP" } else { "file" });
         }
         println!("\nname and address do not fit: {wrong} times");
         let (_, note) = names();
