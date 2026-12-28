@@ -25,6 +25,11 @@ pub enum Why {
     PageIn,
     /// Lock, event, message, reply from another program: cannot be told apart from the event alone.
     Object,
+    /// Waits in a queue for its next job (a worker of a pool), or for the next question (a server). Mostly at rest, but no
+    /// proof of it: a program that works with a queue also gets the answers of disk, network and others through it.
+    Queue,
+    /// Has asked another program and waits for its reply.
+    Reply,
     Exited,
     Unknown,
 }
