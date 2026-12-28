@@ -1,0 +1,65 @@
+# Prepares the files of a release for both kinds of Windows computers, with checksums. Started by hand. It publishes nothing: the
+# files are only kept with the run for a few days. Each is built twice in different folders and must be the same, byte for byte.
+name: release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.run_id }}
+
+env:
+  CARGO_TERM_COLOR: never
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2022, kind: x64 }
+          - { os: windows-2025, kind: x64 }
+          - { os: windows-11-arm, kind: arm64 }
+    name: ${{ matrix.kind }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+      - name: Build
+        timeout-minutes: 11
+        run: crates/win/release.sh out ${{ matrix.kind }}
+      - name: Build again from a copy in another folder, with another place for the packages
+        timeout-minutes: 11
+        run: |
+          mkdir -p "$RUNNER_TEMP/a b" && git archive HEAD | tar -x -C "$RUNNER_TEMP/a b"
+          CARGO_HOME="$RUNNER_TEMP/other home" "$RUNNER_TEMP/a b/crates/win/release.sh" "$RUNNER_TEMP/second" ${{ matrix.kind }}
+          cmp out/hitchhound-${{ matrix.kind }}.exe "$RUNNER_TEMP/second/hitchhound-${{ matrix.kind }}.exe" && echo "CHECK same-file-twice PASS"
+      - name: Does it start on a fresh Windows, and what does Windows say about it?
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          $f = Get-Item out/hitchhound-${{ matrix.kind }}.exe
+          $f.VersionInfo | Format-List FileDescription, ProductName, ProductVersion, FileVersion, CompanyName, LegalCopyright, OriginalFilename
+          "size: $($f.Length)"
+          $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($f))
+          if ($text -match '(?i)vcruntime|msvcp|ucrtbase|api-ms-win-crt') { throw 'needs a runtime that a fresh Windows may not have' }
+          if ($f.Length -gt 3MB) { throw 'larger than 3 MB' }
+          & $f check | Select-Object -First 20
+          if ($LASTEXITCODE) { throw "its own check fails: $LASTEXITCODE" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        timeout-minutes: 3
+        with:
+          name: hitchhound-${{ matrix.kind }}-${{ matrix.os }}
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
