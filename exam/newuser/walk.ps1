@@ -101,12 +101,19 @@ function DoubleClick($file) {
 }
 $page = 'Hitchhound.*(Edge|Chrome|Firefox|Internet Explorer|Mozilla)|freezes'
 
+# As most people start a program: the Windows key, its name, Enter.
+$startMenu = {
+  [Windows.Forms.SendKeys]::SendWait('^{ESC}'); Start-Sleep 2
+  [Windows.Forms.SendKeys]::SendWait('Hitchhound'); Start-Sleep 5; Picture 'start-menu-search'
+  $script:was = [U]::All(); [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+}
+
 # One double-click on a file and all that follows: Windows' own questions, ours, until our page is there.
 function Walk($name, $file, $expect) {
   $script:clicks = 1; $box = $null; $hidden = 0
-  $script:was = @(); DoubleClick $file; $before = @($script:was); $t = Get-Date
+  $script:was = @(); if ($file -is [scriptblock]) { & $file } else { DoubleClick $file }; $before = @($script:was); $t = Get-Date
   while (((Get-Date) - $t).TotalSeconds -lt 60) {
-    $w = News $before | Where-Object { $_ -match '\|#32770\||SmartScreen|Windows protected|Security Warning|\|Shell_Dialog' } | Select-Object -First 1
+    $w = News $before | Where-Object { $_ -notmatch '\|System Properties' -and $_ -match '\|#32770\||SmartScreen|Windows protected|Security Warning|\|Shell_Dialog' } | Select-Object -First 1
     if ($w) {
       Start-Sleep -Milliseconds 700
       $h = [IntPtr][int64]($w -split '\|')[0]; $words = Words $h
@@ -139,11 +146,11 @@ $icon = [Drawing.Icon]::ExtractAssociatedIcon($Exe).ToBitmap()
 $colours = @(0..31 | ForEach-Object { $x = $_; 0..31 | ForEach-Object { $icon.GetPixel($x, $_).ToArgb() } } | Select-Object -Unique).Count
 Check 'file-has-an-icon' ($colours -gt 8) "colours=$colours"
 # When the running programs were started: Windows says it for every program we may ask. All but a few, and none in the future.
-$r = & $Exe record --seconds 2 --out C:\walk\r.etl | Where-Object { $_ -match '^\{' } | Select-Object -First 1 | ConvertFrom-Json
-$born = @(Get-Content C:\walk\r.etl.names -ErrorAction SilentlyContinue | Where-Object { $_ -match "^b`t" } | ForEach-Object { [int64]($_ -split "`t")[2] })
+$r = & $Exe record --seconds 2 --out $env:TEMP\r.etl | Where-Object { $_ -match '^\{' } | Select-Object -First 1 | ConvertFrom-Json
+$born = @(Get-Content $env:TEMP\r.etl.names -ErrorAction SilentlyContinue | Where-Object { $_ -match "^b`t" } | ForEach-Object { [int64]($_ -split "`t")[2] })
 $late = @($born | Where-Object { $_ -gt $r.to_qpc + $r.qpc_per_second }).Count; $new = @($born | Where-Object { $_ -gt $r.from_qpc - 60 * $r.qpc_per_second }).Count
 Check 'start-of-every-program' ($r.started -ge 0.9 * $r.processes -and $late -eq 0 -and $new -ge 1) "programs=$($r.processes) started=$($r.started) in_the_last_minute=$new in_the_future=$late"
-Remove-Item C:\walk\r.etl* -ErrorAction SilentlyContinue
+Remove-Item $env:TEMP\r.etl* -ErrorAction SilentlyContinue
 
 # Nobody has ever used the browser on these computers, and its own welcome would cover everything.
 foreach ($k in 'Microsoft\Edge', 'Google\Chrome') {
@@ -179,7 +186,7 @@ Check 'note-by-itself' ([bool]$note -or $quiet -eq 6) "note=$([bool]$note) windo
 # The menu of our icon, first line: show the last one again.
 $before = [U]::All(); [void][U]::SetCursorPos(500, 300)
 [void][U]::PostMessageW((Ours), 0x8003, [IntPtr]::Zero, [IntPtr]0x205); Start-Sleep 1; Picture 'menu'
-[Windows.Forms.SendKeys]::SendWait('{DOWN}{ENTER}')
+[void][U]::SetCursorPos(560, 314); Start-Sleep -Milliseconds 300; [U]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); [U]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
 $note = Await $before 'HitchhoundNote' 8
 Start-Sleep 1; Picture 'note-from-the-menu'
 Check 'note-from-the-menu' ([bool]$note) "$(if ($note) { $note.text; Words $note.h })"
@@ -198,7 +205,7 @@ Check 'older-file-asks-nothing' (!$r.box -and $r.page -and $now -eq '0.2.0') "in
 
 Quit
 Check 'quit' (!(Get-Process hitchhound -ErrorAction SilentlyContinue)) "still running: $(@(Get-Process hitchhound -ErrorAction SilentlyContinue).Count)"
-$r = Walk 'start-menu' $lnk
+$r = Walk 'start-menu' $startMenu
 Check 'started-from-the-start-menu' ($r.page -and !$r.box -and (Get-Process hitchhound -ErrorAction SilentlyContinue)) "question=$($r.box) seconds=$([int]$r.s)"
 
 function Remove($name) {
@@ -252,16 +259,21 @@ function As-System($name, $program, $arguments) {
 }
 $r = Walk 'for-two-users' "$down\Hitchhound.exe"; Start-Sleep 3; $with = Recording
 $my = (Get-Process -Id $PID).SessionId
-Say "screens: $((query session 2>&1) -join ' ;; ')"; Say "taking it away: $([U]::WTSDisconnectSession([IntPtr]::Zero, $my, $false)) $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"; Start-Sleep 4; Say "screens: $((query session 2>&1) -join ' ;; ')"; $gone = Recording
+# GitHub's machines log their user on again at once, unless this is 0.
+$logon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'; $auto = (Get-ItemProperty $logon).AutoAdminLogon
+Set-ItemProperty $logon AutoAdminLogon '0'
+function Away { [bool](query session 2>$null | Where-Object { $_ -match "\s$my\s+Disc" }) }
+Say "screens: $((query session 2>&1) -join ' ;; ')"; Say "taking it away: $([U]::WTSDisconnectSession([IntPtr]::Zero, $my, $false)) $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"; Start-Sleep 4; Say "screens: $((query session 2>&1) -join ' ;; ')"; $gone = Recording; $away = Away
 As-System 'walk back' "$env:WINDIR\System32\tscon.exe" "$my /dest:console"; Start-Sleep 6; $back = Recording
-Check 'another-user-takes-the-screen' ($with -eq 1 -and $gone -eq 0 -and $back -eq 1) "recordings: before=$with meanwhile=$gone afterwards=$back"
+Check 'another-user-takes-the-screen' ($with -eq 1 -and $away -and $gone -eq 0 -and $back -eq 1) "switched=$away recordings: before=$with meanwhile=$gone afterwards=$back"
 # Does every switch cost something that is never given back? Which kinds of handles, before and after each.
-$id = (Get-Process hitchhound | Select-Object -First 1).Id; $counts = @()
+$id = (Get-Process hitchhound | Select-Object -First 1).Id; $counts = @(); $left = 0
 foreach ($n in 0..10) {
-  if ($n) { [void][U]::WTSDisconnectSession([IntPtr]::Zero, $my, $false); Start-Sleep 3; As-System 'walk back' "$env:WINDIR\System32\tscon.exe" "$my /dest:console"; Start-Sleep 5 }
+  if ($n) { [void][U]::WTSDisconnectSession([IntPtr]::Zero, $my, $false); Start-Sleep 3; $left += (Away) -and (Recording) -eq 0; As-System 'walk back' "$env:WINDIR\System32\tscon.exe" "$my /dest:console"; Start-Sleep 5 }
   $line = & $Handles $id; $counts += [int]($line | ConvertFrom-Json).all; Say "handles after $n switches: $line"
 }
-Check 'switching-costs-nothing' ($counts[10] -le $counts[6] -and $counts[10] - $counts[1] -le 6) "handles=[$($counts -join ', ')]"
+Set-ItemProperty $logon AutoAdminLogon $auto
+Check 'switching-costs-nothing' ($left -eq 10 -and $counts[10] -le $counts[6] -and $counts[10] - $counts[1] -le 6) "switched=$left of 10 handles=[$($counts -join ', ')]"
 Quit
 # Two users with a screen each, as on a server: the second program must not make the first one deaf.
 $one = Start-Process $Exe -ArgumentList 'watch', '--log', 'C:\walk\one.jsonl', '--detector', 'win32k', '--seconds', '50', '--always' -PassThru -WindowStyle Hidden
