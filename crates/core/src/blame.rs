@@ -176,7 +176,8 @@ pub struct Blame<'a> {
     me: Prog,
     /// Our own program: it asks every window whether it still answers, and nothing else.
     ours: Vec<Prog>,
-    /// During the stall somebody had to wait until a page of memory was free.
+    /// During the stall a program had to wait until a page of memory was free. (Threads of Windows itself rest that way on a
+    /// healthy computer: measured by the reader's tests.)
     no_page: bool,
     from: Ns,
     to: Ns,
@@ -184,8 +185,6 @@ pub struct Blame<'a> {
     /// Who clearly took most of the memory lately.
     grower: Option<Prog>,
     swapping: Map<Prog, bool>,
-    /// By process number.
-    started: Map<u32, bool>,
     pub steps: Vec<Step>,
     child: Map<(usize, Actor, How), usize>,
     /// Thread that did the most in a step, to name a process.
@@ -232,13 +231,12 @@ impl<'a> Blame<'a> {
             ix,
             me,
             ours,
-            no_page: ix.runs.iter().any(|r| r.end == End::Wait(Why::NoMemory) && r.b >= from.saturating_sub(MS) && r.b < to),
+            no_page: ix.runs.iter().any(|r| r.end == End::Wait(Why::NoMemory) && ix.sort(r.th) == Sort::User && r.b >= from.saturating_sub(MS) && r.b < to),
             from,
             to,
             paging_programs: None,
             grower: crate::biggest(ix.trace, 0).and_then(|n| ix.programs.iter().position(|p| p.name.eq_ignore_ascii_case(&n))).map(|p| p as Prog),
             swapping: Map::default(),
-            started: Map::default(),
             steps: vec![Step { up: 0, who: Actor::Prog(me), how: How::Unknown, own: 0.0, guess: 0.0, soft: 0.0 }],
             child: Map::default(),
             hands: Map::default(),
@@ -481,7 +479,9 @@ impl<'a> Blame<'a> {
         let from = began.b;
         // (we ask every window whether it still answers: what it tells us is no question)
         if let Some(asked) = asked.filter(|p| ix.programs[*p as usize].sort == Sort::User && !self.ours.contains(p)) {
-            if let Some(w) = (k..=last).filter_map(ended).find(|w| w.by < SPECIAL && ix.prog(w.by) == asked) {
+            // (what looked like a question to it may have been our answer: then it did not have to work on anything)
+            let idle = |w: &Wake| began.end == End::Wait(Why::Window) && self.sat_at_its_messages(w.by, th, from, w.t);
+            if let Some(w) = (k..=last).filter_map(ended).find(|w| w.by < SPECIAL && ix.prog(w.by) == asked && !idle(w)) {
                 // the end is here: nothing special
                 return (ended(k).is_none_or(|x| x.t != w.t)).then_some(Real { by: w.by, from, to: w.t, sure: true });
             }
@@ -503,7 +503,9 @@ impl<'a> Blame<'a> {
         // It waits for a window, not for a lock, and is woken by somebody who often turns to it and whom it never asked
         // for anything: whoever moves the mouse, or asks whether it still answers. (Had that one been stuck itself all
         // the time, it may have been the one that did not answer.)
-        if began.end == End::Wait(Why::Window) && here.by < SPECIAL && self.only_comes(th, here.by) && !self.steady(here.by, from.max(self.from), here.t) {
+        // Nor is it an answer if that one sat at its own messages meanwhile: a question of ours would have come first.
+        if began.end == End::Wait(Why::Window) && here.by < SPECIAL && ix.prog(here.by) != ix.prog(th)
+            && (self.only_comes(th, here.by) && !self.steady(here.by, from.max(self.from), here.t) || self.sat_at_its_messages(here.by, th, from, here.t)) {
             return Some(Real { by: end.by, from, to: end.t, sure: self.steady(end.by, from.max(self.from), end.t) });
         }
         let passed_on = here.by >= SPECIAL || self.passes_on(here.by) || ix.sort(here.by) != Sort::User;
@@ -539,6 +541,23 @@ impl<'a> Blame<'a> {
             before = Some(r);
         }
         longest >= 0.9 * len(a, b)
+    }
+
+    /// Did the window thread `x` wait for its next message at some moment of `a..b`, and somebody else than `asker` or one it had
+    /// asked itself ended that? A window answers what others ask it before it waits for the next message.
+    fn sat_at_its_messages(&self, x: Th, asker: Th, a: Ns, b: Ns) -> bool {
+        let ix = self.ix;
+        let them = &ix.threads[x as usize];
+        let k = them.runs.partition_point(|r| ix.runs[*r as usize].b <= a).saturating_sub(1);
+        them.runs[k..].windows(2).take(5_000).map(|w| (ix.runs[w[0] as usize], ix.runs[w[1] as usize])).take_while(|(r, _)| r.b < b).any(|(r, next)| {
+            if r.end != End::Wait(Why::Window) || next.a > b || next.a <= a {
+                return false;
+            }
+            let Some(w) = self.woken(x, r.b, next.a, r.a).filter(|w| !w.odd) else { return false };
+            let told = &them.wakes[them.wakes.partition_point(|w| ix.wakes[*w as usize].t < r.a)..];
+            let told = |p: Prog| told.iter().map(|w| ix.wakes[*w as usize]).take_while(|w| w.t <= r.b).any(|w| ix.prog(w.target) == p);
+            w.by >= SPECIAL || ix.prog(w.by) != ix.prog(asker) && !told(ix.prog(w.by))
+        })
     }
 
     /// Has the program of `by` turned to that of `th` again and again, and never the other way round?
@@ -653,7 +672,8 @@ impl<'a> Blame<'a> {
             let was = self.guessing;
             let next = self.next_customer(th, by, q);
             self.guessing |= q.owner != NOBODY || why == Why::Sleep || next;
-            let how = if why != Why::Lock && (self.asked(th, by, g0, tw) || self.usually_asks(th, by)) { How::SlowAnswer } else { How::HeldLock };
+            // (a wait for a window is a question, whether it left a trace or not)
+            let how = if why == Why::Window && ix.prog(by) != ix.prog(th) || why != Why::Lock && (self.asked(th, by, g0, tw) || self.usually_asks(th, by)) { How::SlowAnswer } else { How::HeldLock };
             // it turned to a thread that nobody can put a name to: was that a question to this one?
             self.guessing |= how == How::HeldLock && sort == Sort::User && self.told_a_stranger(th, g0, tw);
             let n = self.step(at, self.actor(by), how);
@@ -1062,7 +1082,11 @@ impl<'a> Blame<'a> {
         let top = users.iter().max_by(|x, y| x.ns.total_cmp(&y.ns)).map(|u| u.who);
         let most = plain.iter().map(|u| u.ns).fold(0.0, f64::max);
         let doubtful = !bound && plain.iter().any(|u| Some(u.who) == top && u.ns < 0.9 * most);
-        self.guessing |= doubtful || hole > 0.2 * span || bound && others > 0.0 && !self.stays_on(th, home) || self.held_back(th, before, after, home, a, b);
+        // (one line each, so that the notes tell which it was)
+        self.guessing |= doubtful;
+        self.guessing |= hole > 0.2 * span;
+        self.guessing |= bound && others > 0.0 && !self.stays_on(th, home);
+        self.guessing |= self.held_back(th, before, after, home, a, b);
         if sum > 0.0 {
             for u in users {
                 let ns = explained * u.ns / sum;
@@ -1743,6 +1767,17 @@ impl<'a> Blame<'a> {
         self.charge_rest(at, th, ns, left, open);
     }
 
+    /// Somebody woke a thread of his own program. Did that one do nothing but wake a thread of another program at once? Whom?
+    fn passed_out(&self, x: Wake) -> Option<Th> {
+        let ix = self.ix;
+        let door = &ix.threads[x.target as usize];
+        let k = door.runs.partition_point(|r| ix.runs[*r as usize].a < x.t);
+        let run = ix.runs[*door.runs.get(k)? as usize];
+        let n = door.wakes.partition_point(|w| ix.wakes[*w as usize].t < run.a);
+        let out = ix.wakes[*door.wakes.get(n)? as usize];
+        (out.t <= run.b && out.t < run.a.saturating_add(2 * MS) && ix.prog(out.target) != ix.prog(x.target)).then_some(out.target)
+    }
+
     /// For whom was the helper `th` working while the asker waited? Parts of its time per client; the rest is its own.
     /// We look at its whole busy stretch, because a queue may have filled up before the asker came.
     /// The last number is the part that may have been for others or not: nothing in the recording decides it.
@@ -1772,7 +1807,17 @@ impl<'a> Blame<'a> {
         let mut asker = (0.0, 0);
         // time that nobody we know can be charged for
         let mut nobodys = if whole { 0.0 } else { len(began, q.until) };
-        for x in w[k..end.max(k)].iter().map(|w| ix.wakes[*w as usize]) {
+        for mut x in w[k..end.max(k)].iter().map(|w| ix.wakes[*w as usize]) {
+            if ix.prog(x.target) == p && x.target != q.asker {
+                // A queue inside the program: it hands the result to the thread that talks to the customer. The door hears every
+                // question, so whoever was never seen asking is only told something.
+                if let Some(out) = self.passed_out(x) {
+                    self.serves(p, ix.prog(out));
+                    if self.relations[&p].with.get(&ix.prog(out)).is_some_and(|c| c.came >= 1.0) {
+                        x.target = out;
+                    }
+                }
+            }
             let c = ix.prog(x.target);
             if x.target != q.asker && ix.sort(x.target) == Sort::Stranger {
                 nobodys += len(t, x.t);
@@ -2169,7 +2214,7 @@ impl<'a> Blame<'a> {
                 let part = self.of_the_shortage(who);
                 let back = part || x.paging && (swap || self.short() == Some(true) || x.file.is_none() && self.mostly_swap(ix.prog(x.th)));
                 add(&mut users, who, hand, cost, back);
-                doubt(&mut users, who, if clear && (back || !x.paging || self.short() == Some(false)) { 0.0 } else { cost }, back);
+                doubt(&mut users, who, if clear && (back || !x.paging || self.first_time(x.th)) { 0.0 } else { cost }, back);
             }
         }
         // Windows also writes what a program copies. Then its writing says nothing about memory.
@@ -2338,20 +2383,22 @@ impl<'a> Blame<'a> {
         let p = ix.prog(th);
         let code = [".dll", ".exe", ".sys", ".so", ".mui", ".node", ".dylib"].iter().any(|e| name.ends_with(e)) || name.contains(".so.");
         let swap = is_swap(&name) || name.is_empty() && self.mostly_swap(p);
-        let (short, new, others) = (self.short(), self.just_started(th), self.others_paging(p));
-        // (when most of its pages come from the swap space, the rest had been thrown out with them)
-        let short = short.or(if self.mostly_swap(p) { Some(true) } else { None });
-        if swap || short == Some(true) && !new && (code || name.is_empty() || others > 0) {
+        let (short, others) = (self.short(), self.others_paging(p));
+        // (when most of its pages come from the swap space, the rest had been thrown out with them, even if the shortage is over)
+        let short = if self.mostly_swap(p) { Some(true) } else { short };
+        // What a program that is just starting reads of its own was never there. The files that all programs share had been.
+        let lost = !self.just_started(th) || ["\\windows\\", "/lib/", "/lib64/"].iter().any(|x| name.contains(x));
+        if swap || short == Some(true) && lost && (code || name.is_empty() || others > 0) {
             self.soft |= !swap;
             let n = self.step(at, Actor::Memory, How::AteMemory);
             self.charge(n, NOBODY, len(a, b));
             (self.guessing, self.soft) = was;
             return;
         }
-        // It reads its own files. That is proven if there was plenty of memory, if it has only just started, or if it is a
-        // data file, nobody else is reading pages, and nobody saw that memory was short.
+        // It reads its own files for the first time: proven only if it was seen starting a moment ago. A program that has been
+        // there for longer may have lost these pages to somebody, however much memory is free again by now.
         self.soft |= short.is_none();
-        self.guessing |= !(short == Some(false) || new && code || !name.is_empty() && !code && others == 0 && short.is_none());
+        self.guessing |= !self.first_time(th);
         let io = self.finished(&ix.threads[th as usize].ios, g0, tw, 2 * MS);
         match io.filter(|io| len(g0, tw) > 16e6 + 20.0 * f64::from(ix.ios[*io as usize].bytes)) {
             // that is long even for an old disk: ask what kept it
@@ -2414,18 +2461,15 @@ impl<'a> Blame<'a> {
         self.paging_programs.as_ref().is_some_and(|all| all.contains(&p))
     }
 
-    /// Did the program of `th` start during the recording, not long before or during the stall?
-    fn just_started(&mut self, th: Th) -> bool {
-        let ix = self.ix;
-        let pid = ix.threads[th as usize].pid;
-        if let Some(known) = self.started.get(&pid) {
-            return *known;
-        }
-        let first = ix.programs[ix.prog(th) as usize].threads.iter().map(|t| &ix.threads[*t as usize]).filter(|t| t.pid == pid).filter_map(|t| t.runs.first()).map(|r| ix.runs[*r as usize].a).min();
-        // it did nothing at all for a good while and then a lot: most likely it was not there
-        let new = first.is_some_and(|f| f > ix.start.saturating_add(500 * MS) && f.saturating_add(5_000 * MS) > self.from);
-        self.started.insert(pid, new);
-        new
+    /// Was the program of `th` seen starting, not long before the stall or during it? (That it did nothing before proves no
+    /// start: an old program that nobody used for a while looks the same, and that one has lost its pages.)
+    fn just_started(&self, th: Th) -> bool {
+        self.ix.trace.started.get(&self.ix.threads[th as usize].pid).is_some_and(|t| *t > 0 && *t < self.to && t.saturating_add(5_000 * MS) > self.from)
+    }
+
+    /// Do the pages that `th` reads come from the disk because its program needs them for the first time?
+    fn first_time(&self, th: Th) -> bool {
+        self.just_started(th) && self.grower.is_none() && self.short() != Some(true)
     }
 
     /// Were most of the pages that `p` waited for during the stall read back from swap space?

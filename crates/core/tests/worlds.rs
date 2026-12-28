@@ -46,7 +46,7 @@ fn server(ch: usize, dev: u32, lock: Option<usize>, extra: (Ns, Ns, Vec<Op>)) ->
     })
 }
 
-const CAUSES: [&str; 65] = [
+const CAUSES: [&str; 67] = [
     "high burst", "swarm of children", "hung window", "own window timer", "own sleeping worker", "tries again and again",
     "hog", "pinned hog", "disk flood", "lock asleep", "lock computing", "lock reading", "chain of locks", "long chain of locks", "flood with answers", "flood without answers",
     "flood that reads", "helper needs a lock", "slow helper", "sleepy helper", "own computing", "own sleep", "own reading", "own worker", "network", "network behind helper", "slow disk",
@@ -59,6 +59,7 @@ const CAUSES: [&str; 65] = [
     "others ask 10 times as often, at once", "others ask 90 times as often, at once",
     "own questions, 2 times as many as others", "own questions, 5 times as many as others", "own questions, 10 times as many as others", "own questions, 90 times as many as others",
     "memory without a swap file", "own files, plenty of memory", "own files, nobody looked at the memory",
+    "memory, swapped out before", "memory thrown out before, without a swap file",
 ];
 
 struct Case {
@@ -221,8 +222,8 @@ fn world(seed: u64, cause: &str) -> Case {
             "hung window" if bad => Some(vec![Op::Send { to: hung, cost: 50 * US, kb: 0, reply: true }, Op::Await]),
             "tries again and again" if bad => Some((0..40).flat_map(|_| [Op::Cpu(30 * US), Op::Sleep(10 * MS)]).collect()),
             "network" if bad => Some(vec![Op::Net(r.range(120, 400) * MS)]),
-            "memory" if bad => Some((0..900).map(|k| if k % 8 == 0 { Op::Cpu(200 * US) } else { Op::Fault { swap: k % 3 != 0 } }).collect()),
-            "memory without a swap file" | "own files, plenty of memory" | "own files, nobody looked at the memory" if bad => Some((0..900).map(|k| if k % 8 == 0 { Op::Cpu(200 * US) } else { Op::Fault { swap: false } }).collect()),
+            "memory" | "memory, swapped out before" if bad => Some((0..900).map(|k| if k % 8 == 0 { Op::Cpu(200 * US) } else { Op::Fault { swap: k % 3 != 0 } }).collect()),
+            "memory without a swap file" | "memory thrown out before, without a swap file" | "own files, plenty of memory" | "own files, nobody looked at the memory" if bad => Some((0..900).map(|k| if k % 8 == 0 { Op::Cpu(200 * US) } else { Op::Fault { swap: false } }).collect()),
             "driver" if bad && hurt < 1 => {
                 hurt += 1;
                 Some(vec![Op::DriverHere(r.range(120, 300) * MS), Op::Cpu(2 * MS)])
@@ -285,7 +286,7 @@ fn world(seed: u64, cause: &str) -> Case {
         let mut plan: Vec<Op> = vec![];
         let (load, uses1) = (r.range(200, 9000), r.chance(50));
         let mem = (cause.starts_with("memory") || cause.starts_with("own files")) && r.chance(60);
-        let swap = cause == "memory";
+        let swap = cause == "memory" || cause == "memory, swapped out before";
         s.thread(p, normal - r.range(0, 1) as i16, start + r.range(0, 50) * MS, Box::new(move |r, now, _| {
             if let Some(op) = plan.pop() {
                 return op;
@@ -476,11 +477,27 @@ fn world(seed: u64, cause: &str) -> Case {
             s.trace.free = Some((40 << 20, 8 << 30));
             truth = "memory";
         }
+        // it starts a moment before
         "own files, plenty of memory" => {
             s.trace.free = Some((3 << 30, 8 << 30));
+            s.trace.started.insert(app, t0.saturating_sub(seed % 3000 * MS).max(1));
             truth = "itself";
         }
-        "own files, nobody looked at the memory" => truth = "itself",
+        // one that starts, or one that has been there for long
+        "own files, nobody looked at the memory" => {
+            if seed / 7919 % 2 == 0 {
+                s.trace.started.insert(app, t0.saturating_sub(seed % 3000 * MS).max(1));
+            }
+            truth = "itself";
+        }
+        // The shortage is over, a lot is free again, and an old program has to fetch back what it lost.
+        "memory, swapped out before" | "memory thrown out before, without a swap file" => {
+            s.trace.free = Some((3 << 30, 8 << 30));
+            if seed / 7919 % 2 == 0 {
+                s.trace.started.insert(app, 0);
+            }
+            truth = "memory";
+        }
         "driver" => truth = "driver nvlddmkm.sys",
         "writes by a kernel worker" => {
             let k = s.process("kworker/u8:3", true);
@@ -528,7 +545,8 @@ fn world(seed: u64, cause: &str) -> Case {
         // a third of the work is a third of the time: that may well stay open
         c if times == 2 && c.contains("times as") => true,
         // pages of a library: thrown out before, or read for the first time?
-        "own files, nobody looked at the memory" => true,
+        "own files, nobody looked at the memory" => !s.trace.started.contains_key(&app),
+        "memory thrown out before, without a swap file" => true,
         // orders that find the helper busy and want no answer leave no trace at all
         c if c.starts_with("others") && c.ends_with("without answers") => true,
         "slow helper" | "hung window" | "sleepy helper" | "every answer slow" | "own huge order" => true,

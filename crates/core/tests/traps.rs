@@ -801,6 +801,8 @@ fn loading(free: Option<u64>, prepare: impl Fn(&mut Draw, Tid)) -> Verdict {
     let old = d.program("old.exe");
     // the recording began long before
     d.run(3, old, 0.0, 1.0, SLEEP);
+    let pid = d.trace.threads[&app].pid;
+    d.trace.started.insert(pid, ms(995.0));
     prepare(&mut d, app);
     d.loads(0, app, 1000.0, 50, 5.0, DLL).run(0, app, 1300.0, 1301.0, WAIT);
     if let Some(f) = free {
@@ -826,6 +828,8 @@ fn a_program_that_starts_reads_its_own_files() {
 fn two_programs_that_start_together_are_no_short_memory() {
     let two = |d: &mut Draw, _: Tid| {
         let other = d.program("second.exe");
+        let pid = d.trace.threads[&other].pid;
+        d.trace.started.insert(pid, ms(985.0));
         d.loads(1, other, 990.0, 60, 4.0, OTHER);
     };
     for free in [None, Some(9000), Some(1000), Some(20)] {
@@ -839,6 +843,7 @@ fn two_programs_that_start_together_are_no_short_memory() {
             let t = d.program(n);
             d.run(c, t, 1.0 + c as f64, 2.0 + c as f64, SLEEP).loads(c, t, 990.0, 60, 4.0, OTHER);
         }
+        d.trace.started.clear();
         d.run(0, app, 1.0, 2.0, WAIT);
     });
     assert_eq!(v.sure, Unsure, "{v:#?}");
@@ -871,6 +876,7 @@ fn short_memory_without_a_swap_file() {
     // a program that had long been there has to fetch its own code again and again, and so do others
     let old = |d: &mut Draw, app: Tid| {
         let other = d.program("big.exe");
+        d.trace.started.clear();
         d.run(0, app, 1.0, 2.0, SLEEP).run(1, other, 1.0, 2.0, SLEEP).loads(1, other, 990.0, 60, 4.0, OTHER);
     };
     expect(&loading(Some(60), old), "memory", How::AteMemory, Likely);
@@ -1012,6 +1018,10 @@ fn a_program_that_starts_beside_another_waits_for_its_own_files() {
         let mut d = Draw::new(4);
         let (app, other) = (d.program("app.exe"), d.program("other.exe"));
         d.free(13_700, 16_384);
+        for x in [app, other] {
+            let pid = d.trace.threads[&x].pid;
+            d.trace.started.insert(pid, 1);
+        }
         for i in 0..8 {
             // before the other one comes, a read takes 1 ms
             d.loads(0, app, 10.0 + 4.0 * i as f64, 1, 1.0, "C:\\App\\app.dll");
@@ -1429,10 +1439,14 @@ fn a_ration_is_nobodys_fault_and_a_system_lock_needs_a_holder() {
 
 /// Edge starts up while big.exe takes the memory: a service has its own pages read back at the same time, and the disk is busy
 /// with that. A lot is still free when we look.
-fn eaten(grows: bool, free: u64) -> Verdict {
+fn eaten(grows: bool, starts: bool, free: u64) -> Verdict {
     let mut d = Draw::new(4);
     let (app, svc, big) = (d.program("app.exe"), d.program("svchost.exe"), d.program("big.exe"));
     d.trace.free = Some((free << 20, 16 << 30));
+    if starts {
+        let pid = d.trace.threads[&svc].pid;
+        d.trace.started.insert(pid, 1);
+    }
     let gb = 1u64 << 30;
     let before = if grows { gb } else { 12 * gb };
     d.trace.memory = vec![
@@ -1453,24 +1467,30 @@ fn eaten(grows: bool, free: u64) -> Verdict {
 #[test]
 fn whose_pages_come_back_while_memory_is_eaten_is_no_culprit() {
     for free in [2608, 4000, 1000, 100] {
-        let v = eaten(true, free);
-        assert!(v.sure == Unsure || matches!(v.culprit, Culprit::Memory { .. }), "{free} MB: {v:#?}");
+        for starts in [true, false] {
+            let v = eaten(true, starts, free);
+            assert!(v.sure == Unsure || matches!(v.culprit, Culprit::Memory { .. }), "{free} MB {starts}: {v:#?}");
+        }
     }
-    // nobody grows and a lot is free: then the service reads for itself
-    expect(&eaten(false, 6000), "svchost.exe", How::FloodedDisk, Likely);
+    // Nobody grows and a lot is free. The shortage may have been a minute ago; only a service that starts reads for itself.
+    assert_eq!(eaten(false, false, 6000).sure, Unsure);
+    expect(&eaten(false, true, 6000), "svchost.exe", How::FloodedDisk, Likely);
 }
 
 #[test]
 fn somebody_who_waits_for_a_free_page_proves_it_for_all() {
     // app.exe has to fetch its code again; another program waits until a page is free, or it does not
-    for no_page in [true, false] {
+    // (a thread of Windows itself rests that way all day long)
+    for (no_page, system) in [(true, false), (false, false), (true, true)] {
         let mut d = Draw::new(2);
-        let (app, other) = (d.program("app.exe"), d.program("other.exe"));
+        let app = d.program("app.exe");
+        let other = if system { d.kernel("System") } else { d.program("other.exe") };
         d.free(8000, 16000).driver(1, 0.1, 0.2, "storport.sys");
         d.run(0, app, 0.0, 1.0, Off::Wait(Why::PageIn)).disk(app, 0.9, 400.0, 64).fault(app, 1.0, 400.0, Some("C:\\app\\app.exe")).interrupt(400.0, app);
         d.run(1, other, 0.3, 50.0, if no_page { Off::Wait(Why::NoMemory) } else { WAIT }).interrupt(200.0, other).run(1, other, 200.1, 200.5, WAIT);
         d.run(0, app, 400.1, 405.0, WAIT);
         let v = d.ask(app, 1.0, 401.0);
+        let no_page = no_page && !system;
         assert!(!no_page || matches!(v.culprit, Culprit::Memory { .. }) && v.sure == Likely, "{no_page} {v:#?}");
         assert!(no_page || !matches!(v.culprit, Culprit::Memory { .. }), "{no_page} {v:#?}");
     }
@@ -1518,5 +1538,178 @@ fn a_ration_of_processor_time_is_not_blamed_on_the_neighbour() {
     // Windows lets those go first in the end that have waited for very long: that does not make the others less important
     for after in [8, 15] {
         expect(&kept_waiting(8, after, 12, 12), "busy.exe", How::TookProcessor, Certain);
+    }
+}
+
+#[test]
+fn an_old_program_that_fetches_its_pages_again_is_never_itself_to_blame() {
+    // It sat idle since before the recording, or was started 20 s ago; now somebody uses it, and its pages are gone. Memory was
+    // short a minute ago; by now nearly all is free again, or nobody looked, or it is still tight.
+    for file in [DLL, "C:\\app\\app.exe", "C:\\app\\data.bin", "C:\\Windows\\System32\\shell32.dll"] {
+        for free in [None, Some(12_000), Some(1000)] {
+            for (started, lone) in [(None, true), (Some(0.0), true), (Some(1000.0), true), (Some(0.0), false)] {
+                let mut d = Draw::new(4);
+                let (app, old) = (d.program("app.exe"), d.program("old.exe"));
+                let pid = d.trace.threads[&app].pid;
+                if let Some(t) = started {
+                    d.trace.started.insert(pid, ms(t));
+                }
+                d.run(3, old, 0.0, 1.0, SLEEP).loads(0, app, 21_000.0, 50, 5.0, file).run(0, app, 21_300.0, 21_301.0, WAIT);
+                if !lone {
+                    d.loads(1, old, 20_990.0, 60, 4.0, OTHER);
+                }
+                if let Some(f) = free {
+                    d.free(f, 16_384);
+                }
+                let v = d.ask(app, 21_000.0, 21_301.0);
+                assert!(v.sure == Unsure || memory(&v), "{file} {free:?} {started:?}: {v:#?}");
+                expect_not(&v, "old.exe");
+            }
+        }
+    }
+}
+
+#[test]
+fn what_comes_out_of_the_swap_space_was_lost_even_if_the_shortage_is_over() {
+    for free in [None, Some(12_000), Some(1000), Some(100)] {
+        let mut d = Draw::new(4);
+        let (app, old) = (d.program("app.exe"), d.program("old.exe"));
+        d.run(3, old, 0.0, 1.0, SLEEP);
+        // two thirds from the swap space, the rest from its own files
+        for i in 0..15 {
+            d.loads(0, app, 1000.0 + 18.0 * i as f64, 2, 5.0, "C:\\pagefile.sys").loads(0, app, 1012.0 + 18.0 * i as f64, 1, 5.0, DLL);
+        }
+        d.run(0, app, 1270.0, 1271.0, WAIT);
+        if let Some(f) = free {
+            d.free(f, 16_384);
+        }
+        expect(&d.ask(app, 1000.0, 1271.0), "memory", How::AteMemory, Likely);
+    }
+}
+
+#[test]
+fn a_start_is_no_excuse_when_memory_is_proven_short() {
+    // started 200 ms before the freeze, and hardly any memory is free: the files that all programs share had been thrown out
+    let start = |file: &str, free: u64| {
+        let mut d = Draw::new(4);
+        let (app, old) = (d.program("app.exe"), d.program("old.exe"));
+        let pid = d.trace.threads[&app].pid;
+        d.trace.started.insert(pid, ms(800.0));
+        d.run(3, old, 0.0, 1.0, SLEEP).loads(0, app, 1000.0, 50, 5.0, file).run(0, app, 1300.0, 1301.0, WAIT).free(free, 16_384);
+        d.ask(app, 1000.0, 1301.0)
+    };
+    expect(&start("C:\\Windows\\System32\\shell32.dll", 60), "memory", How::AteMemory, Likely);
+    // what is its own was never there: neither the memory nor the program is proven
+    assert_eq!(start("C:\\app\\app.exe", 60).sure, Unsure);
+    // with plenty of memory a start is a start
+    expect(&start("C:\\Windows\\System32\\shell32.dll", 9000), "itself", How::OwnWait, Likely);
+}
+
+/// helper.exe has a doorman for each customer and a single worker with a queue. It needs 4 ms for each job. app.exe asks six
+/// times, one after the other; twelve threads of `crowd` ask again as soon as they have their answer. If `asks` is false, the
+/// crowd never asks: helper.exe only tells it something each time.
+fn queue_inside(crowd: &str, asks: bool) -> Verdict {
+    let mut d = Draw::new(8);
+    let app = d.program("app.exe");
+    let helper = d.program("helper.exe"); // the worker
+    let doors: Vec<Tid> = (0..13).map(|_| d.thread(helper)).collect();
+    let first = if crowd == "app.exe" { app } else { d.program(crowd) };
+    let callers: Vec<Tid> = (0..12).map(|_| d.thread(first)).collect();
+    let chat = |i: usize| if i < 12 { callers[i] } else { app };
+    d.driver(7, 1.0, 1.1, "storport.sys");
+    // everybody asks alone for the first time, long before
+    let mut t = 10.0;
+    for i in 0..13 {
+        let (c, w) = (chat(i), doors[i]);
+        if i == 12 || asks {
+            d.interrupt(t, c).run(1, c, t + 0.05, t + 0.15, WAIT).wake(t + 0.1, w, c);
+        } else {
+            d.interrupt(t + 0.1, w);
+        }
+        d.run(2, w, t + 0.15, t + 0.3, WAIT).wake(t + 0.25, helper, w).run(0, helper, t + 0.3, t + 4.3, WAIT).wake(t + 4.2, w, helper);
+        d.run(2, w, t + 4.25, t + 4.4, WAIT).wake(t + 4.35, c, w).run(1, c, t + 4.4, t + 4.5, WAIT);
+        t += 10.0;
+    }
+    // then all at once: the worker never rests; each round has 12 jobs of the crowd and one of app.exe
+    let t0 = 1000.0;
+    for i in 0..13 {
+        let (c, w, at) = (chat(i), doors[i], t0 + 0.02 * i as f64);
+        if i == 12 || asks {
+            d.interrupt(at, c).run(1, c, at + 0.002, at + 0.01, WAIT).wake(at + 0.005, w, c);
+        } else {
+            d.interrupt(at + 0.005, w);
+        }
+        d.run(3, w, at + 0.01, at + 0.018, WAIT);
+        if i == 0 {
+            d.wake(at + 0.015, helper, w);
+        }
+    }
+    for k in 0..78 {
+        let (c, w, end) = (chat(k % 13), doors[k % 13], t0 + 0.05 + 4.0 * (k + 1) as f64);
+        d.run(0, helper, end - 4.0, end, if k == 77 { WAIT } else { READY }).wake(end - 0.05, w, helper);
+        d.run(2, w, end, end + 0.1, WAIT).wake(end + 0.05, c, w);
+        let last = k >= 65;
+        d.run(4, c, end + 0.1, end + if last && c == app { 5.0 } else { 0.2 }, WAIT);
+        if !last && (c == app || asks) {
+            d.wake(end + 0.15, w, c).run(2, w, end + 0.2, end + 0.3, WAIT);
+        }
+    }
+    d.ask(app, t0 + 0.25, t0 + 0.05 + 4.0 * 78.0 + 0.1)
+}
+
+#[test]
+fn a_queue_inside_the_helper_hides_nobody() {
+    expect(&queue_inside("crowd.exe", true), "crowd.exe", How::KeptHelperBusy, Likely);
+    // it is ourselves who ask with twelve more threads
+    let v = queue_inside("app.exe", true);
+    assert!(v.sure == Unsure || v.culprit == Culprit::Itself, "{v:#?}");
+    // it is only told something, again and again, and asked for nothing
+    let v = queue_inside("crowd.exe", false);
+    expect_not(&v, "crowd.exe");
+}
+
+/// app.exe waits from 1000.5 to 2160 for the window of hung.exe, which hangs all the time. At 1945 explorer.exe sends app.exe a
+/// message, as it did once before. `rest`: how explorer.exe waits meanwhile, `other`: it had asked other.exe, which answers it.
+fn a_message_meanwhile(rest: Off, other: bool, answers: bool) -> Verdict {
+    let window = Off::Wait(Why::Window);
+    let mut d = Draw::new(4);
+    let (app, hung, shell, third) = (d.program("app.exe"), d.program("hung.exe"), d.program("explorer.exe"), d.program("other.exe"));
+    d.driver(3, 1.0, 1.1, "storport.sys").run(1, hung, 0.0, 0.5, SLEEP).run(3, third, 2.0, 2.5, WAIT);
+    // a message of explorer.exe shortly before, and the answer to it
+    d.interrupt(990.0, shell).run(2, shell, 990.1, 990.5, window).wake(990.4, app, shell).run(0, app, 990.5, 990.8, window).wake(990.7, shell, app).run(2, shell, 990.8, 990.9, rest);
+    if other {
+        d.wake(990.85, third, shell).run(3, third, 990.87, 990.95, WAIT);
+    }
+    d.interrupt(1000.0, app).run(0, app, 1000.1, 1000.5, window);
+    // explorer.exe goes on with its own things
+    for t in [1200.0, 1500.0, 1800.0] {
+        if other {
+            d.interrupt(t, third).run(3, third, t + 0.1, t + 0.4, WAIT).wake(t + 0.3, shell, third);
+        } else {
+            d.interrupt(t + 0.3, shell);
+        }
+        d.run(2, shell, t + 0.4, t + 0.8, rest);
+        if other {
+            d.wake(t + 0.7, third, shell).run(3, third, t + 0.75, t + 0.8, WAIT);
+        }
+    }
+    if other { d.interrupt(1945.0, third).run(3, third, 1945.1, 1945.4, WAIT).wake(1945.3, shell, third) } else { d.interrupt(1945.3, shell) };
+    d.run(2, shell, 1945.4, 1945.8, window).wake(1945.6, app, shell).run(0, app, 1945.7, 1945.9, window);
+    if answers {
+        d.wake(1945.8, shell, app).run(2, shell, 1945.9, 1946.0, window);
+    }
+    d.woken_by(2160.0, hung, Waker::Timer).run(1, hung, 2160.1, 2160.5, SLEEP).wake(2160.3, app, hung).run(0, app, 2160.4, 2166.0, WAIT);
+    d.ask(app, 1000.5, 2161.0)
+}
+
+#[test]
+fn a_message_of_somebody_who_was_idle_is_no_answer() {
+    for answers in [true, false] {
+        expect(&a_message_meanwhile(Off::Wait(Why::Window), false, answers), "hung.exe", How::SlowAnswer, Likely);
+        // it may have worked on a question of ours all the time, step by step or with the help of another one
+        for (rest, other) in [(SLEEP, false), (WAIT, false), (Off::Wait(Why::Window), true)] {
+            let v = a_message_meanwhile(rest, other, answers);
+            assert!(v.sure == Unsure || !["hung.exe", "other.exe"].contains(&name(&v.culprit).as_str()), "{rest:?} {other} {answers} {v:#?}");
+        }
     }
 }
