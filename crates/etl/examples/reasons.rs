@@ -158,7 +158,7 @@ mod real {
             }
             "eat" => {
                 let mut all: Vec<usize> = vec![];
-                while on() && free_mb() > 150 {
+                while on() {
                     let p = unsafe { VirtualAlloc(0, 64 << 20, 0x3000, 4) };
                     if p.is_null() {
                         break;
@@ -166,7 +166,7 @@ mod real {
                     (0..64 << 20).step_by(4096).for_each(|i| unsafe { p.add(i).write_volatile(i as u8 | 1) });
                     all.push(p as usize);
                 }
-                eprintln!("  the eater has {} MB, {} MB are free", all.len() * 64, free_mb());
+                eprintln!("  the eater has {} MB, {} MB are free, {:?} left", all.len() * 64, free_mb(), end.saturating_duration_since(Instant::now()));
                 std::thread::scope(|s| {
                     for k in 0..4 {
                         let all = &all;
@@ -261,6 +261,18 @@ mod real {
                             read();
                         }
                     }
+                    // The first thread itself asks a server far away, or one next door.
+                    "server" => {
+                        use std::io::Read;
+                        use std::net::{TcpStream, ToSocketAddrs};
+                        let Some(to) = "github.com:80".to_socket_addrs().ok().and_then(|mut a| a.next()) else { return };
+                        while on() {
+                            let Ok(mut c) = TcpStream::connect_timeout(&to, Duration::from_secs(1)) else { continue };
+                            let _ = c.set_read_timeout(Some(Duration::from_secs(2)));
+                            let _ = c.write_all(b"HEAD / HTTP/1.1\r\nHost: github.com\r\nConnection: close\r\n\r\n");
+                            while c.read(&mut [0; 4096]).is_ok_and(|n| n > 0) {}
+                        }
+                    }
                     "clock" => {
                         let e = event();
                         while on() {
@@ -297,10 +309,15 @@ mod real {
     fn table(bytes: &[u8], pids: &[u32], first: bool, only: &[u8]) {
         let Ok(r) = read_with(bytes, &Known::default()) else { return println!("  cannot be read") };
         let mut reasons = HashMap::new();
+        // How Windows raises the woken thread's priority: why, and by how much.
+        let mut raised = HashMap::new();
         let mut opened = HashMap::new();
         let _ = lagcam_etl::raw(bytes, |e| {
             if e.hook == 0x0524 && e.data.len() > 14 {
                 reasons.insert((e.cpu, r.ns(e.ts)), (e.data[12], e.data[14]));
+            }
+            if e.hook == 0x0532 && e.data.len() > 5 {
+                raised.insert((u32::from_le_bytes([e.data[0], e.data[1], e.data[2], e.data[3]]), r.ns(e.ts)), (e.data[4], e.data[5] as i8));
             }
             if matches!(e.hook, 0x0501 | 0x0503) && e.data.len() > 8 {
                 let u = |i: usize| u32::from_le_bytes([e.data[i], e.data[i + 1], e.data[i + 2], e.data[i + 3]]);
@@ -311,8 +328,9 @@ mod real {
         let ours = |tid: Tid| {
             t.threads.get(&tid).is_some_and(|x| pids.is_empty() && x.pid != 0 || pids.contains(&x.pid) && (!first || opened.get(&x.pid) == Some(&tid)))
         };
-        let mut off: HashMap<Tid, (Ns, u8, Option<String>)> = HashMap::new();
-        let mut sums: BTreeMap<u8, Sum> = BTreeMap::new();
+        let mut off: HashMap<Tid, (Ns, (u8, u8), Option<String>)> = HashMap::new();
+        let mut sums: BTreeMap<(u8, u8), Sum> = BTreeMap::new();
+        let mut of_system = BTreeMap::<u8, (u32, f64)>::new();
         let mut ran = 0;
         for e in &t.events {
             match e.kind {
@@ -324,33 +342,40 @@ mod real {
                         s.n += 1;
                         s.ms += ms;
                         s.longest = s.longest.max(ms);
+                        if t.threads.get(&next).is_some_and(|x| x.pid == 4) {
+                            let s = of_system.entry(reason.0).or_default();
+                            *s = (s.0 + 1, s.1 + ms);
+                        }
                         *s.by.entry(by.unwrap_or("nobody".into())).or_default() += 1;
                     }
-                    if state == 5 && prev != 0 && ours(prev) {
-                        off.insert(prev, (e.t, reason, None));
+                    if prev != 0 && ours(prev) {
+                        off.insert(prev, (e.t, (reason, state), None));
                     }
                     ran += ours(next) as u32;
                 }
                 Kind::Wake { target, by } => {
                     if let Some(o) = off.get_mut(&target) {
-                        o.2.get_or_insert(match by {
+                        let more = raised.get(&(target, e.t)).map_or(String::new(), |r| format!(" {}/{}", r.0, r.1));
+                        o.2.get_or_insert_with(|| match by {
                             Waker::Thread(w) if t.threads.get(&w).is_some_and(|x| x.pid == 4) => "System's thread".into(),
                             Waker::Thread(_) => "thread".into(),
                             Waker::Driver(d) => t.strings[d as usize].clone(),
                             x => format!("{x:?}"),
-                        });
+                        } + &more);
                     }
                 }
                 _ => {}
             }
         }
         println!("  {} events, {} lost; they ran {ran} times", t.events.len(), t.lost);
-        for (reason, s) in sums.iter().filter(|s| only.is_empty() || only.contains(s.0)) {
+        for ((reason, state), s) in sums.iter().filter(|s| only.is_empty() || only.contains(&s.0 .0)) {
             let name = NAMES.iter().find(|n| n.0 == *reason).map_or("", |n| n.1);
             let mut by: Vec<_> = s.by.iter().collect();
             by.sort_by_key(|b| std::cmp::Reverse(*b.1));
-            let by: Vec<_> = by.iter().take(7).map(|b| format!("{} {}", b.1, b.0)).collect();
-            println!("  {reason:>3} {name:16} {:>7} times {:>9.0} ms, longest {:>8.2}; ended by {}", s.n, s.ms, s.longest, by.join(", "));
+            let by: Vec<_> = by.iter().take(9).map(|b| format!("{} {}", b.1, b.0)).collect();
+            let state = ["", " (ready)", " (runs)", "", "", "", "", " (nearly ready)"].get(*state as usize).copied().unwrap_or(" (other)");
+            let system = of_system.get(reason).filter(|_| !only.is_empty()).map_or(String::new(), |s| format!(" ({} times {:.0} ms of System)", s.0, s.1));
+            println!("  {reason:>3} {name:16}{state} {:>7} times {:>9.0} ms{system}, longest {:>8.2}; ended by {}", s.n, s.ms, s.longest, by.join(", "));
         }
     }
     const RARE: [u8; 8] = [1, 8, 24, 27, 28, 29, 34, 35];
@@ -363,7 +388,7 @@ mod real {
         let seconds: u64 = args.first().and_then(|a| a.parse().ok()).unwrap_or(4);
         let log = std::env::current_dir().unwrap().join("reasons.etl").display().to_string();
         // what is said about it, who takes part (the first one is looked at), only the first thread, a job's limit
-        let scenes: [(&str, &[&str], bool, Option<[u32; 2]>); 18] = [
+        let scenes: [(&str, &[&str], bool, Option<[u32; 2]>); 20] = [
             ("nothing", &[], false, None),
             ("computes", &["compute"], true, None),
             ("computes, may use 10% of the computer (hard limit)", &["compute"], true, Some([1 | 4, 1000])),
@@ -380,6 +405,8 @@ mod real {
             ("waits with a time limit, data arrives", &["load clock"], true, None),
             ("sleeps, data arrives", &["load sleep"], true, None),
             ("the window of another program, data arrives", &["load send", "window"], true, None),
+            ("asks a server", &["server"], true, None),
+            ("asks a server, data arrives", &["load server"], true, None),
             ("eats all memory", &["eat"], false, None),
             ("nothing, afterwards", &[], false, None),
         ];
