@@ -1,5 +1,6 @@
 //! Can a page that came out of the swap file be told from all others? Workflow `waits`, job `pages`.
 //! pages [rounds]
+//! pages --rest [minutes]: programs that rest for a long time while others work and nobody is short of memory: what is gone then?
 //!
 //! The truth comes from the address, not from a name: memory that a program allocated for itself can only come back from the
 //! swap file (or from compressed memory), a page of a mapped file only from that file.
@@ -31,6 +32,14 @@ mod real {
         fn CreateFileMappingW(file: *mut std::ffi::c_void, security: usize, protect: u32, high: u32, low: u32, name: usize) -> isize;
         fn MapViewOfFile(map: isize, access: u32, high: u32, low: u32, len: usize) -> *mut u8;
         fn K32EmptyWorkingSet(process: isize) -> i32;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn CreateWindowExW(ex: u32, class: *const u16, title: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: isize, menu: isize, module: isize, extra: usize) -> isize;
+        fn ShowWindow(h: isize, how: i32) -> i32;
+        fn IsIconic(h: isize) -> i32;
+        fn GetMessageW(msg: *mut [u64; 6], window: isize, first: u32, last: u32) -> i32;
+        fn DispatchMessageW(msg: *const [u64; 6]) -> isize;
     }
     #[link(name = "ntdll")]
     extern "system" {
@@ -180,6 +189,63 @@ mod real {
     // ---- the programs whose memory is taken away
 
     const MB: usize = 192;
+    /// A window at the bottom of the screen, made small by its user.
+    fn minimised() {
+        let (ask, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || unsafe {
+            let name = |s| wide(s);
+            let h = CreateWindowExW(0, name("STATIC").as_ptr(), name("Hitchhound rests").as_ptr(), 0x10cf_0000, 10, 10, 300, 200, 0, 0, 0, 0);
+            ShowWindow(h, 6);
+            let _ = ask.send((h, IsIconic(h)));
+            let mut m = [0; 6];
+            while GetMessageW(&mut m, 0, 0, 0) > 0 {
+                DispatchMessageW(&m);
+            }
+        });
+        if !matches!(answer.recv(), Ok((h, 1)) if h != 0) {
+            eprintln!("  no minimised window here");
+        }
+    }
+    /// Programs that rest, and are woken one pair after another. Meanwhile somebody copies large files and starts programs.
+    fn rest(minutes: u64) {
+        println!("memory in MB [all, free, promised at most]: {:?}", free_mb());
+        let began = Instant::now();
+        let mut all: Vec<(&str, u64, Other)> = [1, 2, 3].iter().flat_map(|n| ["minimised", "without a window"].map(|w| (w, minutes * n / 3, Other::new(w)))).collect();
+        let told: Vec<[u64; 3]> = all.iter_mut().map(|a| a.2.hears().map(|w| w.parse().unwrap_or(0))).collect();
+        let mut least = u64::MAX;
+        for (i, (what, wakes, victim)) in all.iter_mut().enumerate() {
+            while began.elapsed().as_secs() < *wakes * 60 {
+                let round = Instant::now();
+                large_files();
+                for p in [&["powershell", "-NoProfile", "-Command", "Get-Process | Out-Null"][..], &["cargo", "--version"], &["git", "--version"]] {
+                    let _ = Command::new(p[0]).args(&p[1..]).stdout(Stdio::null()).stderr(Stdio::null()).stdin(Stdio::null()).status();
+                }
+                while round.elapsed().as_secs() < 180 && began.elapsed().as_secs() < *wakes * 60 {
+                    least = least.min(free_mb()[1]);
+                    std::thread::sleep(Duration::from_secs(5));
+                }
+            }
+            let [tid, base, len] = told[i];
+            let rc = start(PAGES, "pages.etl", 1 | 2 | 0x100 | 0x200 | 0x2000 | 0x1000_0000);
+            let took = victim.does("back")[0].clone();
+            let end = stop(PAGES);
+            let (names, _) = names();
+            let (faults, _, _, lost) = seen();
+            let took_us = |f: &Fault| f.took_us as f64 / 1e3;
+            let own: Vec<&Fault> = faults.iter().filter(|f| f.tid as u64 == tid && (base..base + len).contains(&f.address)).collect();
+            let others = count(faults.iter().filter(|f| f.tid as u64 != tid), &names);
+            println!(
+                "rested {} min, {what}: {} page reads, {} KB of {}, {:.1} of {took} ms; everybody else {others:?}; free now {} MB, at least {least}; start {rc} stop {end} lost {lost}",
+                began.elapsed().as_secs() / 60,
+                own.len(),
+                own.iter().map(|f| f.bytes as u64).sum::<u64>() >> 10,
+                len >> 10,
+                own.iter().map(|f| took_us(f)).sum::<f64>(),
+                free_mb()[1],
+            );
+        }
+        let _ = std::fs::remove_file("pages.etl");
+    }
     fn child(what: &str) {
         let len = MB << 20;
         let mut n = 88_172_645_463_325_252u64;
@@ -215,7 +281,7 @@ mod real {
                 let _ = std::io::stdin().read_line(&mut String::new());
                 return;
             }
-            "own" | "own, by eating" | "own, large files" => unsafe { VirtualAlloc(0, len, 0x3000, 4) },
+            "own" | "own, by eating" | "own, large files" | "minimised" | "without a window" => unsafe { VirtualAlloc(0, len, 0x3000, 4) },
             _ => {
                 let name = format!("mapped-{}.bin", std::process::id());
                 std::fs::write(&name, vec![7u8; len]).unwrap();
@@ -237,6 +303,9 @@ mod real {
                 "copied" if i % 2 == 1 => sum = sum.wrapping_add(unsafe { page(i).read_volatile() }),
                 _ => (0..512).for_each(|k| unsafe { page(i).add(k).write_volatile(random()) }),
             }
+        }
+        if what == "minimised" {
+            minimised();
         }
         println!("{} {} {len}", unsafe { GetCurrentThreadId() }, base as usize);
         std::io::stdout().flush().unwrap();
@@ -291,14 +360,16 @@ mod real {
         address: u64,
         key: u64,
         bytes: u32,
+        took_us: u64,
     }
     /// Page reads that went to a disk, the reads of the disk by key, and the threads of programs that were started meanwhile.
     fn seen() -> (Vec<Fault>, HashMap<u64, u32>, HashSet<u32>, u64) {
         let bytes = std::fs::read("pages.etl").unwrap_or_default();
         let (mut faults, mut reads, mut young, mut born) = (vec![], HashMap::new(), HashSet::new(), HashSet::new());
         let half = |d: &[u8], at: usize| word(d, at) as u32;
+        let freq = lagcam_etl::read_with(&bytes, &Default::default()).map_or(10_000_000, |r| r.qpc_freq.max(1));
         let _ = lagcam_etl::raw(&bytes, |e| match e.hook {
-            0x0220 if e.data.len() >= 40 => faults.push(Fault { address: word(e.data, 16), key: word(e.data, 24), tid: half(e.data, 32), bytes: (word(e.data, 32) >> 32) as u32 }),
+            0x0220 if e.data.len() >= 40 => faults.push(Fault { address: word(e.data, 16), key: word(e.data, 24), tid: half(e.data, 32), bytes: (word(e.data, 32) >> 32) as u32, took_us: e.ts.saturating_sub(word(e.data, 0)) * 1_000_000 / freq }),
             0x010a if e.data.len() >= 40 => *reads.entry(word(e.data, 24)).or_default() += 1,
             0x0301 | 0x0501 => {
                 // A program starts with a thread that its parent makes.
@@ -336,6 +407,9 @@ mod real {
         let args: Vec<String> = std::env::args().skip(1).collect();
         if args.first().is_some_and(|a| a == "--child") {
             return child(&args[1]);
+        }
+        if args.first().is_some_and(|a| a == "--rest") {
+            return rest(args.get(1).and_then(|a| a.parse().ok()).unwrap_or(75));
         }
         let rounds: u32 = args.first().and_then(|a| a.parse().ok()).unwrap_or(3);
         println!("memory in MB [all, free, promised at most]: {:?}", free_mb());
