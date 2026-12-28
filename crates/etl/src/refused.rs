@@ -5,8 +5,8 @@ use lagcam_core::model::{Pid, Tid};
 use std::collections::HashMap;
 
 const OPEN: u16 = 0x0440;
-/// Give a file the name of another one. MoveFileEx tries it in the old way first, and that is refused as soon as anybody has
-/// the other file open, whatever he allows (0xC0000022). Only the second, newer way tells whether he is in the way.
+/// Give a file the name of another one. The old way (MoveFileEx) is refused with 0xC0000022 if anybody has the other file open,
+/// but also if the file is read-only or not ours: no proof. The newer way, which some programs try second, says it clearly.
 const RENAME: u16 = 0x0450;
 const ANSWER: u16 = 0x044c;
 const SHARING_VIOLATION: u32 = 0xc000_0043;
@@ -76,21 +76,23 @@ impl Held {
     pub fn look(&mut self, all: &[Refusal]) {
         let Some((file, holder, when)) = &self.answer else { return };
         let mine = || all.iter().filter(|r| r.file == *file && r.ts > self.after).map(|r| r.ts);
+        if mine().count() < OFTEN {
+            return;
+        }
         if let (Some(from), Some(to)) = (mine().next(), mine().rfind(|ts| ts > when)) {
             let from = self.proof.as_ref().map_or(from, |p| p.from);
             self.proof = Some(Proof { file: file.clone(), holder: *holder, from, to });
         }
     }
 
-    /// The file we should ask about now.
+    /// The file we should ask about now: the first refusal is enough, or a short freeze is over before we know.
     pub fn question<'a>(&self, all: &'a [Refusal]) -> Option<&'a str> {
         if self.over {
             return None;
         }
         let asked = self.answer.as_ref().map_or(0, |a| a.2);
         let last = all.iter().rev().find(|r| self.proof.as_ref().is_none_or(|p| p.file == r.file))?;
-        let often = all.iter().filter(|r| r.file == last.file && r.ts > self.after).count() >= OFTEN;
-        (often && last.ts > asked).then_some(&last.file)
+        (last.ts > asked).then_some(&last.file)
     }
 
     /// Who had `file` open at `now`?

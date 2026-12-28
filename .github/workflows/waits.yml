@@ -214,6 +214,10 @@ jobs:
           mkdir -p waits
           cp target/release/examples/reasons.exe waits/
 
+      - name: A folder on a computer that does not answer
+        timeout-minutes: 3
+        run: ./reasons.exe --folder 2>&1 | cut -c1-300
+
       - name: When was a program started
         timeout-minutes: 2
         run: ./reasons.exe --born 2>&1 | cut -c1-400

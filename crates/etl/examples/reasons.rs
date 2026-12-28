@@ -1,5 +1,6 @@
 //! Which reason does Windows give for a wait, in which situation, and who ends it? Workflow `waits`, job `reasons`.
 //! reasons [seconds]
+//! reasons --folder: what does Windows record about a folder on a computer that does not answer?
 //! reasons --born: does Windows' own number for the start of a program fit the start in the recording?
 #[cfg(not(windows))]
 fn main() {
@@ -303,6 +304,46 @@ mod real {
         }
     }
 
+    // ---- a folder on another computer
+
+    fn folder() {
+        let log = std::env::current_dir().unwrap().join("folder.etl").display().to_string();
+        for path in [r"\\192.0.2.91\one\two.txt", r"\\192.0.2.92@8080\one\two.txt", r"\\wsl.localhost\nothing\two.txt", r"\\localhost\nothing\two.txt"] {
+            stop();
+            unsafe { StartTraceW(&mut 0, wide(SESSION).as_ptr(), &mut properties(&log)) };
+            std::thread::sleep(Duration::from_millis(300));
+            let mut q = [0; 2];
+            unsafe { QueryPerformanceCounter(&mut q[0]) };
+            let r = std::fs::File::open(path).map(drop).map_err(|e| e.raw_os_error());
+            unsafe { QueryPerformanceCounter(&mut q[1]) };
+            stop();
+            let mut f = 0;
+            unsafe { QueryPerformanceFrequency(&mut f) };
+            let ms = |t: i64| (t - q[0]) as f64 * 1e3 / f as f64;
+            println!("== {path}: {r:?} after {:.0} ms", ms(q[1]));
+            let mut n = 0;
+            let _ = lagcam_etl::raw(&std::fs::read(&log).unwrap_or_default(), |e| {
+                if !matches!(e.hook >> 8, 6 | 8) || e.data.len() < 20 || !(q[0]..=q[1] + f / 10).contains(&(e.ts as i64)) {
+                    return;
+                }
+                let long = e.hook >> 4 & 15 >= 1;
+                let at = if long { 40 } else { 16 };
+                let port = |i: usize| e.data.get(i..i + 2).map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
+                let to = &e.data[8..at.min(e.data.len()) / 2 + 4];
+                let there = if to.starts_with(&[192, 0, 2]) { "there" } else if to.iter().all(|b| *b == 0) || to[0] == 127 { "here" } else { "elsewhere" };
+                let pid = u32::from_le_bytes([e.data[0], e.data[1], e.data[2], e.data[3]]);
+                if there == "there" || pid == 4 {
+                    n += 1;
+                    if n <= 40 {
+                        println!("{:>9.1} ms {:04x} program {pid} {there} port {} from {}, {} bytes: {:x?}", ms(e.ts as i64), e.hook, port(at), port(at + 2), e.data.len(), &e.data[at..e.data.len().min(at + 24)]);
+                    }
+                }
+            });
+            println!("{n} such events");
+        }
+        let _ = std::fs::remove_file(&log);
+    }
+
     // ---- when was a program started?
 
     /// Interrupt time and counter of now. The first does not change when somebody sets the clock.
@@ -488,6 +529,9 @@ mod real {
         let args: Vec<String> = std::env::args().skip(1).collect();
         if args.first().is_some_and(|a| a == "--child") {
             return child(&args[1], args[2].parse().unwrap());
+        }
+        if args.first().is_some_and(|a| a == "--folder") {
+            return folder();
         }
         if args.first().is_some_and(|a| a == "--born") {
             return born();

@@ -83,6 +83,9 @@ fn who_may_be_named() {
     // The next one takes over: what is proven stays as it was.
     assert_eq!(run(&every(20, 1400), &[&[7], &[7], &[8], &[8], &[8]]), proof(7, 20, 720));
     assert_eq!(run(&every(20, 1400), &[&[7], &[7], &[7, 8], &[7], &[7]]), proof(7, 20, 720));
+    // A short one: asked after the first refusal already.
+    assert_eq!(run(&every(240, 360), &[&[7], &[7]]), proof(7, 240, 340));
+    assert_eq!(run(&every(240, 300), &[&[7], &[7]]), None);
     // Refused once or twice proves nothing.
     assert_eq!(run(&[(20, DOC), (70, DOC)], &[&[7], &[7], &[7]]), None);
     // Several files: the one it wants now.

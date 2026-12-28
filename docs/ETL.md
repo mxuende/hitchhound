@@ -380,9 +380,10 @@ loaded that answers such paths from this computer (Linux in Windows, VMware, Vir
 WebDAV), these names are left out and nothing is concluded.
 
 **Who is in the way of a file that is saved.** Programs save by writing a new file and giving it the name of the old one.
-`ReplaceFile` opens the old file, and that is refused like any other opening. `MoveFileEx` tries the old way first, which
-is refused as soon as anybody has the file open, whatever he allows (0xC0000022, no proof), and then the newer way,
-which is refused with 0xC0000043 only if somebody really is in the way (run 52238176932). The reader takes the second.
+`ReplaceFile` opens the old file, and that is refused like any other opening. `MoveFileEx` is refused as soon as anybody has
+the file open, whatever he allows, but with the same number (0xC0000022) as for a file that is read-only or belongs to
+somebody else, so it is no proof. Some programs (those written in Rust, for example) then try a newer way, which is refused
+with 0xC0000043 only if somebody is in the way (run 52238176932). The reader takes that one.
 
 **A DLL that only passes calls on must never be named.** Protection software, sandboxes and overlays put a DLL into other
 programs, between the program and Windows. Whatever the program waits for then looks like the waiting of that DLL. So a file
@@ -418,6 +419,7 @@ Known limits:
   others" and is not named.
 - If the window waits for a thread of an add-on, the add-on is named only if the waiting can be followed to that thread.
 - If two programs have the file open, none of them is named.
+- Whoever is in the way of plain `MoveFileEx` is not named.
 - On a computer whose protection software changes Windows' code in every program, no add-on is ever named.
 - A DLL in between that only one program has, and that neither changes code nor the table of addresses, would not be recognised.
 - Freezes below about half a second get no closer look.

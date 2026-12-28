@@ -29,7 +29,9 @@ use windows_sys::Win32::UI::Shell::CSIDL_WINDOWS;
 /// more of them share the cost.
 const TOO_BUSY: u64 = 20_000;
 /// So many stacks at most (0.4 KB each): the ring must still hold the beginning of the freeze.
-const MOST: u64 = 20_000;
+const MOST: u64 = 15_000;
+/// The same for a long freeze. At 1600 a second, as on a computer that nobody uses, that is 25 seconds.
+const MOST_IF_LONG: u64 = 40_000;
 /// After this time we save: only the stacks that help, and seldom a look at the files. A folder on a computer that does not
 /// answer keeps a program for 20 seconds in one single wait, and only the end of the wait tells what it was.
 const LONG: Duration = Duration::from_secs(5);
@@ -40,7 +42,7 @@ const FILES_MB: u32 = 32;
 /// How often we look whether it is getting too much, and at the refused files. The recording of these is read from the start
 /// every time: with a large one more seldom, so that we are at work for a tenth of the time at most.
 const STEP: Duration = Duration::from_millis(50);
-const FILES_STEP: Duration = Duration::from_millis(100);
+const FILES_STEP: Duration = Duration::from_millis(50);
 /// Its stack is written when a thread is back in its own code.
 const SETTLE: Duration = Duration::from_millis(20);
 
@@ -437,7 +439,7 @@ fn stacks(s: &Shared, pid: Pid, tid: Tid, began: Instant) -> Result<(), String> 
                 break;
             }
         }
-        if written > MOST {
+        if written > if began.elapsed() > LONG { MOST_IF_LONG } else { MOST } {
             s.note(began, "enough");
             break;
         }
@@ -578,9 +580,11 @@ fn files(s: &Shared, pid: Pid, tid: Tid, began: Instant) -> Result<(), String> {
         if let Some(f) = held.question(&seen) {
             held.answer(f, &holders(&with_letter(f, &letters)), qpc());
         }
-        step = (start.elapsed() * 9).clamp(FILES_STEP, FILES_STEP * 10);
+        // Once we know who it is, we only watch how long it goes on.
+        let least = if held.proof().is_some() { FILES_STEP * 2 } else { FILES_STEP };
+        step = (start.elapsed() * 9).clamp(least, FILES_STEP * 20);
         if began.elapsed() > LONG {
-            step = (step * 5).max(FILES_STEP * 10);
+            step = (step * 5).max(FILES_STEP * 20);
         }
     }
     drop(opens); // or the folder cannot go
