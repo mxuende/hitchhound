@@ -1,6 +1,6 @@
 //! A crash of the test itself must say where it happened. `chains` tries out, before anybody plays, whether the way we ask
 //! Windows for wait chains is safe.
-use super::evidence::{wait_chain, Chains};
+use super::evidence::Chains;
 use super::sys::*;
 use std::os::windows::process::CommandExt;
 use windows_sys::Win32::Foundation::GetLastError;
@@ -37,36 +37,39 @@ pub fn guard() {
     unsafe { SetUnhandledExceptionFilter(Some(crashed)) };
 }
 
-/// What crashed 25 of 28 people: two threads ask, and then close their sessions at the same moment. In a process of its own.
-fn both_close() {
-    for round in 1..=50 {
-        let line = std::sync::Barrier::new(2);
-        std::thread::scope(|s| {
-            for _ in 0..2 {
-                s.spawn(|| unsafe {
-                    let c = OpenThreadWaitChainSession(0, None);
-                    if c.is_null() {
-                        println!("round {round}: no session, error {}", GetLastError());
-                    }
-                    wait_chain(c, front().tid);
-                    line.wait();
-                    CloseThreadWaitChainSession(c);
-                });
-            }
-        });
+/// What crashed 25 of 28 people, step by step, each in a new process: two threads open their first session at the same moment
+/// (how many got none?), and somebody closes a session he never got.
+fn first_steps(what: &str) -> i32 {
+    if what == "close-none" {
+        unsafe { CloseThreadWaitChainSession(std::ptr::null()) };
+        return 0;
     }
+    let line = std::sync::Barrier::new(2);
+    let open = || unsafe {
+        line.wait();
+        let c = OpenThreadWaitChainSession(0, None);
+        if c.is_null() {
+            println!("error {}", GetLastError());
+        }
+        i32::from(c.is_null())
+    };
+    std::thread::scope(|s| {
+        let (a, b) = (s.spawn(open), s.spawn(open));
+        10 + a.join().unwrap_or(5) + b.join().unwrap_or(5)
+    })
 }
 
 /// Two threads at a time, as in the watcher, open their wait chains and ask about every window, again and again, while programs
 /// come and go. Ends with 6 when that crashes.
 pub fn chains(what: &str) -> i32 {
-    if what == "both-close" {
-        both_close();
-        return 0;
+    if what.starts_with(char::is_alphabetic) {
+        return first_steps(what);
     }
-    if let Some(o) = std::env::current_exe().ok().and_then(|me| std::process::Command::new(me).args(["chains", "both-close"]).creation_flags(NORMAL).output().ok()) {
-        println!("chains: two that close at the same moment without care end with {:?}: {}", o.status.code(), String::from_utf8_lossy(&o.stdout).replace("::error::", ""));
-    }
+    let alone = |what: &str| std::env::current_exe().ok().and_then(|me| std::process::Command::new(me).args(["chains", what]).creation_flags(NORMAL).output().ok()).map_or((None, String::new()), |o| (o.status.code(), String::from_utf8_lossy(&o.stdout).replace("::error::", "").trim().to_string()));
+    let both: Vec<_> = (0..20).map(|_| alone("both-open")).collect();
+    let none = both.iter().filter(|b| b.0 != Some(10)).count();
+    println!("chains: in {none} of 20 new programs one of two threads that began at the same moment got no session {:?}", both.iter().find(|b| b.0 != Some(10)));
+    println!("chains: closing a session one never got ends with {:?}", alone("close-none"));
     let seconds = what.parse().unwrap_or(15);
     let end = qpc() + seconds * freq();
     let mut asked = 0;

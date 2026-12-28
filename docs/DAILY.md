@@ -36,16 +36,17 @@ The job fails when one of these is broken, whatever the reason:
 It also fails for every wrong and every refuted answer.
 
 ## When somebody goes wrong
-`daily smaller` plays the person again, twice if needed. Then it leaves out one trait after the other, and all troubles but one, as long as the mistake still comes. What is left is one line of text that can be played for ever.
+`daily smaller` plays the person again, twice if needed. Then it leaves out one trait after the other, and all troubles but one, as long as the mistake still comes. What is left is one line of text that can be played for ever. People who once found a mistake are kept in `exam/daily/cases.txt` and played again with `-f people=cases`.
 
 ## Running it
     gh workflow run daily.yml -f people="1000-1005;2003" -f minutes=12
 
-Every person gets a computer of his own. Some overload it so much that GitHub loses it; then only that one day is lost, and the last job, which adds everything up, names it. A person is a number, `office:901` (one of the four people written by hand in the first round), or a line such as `seed=1004 react=0 plants=2 minutes=3`.
+Every person gets a computer of his own. Some overload it so much that GitHub loses it; then only that one day is lost. The last job adds everything up, names everybody who did not play to the end, with the reason, and fails if there is one. A crash of the test itself says where it happened. A person is a number, `office:901` (one of the four people written by hand in the first round), or a line such as `seed=1004 react=0 plants=2 minutes=3`.
 
 ## Limits
 * The computers are GitHub's: Windows Server 2025 without a graphics card, 4 processors, 16 GB. Few processors and little memory are made by taking them away. No real laptop, no real game, no real plug-in from a shop.
 * They cannot sleep. For "lid closed" Windows' messages about sleep are sent, the screen goes dark and the clock jumps an hour. The screen cannot be locked, because nobody could unlock it.
+* "Disk full" means 40 MB left. When less than half of that is left, the test tidies up a little: with nothing at all left, GitHub's own machinery stops and the log is lost.
 * The USB stick is a disk in a file that is detached without a warning.
 * Notes: Windows is quiet in the first hour of a new user, so the clock is put forward before the day begins.
 * A tab that hangs inside a browser does not freeze the browser's window. Neither the watcher nor our program sees it.

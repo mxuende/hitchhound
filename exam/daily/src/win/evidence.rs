@@ -247,7 +247,7 @@ impl Drop for Chains {
     }
 }
 
-pub fn wait_chain(session: *const core::ffi::c_void, tid: u32) -> (String, Option<String>) {
+fn wait_chain(session: *const core::ffi::c_void, tid: u32) -> (String, Option<String>) {
     let mut n = WCT_MAX_NODE_COUNT;
     let mut nodes: [WAITCHAIN_NODE_INFO; WCT_MAX_NODE_COUNT as usize] = unsafe { std::mem::zeroed() };
     let mut cycle = 0;
