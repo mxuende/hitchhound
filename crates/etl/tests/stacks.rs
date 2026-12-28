@@ -94,9 +94,9 @@ fn a_wait_and_a_sample() {
 /// The drivers a thread waited in come first. That is how a folder on a computer that does not answer is recognised.
 #[test]
 fn the_drivers_of_a_wait() {
-    let [core, filter, mup, smb] = [0, 1, 2, 3].map(|i| CORE + i * 0x10_0000);
-    let (r, n) = recording(&inside(), |b| {
-        for (at, name) in [(core, "ntoskrnl.exe"), (filter, "FLTMGR.SYS"), (mup, "mup.sys"), (smb, "mrxsmb.sys")] {
+    let [core, filter, mup, smb, other] = [0, 1, 2, 3, 4].map(|i| CORE + i * 0x10_0000);
+    let one = |more: &str| recording(&inside(), |b| {
+        for (at, name) in [(core, "ntoskrnl.exe"), (filter, "FLTMGR.SYS"), (mup, "mup.sys"), (smb, "mrxsmb.sys"), (other, more)] {
             b.image(1100, 0x1403, 0, at, 0x1_0000, &format!(r"\SystemRoot\System32\drivers\{name}"));
         }
         let ask = [core, core + 8, smb, smb + 9, mup, filter, core];
@@ -118,13 +118,19 @@ fn the_drivers_of_a_wait() {
         b.stack(12001, 12000, PID, TID, &ask);
         b.stack(12002, 12000, PID, TID, &[EXE, START]);
     });
+    let (r, n) = one("ntfs.sys");
     assert_eq!(n, 3);
     let drivers = files(&[("mrxsmb.sys", Windows), ("mup.sys", Windows), ("FLTMGR.SYS", Windows)]);
     let own = files(&[("ntdll.dll", Windows), ("KernelBase.dll", Windows), ("editor.exe", TheProgram), ("ntdll.dll", Windows)]);
     let all = seen(&r);
-    assert_eq!((all[0].2.clone(), all[0].3), ([drivers.clone(), own].concat(), true));
+    assert_eq!((all[0].2.clone(), all[0].3), ([drivers.clone(), own.clone()].concat(), true));
     assert_eq!((all[1].1.as_str(), all[1].2.clone(), all[1].3), ("", drivers, false));
     assert_eq!(all[2].2, files(&[("editor.exe", TheProgram), ("ntdll.dll", Windows)]));
+    // A path that looks like another computer may lead to Linux inside Windows or to a cloud folder: then nothing is said.
+    for more in ["P9Rdr.sys", "winfsp-x64.sys", "dokan2.sys"] {
+        let all = seen(&one(more).0);
+        assert_eq!((all.len(), all[0].2.clone(), all[0].3), (2, [files(&[("FLTMGR.SYS", Windows)]), own.clone()].concat(), true));
+    }
 }
 
 #[test]

@@ -968,6 +968,10 @@ impl Drivers {
         Drivers(list.collect())
     }
 
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|d| d.2.as_str())
+    }
+
     /// "" = not known.
     pub fn find(&self, at: u64) -> &str {
         let i = self.0.partition_point(|d| d.0 <= at);

@@ -8,8 +8,11 @@ use std::collections::{HashMap, HashSet};
 const SWITCH: u16 = 0x0524;
 const SAMPLE: u16 = 0x0f2e;
 const STACK: u16 = 0x1820;
-/// Windows' drivers for files on other computers.
+/// Windows' drivers for files on other computers. Whoever waits in mup.sys waits for one of the others.
 const REMOTE: [&str; 7] = ["mup.sys", "rdbss.sys", "mrxsmb.sys", "mrxsmb20.sys", "mrxsmb10.sys", "mrxdav.sys", "nfsrdr.sys"];
+/// Beginnings of the names of drivers that also answer to a path like \\name\folder, but from this computer: Linux inside
+/// Windows, virtual machines, cloud folders that pretend to be a server.
+const NEARBY: [&str; 9] = ["p9rdr", "p9np", "vmhgfs", "vboxsf", "prl_fs", "winfsp", "dokan", "cbfs", "mrxdav"];
 /// Programs live below, Windows' core above.
 const PROGRAMS_END: u64 = 1 << 47;
 const CORE_BEGINS: u64 = 0xffff_8000_0000_0000;
@@ -40,6 +43,10 @@ pub struct Loaded {
     pub to: u64,
     /// Whole path. Empty = it is not certain what was there.
     pub file: String,
+}
+
+fn is_remote(driver: &str) -> bool {
+    REMOTE.iter().any(|r| r.eq_ignore_ascii_case(driver))
 }
 
 /// The stack of one switch or sample as it arrives: the core's part and the program's part come separately.
@@ -179,6 +186,7 @@ impl Recording {
 
         let whole = |p: &&Parts| p.times == 1;
         let moment = (self.qpc_freq / 1_000_000 * MOMENT_US).max(1);
+        let nearby = self.drivers.names().any(|d| NEARBY.iter().any(|n| d.get(..n.len()).is_some_and(|d| d.eq_ignore_ascii_case(n))));
         // time, thread, the program's addresses, those of the core if it was a wait: then the innermost one says what was called
         let mut found: Vec<(u64, Tid, &[u64], Option<&[u64]>)> = vec![];
         for (tid, all) in &switches {
@@ -198,7 +206,7 @@ impl Recording {
                     }
                 }
                 // Who asks for a file on another computer may wait many times before he is back in his own code.
-                if found.len() == before && core.iter().any(|a| REMOTE.iter().any(|r| r.eq_ignore_ascii_case(self.drivers.find(*a)))) {
+                if found.len() == before && !nearby && core.iter().any(|a| is_remote(self.drivers.find(*a))) {
                     found.push((*ts, *tid, &[], Some(core)));
                 }
             }
@@ -215,7 +223,7 @@ impl Recording {
             }
             let (files, complete) = names.files(addresses);
             let mut drivers: Vec<Str> = vec![];
-            for d in core.unwrap_or_default().iter().map(|a| self.drivers.find(*a)).filter(|d| !d.is_empty() && !is_core(d)) {
+            for d in core.unwrap_or_default().iter().map(|a| self.drivers.find(*a)).filter(|d| !d.is_empty() && !is_core(d) && !(nearby && is_remote(d))) {
                 let d = names.string(&mut self.trace.strings, d);
                 if drivers.last() != Some(&d) {
                     drivers.push(d);
