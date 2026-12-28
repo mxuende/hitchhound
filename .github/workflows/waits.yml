@@ -177,6 +177,11 @@ jobs:
         timeout-minutes: 8
         run: ./locked.exe $ROUNDS 2>&1 | cut -c1-420
 
+      - name: What is recorded when a file cannot be replaced
+        if: always()
+        timeout-minutes: 3
+        run: ./locked.exe --replace 2>&1 | cut -c1-200
+
       - name: What the recording costs others
         if: always()
         timeout-minutes: 3

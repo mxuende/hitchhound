@@ -33,6 +33,7 @@ mod real {
         fn QueryPerformanceCounter(t: *mut u64) -> i32;
         fn CloseHandle(h: isize) -> i32;
         fn CreateFileW(name: *const u16, access: u32, share: u32, security: usize, how: u32, flags: u32, template: isize) -> isize;
+        fn ReplaceFileW(old: *const u16, new: *const u16, backup: usize, flags: u32, a: usize, b: usize) -> i32;
         fn QueryDosDeviceW(drive: *const u16, to: *mut u16, len: u32) -> u32;
     }
     #[link(name = "advapi32")]
@@ -141,6 +142,10 @@ mod real {
                         "replace" => again(Box::new(move || {
                             let new = format!("{file}.new");
                             std::fs::write(&new, "x").is_ok() && std::fs::rename(&new, &file).is_ok()
+                        })),
+                        "swap" => again(Box::new(move || {
+                            let new = format!("{file}.new");
+                            std::fs::write(&new, "x").is_ok() && unsafe { ReplaceFileW(wide(&file).as_ptr(), wide(&new).as_ptr(), 0, 0, 0, 0) != 0 }
                         })),
                         "once" => {
                             drop(std::fs::File::open(&file));
@@ -260,6 +265,68 @@ mod real {
 
     // ---- the experiment
 
+    /// What does Windows record when a file cannot be replaced because somebody has it open, and when it then can?
+    fn replace() {
+        let (mut victim, mut holder) = (Helper::new("victim.exe"), Helper::new("holder.exe"));
+        let folder = std::env::current_dir().unwrap().join("files");
+        let _ = std::fs::create_dir_all(&folder);
+        let log = std::env::current_dir().unwrap().join("files.etl").display().to_string();
+        let u = |d: &[u8], at: usize| d.get(at..at + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        // MoveFileEx is "replace". Sharing: 1 read, 3 and write, 7 and delete; 0 = nobody holds it, it is read-only.
+        for (k, (what, share)) in [("replace", 1), ("replace", 3), ("replace", 7), ("replace", 0), ("swap", 1), ("swap", 7)].into_iter().enumerate() {
+            let file = folder.join(format!("{k}.txt"));
+            std::fs::write(&file, "x").unwrap();
+            let read_only = |on: bool| {
+                let mut p = std::fs::metadata(&file).unwrap().permissions();
+                p.set_readonly(on);
+                std::fs::set_permissions(&file, p).unwrap();
+            };
+            let name = file.display().to_string();
+            if share == 0 { read_only(true) } else { holder.ask(&format!("hold r {share} {name}")); }
+            println!("== {what}, sharing {share}: started {}", start(&log));
+            let tid: u32 = victim.ask(&format!("do {what} 600 {name}")).parse().unwrap();
+            std::thread::sleep(Duration::from_millis(130));
+            let mut now = 0;
+            unsafe { QueryPerformanceCounter(&mut now) };
+            if share == 0 { read_only(false) } else { holder.ask("drop"); }
+            println!("{}, {}", victim.hear(), stop());
+            let (mut asked, mut lines): (HashMap<Vec<u8>, String>, _) = (HashMap::new(), vec![]);
+            let _ = lagcam_etl::raw(&std::fs::read(&log).unwrap_or_default(), |e| {
+                let part = |at: usize| u(e.data, at) & 0xf_ffff;
+                let text = |at: usize| {
+                    let c: Vec<u16> = e.data.get(at..).unwrap_or_default().chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0).collect();
+                    String::from_utf16_lossy(&c).rsplit('\\').next().unwrap_or("").to_string()
+                };
+                let irp = e.data.get(..8).unwrap_or_default().to_vec();
+                let (thread, more) = match e.hook {
+                    0x0440 => (u(e.data, 16), format!("open, sharing {} {}", u(e.data, 28), text(32))),
+                    0x0441 | 0x0442 | 0x0449 => (u(e.data, 24), format!("key {:x}", part(16))),
+                    0x0445..=0x0447 | 0x044a | 0x044b | 0x044f..=0x0452 => (u(e.data, 32), format!("key {:x} class {} {}", part(16), u(e.data, 36), text(40))),
+                    0x044c => {
+                        if let Some(l) = asked.remove(&irp) {
+                            lines.push((e.ts, format!("{l} -> {:x}", u(e.data, 16))));
+                        }
+                        return;
+                    }
+                    _ => return,
+                };
+                let who = if thread == tid { "victim" } else { "other" };
+                if thread == tid || more.contains(".txt") || [0x0441, 0x0442].contains(&e.hook) {
+                    let l = format!("{:x} {who} object {:x} {more}", e.hook, part(8));
+                    match e.hook {
+                        0x0441 | 0x0442 => lines.push((e.ts, l)),
+                        _ => drop(asked.insert(irp, l)),
+                    }
+                }
+            });
+            // The first try, and everything around the moment when it became free.
+            let first = lines.first().map_or(0, |l| l.0);
+            for (ts, l) in lines.iter().filter(|l| l.0 < first + 100_000 || l.0 > now.saturating_sub(500_000) && l.0 < now + 700_000) {
+                println!("{:>8.2} {l}", (*ts as f64 - now as f64) / 1e4);
+            }
+        }
+    }
+
     struct Case {
         name: &'static str,
         what: &'static str,
@@ -294,6 +361,7 @@ mod real {
         match args.first().map(String::as_str) {
             Some("--child") => return child(),
             Some("--cost") => return cost(),
+            Some("--replace") => return replace(),
             _ => {}
         }
         let rounds: usize = args.first().and_then(|a| a.parse().ok()).unwrap_or(10);
