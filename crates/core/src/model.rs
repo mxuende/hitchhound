@@ -33,9 +33,11 @@ pub enum Why {
     /// Waits for messages of its windows, or for the answer of another window. Everybody can wake it: a mouse that moves
     /// ends such a wait as well as the answer it is waiting for.
     Window,
-    /// Waits until a page of memory is free: memory is short at this moment.
+    /// Waits until a page of memory is free. Threads of the system itself rest like this all the time, on a healthy computer
+    /// too (measured): only for a program's own thread is it a sign that memory is short.
     NoMemory,
-    /// May not compute, because the system rations its processor time.
+    /// May not compute, because the system rations its processor time. No proof when missing: with a real ration it did not
+    /// appear in our first measurement on Windows.
     Quota,
     /// Waits for a lock inside the system. Only a thread hands it over; the clock may wake the waiting one to look again.
     Lock,
