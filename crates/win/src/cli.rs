@@ -2,7 +2,7 @@
 use crate::etw::{self, names, Session};
 use crate::explain;
 use crate::hub::{self, Cfg, Hub};
-use crate::logic::{file_name, known_text, option, quote, recording_of, ring, verdict_json, Asked, Ring};
+use crate::logic::{file_name, known_read, known_text, option, quote, recording_of, ring, verdict_json, Asked, Ring};
 use crate::setup::Folder;
 use crate::sys::*;
 use crate::{closer, cost, logic, setup, tables, tray};
@@ -67,6 +67,7 @@ pub fn run(args: &[String]) -> Result<Vec<String>, String> {
         "disk" => alone().and_then(|_m| cost::disk(rest)),
         "squeeze" => alone().and_then(|_m| cost::squeeze(rest)),
         "hold" => alone().and_then(|_m| cost::hold(rest)),
+        "readback" => alone().and_then(|_m| cost::readback(rest)),
         "squeeze-part" => cost::squeeze_part(rest),
         "slowdown" => alone().and_then(|_m| cost::slow(rest)),
         "cost" => cost::cost(rest),
@@ -104,11 +105,12 @@ fn analyze(args: &[String]) -> Result<Vec<String>, String> {
     let began = Instant::now();
     let mut steps = Vec::new(); // when each step was done, to see where the time goes on a busy computer
     let mut step = || steps.push(began.elapsed().as_millis());
-    let known = tables::known(until); // first, before more programs end
-    step();
     let file = args.first().ok_or("no file")?;
+    let names = std::fs::read_to_string(std::path::Path::new(file).with_file_name("names.txt")); // the recording had to wait
+    let known = names.map_or_else(|_| tables::known(until), |n| known_read(&n)); // first, before more programs end
+    step();
     let lost = [1, 2].map(|i| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(0));
-    let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+    let bytes = crate::setup::read_all(file).map_err(|e| format!("{file}: {e}"))?;
     let size = bytes.len();
     step();
     let mut r = explain::open(&bytes, &known, lost, args.get(3).and_then(|s| s.parse().ok()))?;

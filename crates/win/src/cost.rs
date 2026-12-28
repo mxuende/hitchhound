@@ -482,6 +482,59 @@ pub fn squeeze_part(args: &[String]) -> Result<Vec<String>, String> {
     }
 }
 
+/// How long does it take to read our own file back while the disk is full of other requests? In turn as one file and in parts at once,
+/// each time a fresh recording, because Windows may still have the last one in memory.
+pub fn readback(args: &[String]) -> Result<Vec<String>, String> {
+    let rounds: usize = option(args, "--rounds").and_then(|s| s.parse().ok()).unwrap_or(12);
+    static END: AtomicBool = AtomicBool::new(false);
+    let folder = crate::setup::Folder::new()?;
+    let big = folder.file("others");
+    std::fs::write(&big, vec![7u8; 1 << 30]).map_err(|e| e.to_string())?;
+    let s = Session::recorder(&names(false)[0], ring(cpus(), args))?;
+    for i in 0..cpus() as u64 {
+        let ((a, b), (c, d)) = (std::sync::mpsc::channel::<()>(), std::sync::mpsc::channel::<()>());
+        std::thread::spawn(move || while !END.load(Relaxed) && a.send(()).is_ok() && d.recv().is_ok() { std::thread::sleep(Duration::from_micros(200 + i)) });
+        std::thread::spawn(move || while b.recv().is_ok() && c.send(()).is_ok() {});
+    }
+    std::thread::sleep(Duration::from_secs(12));
+    let mut all = [[Vec::new(), Vec::new()], [Vec::new(), Vec::new()]];
+    for (k, load) in [(0, 0), (1, 32)] {
+        let go = Arc::new(AtomicBool::new(true));
+        let others: Vec<_> = (0..load).map(|i| {
+            let (go, big) = (go.clone(), big.clone());
+            std::thread::spawn(move || {
+                let Ok(f) = std::fs::OpenOptions::new().read(true).write(true).custom_flags(FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH).open(big) else { return };
+                let mut room = vec![0u8; (1 << 20) + 4096];
+                let from = room.as_ptr().align_offset(4096);
+                let mut x = 88_172_645_463_325_252u64 + i;
+                while go.load(Relaxed) {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    let (at, part) = ((x % 1023) << 20, &mut room[from..from + (1 << 20)]);
+                    let _ = if x >> 40 & 1 == 0 { f.seek_read(part, at) } else { f.seek_write(part, at) };
+                }
+            })
+        }).collect();
+        std::thread::sleep(Duration::from_secs(2));
+        for round in 0..rounds {
+            let part = crate::setup::Folder::new()?;
+            let file = part.file("look.etl");
+            s.save(&file).map_err(|e| e.text)?;
+            let t = Instant::now();
+            let n = if round % 2 == 0 { std::fs::read(&file) } else { crate::setup::read_all(&file) }.map_err(|e| e.to_string())?;
+            all[k][round % 2].push(t.elapsed().as_millis());
+            if round % 2 == 1 && std::fs::read(&file).ok() != Some(n) {
+                return Err("the parts do not make the file".into());
+            }
+        }
+        go.store(false, Relaxed);
+        others.into_iter().for_each(|o| drop(o.join()));
+    }
+    END.store(true, Relaxed);
+    Ok(vec![format!("{{\"readback\":\"ms, disk idle then full; [one after the other], [all parts at once]\",\"idle\":{:?},\"full\":{:?}}}", all[0], all[1])])
+}
+
 /// Can we stop the recording in the bad moment and save it a minute later? A thread notes when it wakes up, every 10 ms. Three times:
 /// saved at once; events off, a minute of work by others, then saved; and the same minute with the events on, where nothing of it may
 /// be left (otherwise the second one proves nothing).
@@ -597,12 +650,14 @@ pub fn squeeze(args: &[String]) -> Result<Vec<String>, String> {
         Ok(())
     };
     type Plan = (&'static str, &'static [u64], bool, bool);
+    const HELD: &str = "events off, nothing saved";
+    let events = s.events().map_err(why)?;
     let every: &[u64] = &[0, 5_000, 10_000, 15_000];
-    let rows: [Plan; 3] = [("no look", &[], true, true), ("three close together, then one in 5 s", &[0, 1_500, 3_000, 5_000, 10_000, 15_000], true, true), ("one", &[0], true, true)];
+    let rows: [Plan; 4] = [("no look", &[], true, true), (HELD, &[0], false, false), ("three close together, then one in 5 s", &[0, 1_500, 3_000, 5_000, 10_000, 15_000], true, true), ("one", &[0], true, true)];
     let parts: [Plan; 4] = [("no look", &[], true, true), ("only saving", every, true, false), ("only the helper", every, false, true), ("both", every, true, true)];
     let plans: &[Plan] = if args.iter().any(|a| a == "--parts") { &parts } else { &rows };
     let mut all = vec![Vec::<[f64; 3]>::new(); plans.len()];
-    let (mut saves, mut soon, mut free) = (Vec::new(), [0u64; 2], Vec::new());
+    let (mut saves, mut soon, mut free, mut held_ms) = (Vec::new(), [0u64; 2], Vec::new(), Vec::new());
     for round in 0..rounds {
         for i in 0..plans.len() {
             let which = (i + round) % plans.len();
@@ -611,11 +666,21 @@ pub fn squeeze(args: &[String]) -> Result<Vec<String>, String> {
                 let gone = (qpc() - from) * 1_000 / freq();
                 std::thread::sleep(Duration::from_millis(at.saturating_sub(gone)));
                 looks.push(qpc());
+                if plans[which].0 == HELD {
+                    s.set_events(&[0; 8]).map_err(why)?;
+                    let kept = (crate::tables::memory(true), crate::logic::known_text(&crate::tables::known(now_file_time())));
+                    std::hint::black_box(&kept);
+                    held_ms.push((qpc() - looks[0]) * 1_000 / freq());
+                    continue;
+                }
                 look(&mut saves, plans[which].2, plans[which].3)?;
             }
             let gone = (qpc() - from) * 1_000 / freq();
             std::thread::sleep(Duration::from_millis(20_000u64.saturating_sub(gone)));
             free.push(free_memory().0 >> 20);
+            if plans[which].0 == HELD {
+                s.set_events(&events).map_err(why)?; // the real program does this when memory is back
+            }
             let to = from + 20 * freq();
             let mine: Vec<_> = late.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().filter(|l| l.0 >= from && l.0 < to).collect();
             let long = mine.iter().filter(|l| l.1 >= 200);
@@ -640,6 +705,7 @@ pub fn squeeze(args: &[String]) -> Result<Vec<String>, String> {
     }
     saves.sort_unstable();
     free.sort_unstable();
+    tell(format!("{{\"held_ms\":{held_ms:?}}}"));
     tell(format!("{{\"freezes_away_from_a_look_and_within_1_s_of_it\":{soon:?},\"save_ms\":{:?},\"free_mb\":{:?}}}", [saves.first(), saves.get(saves.len() / 2), saves.last()], [free.first(), free.last()]));
     Ok(vec![])
 }

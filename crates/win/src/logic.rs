@@ -345,6 +345,12 @@ pub fn age_ms(born: u64, now: u64) -> Option<u64> {
     now.checked_sub(born).map(|a| a / 10_000)
 }
 
+/// Usually one look after the other. But a helper can wait for a crowded disk for many seconds, and the recording holds no more than
+/// about ten: then the next one is saved meanwhile, or everything behind the slow one is lost (seen: 110 s, seven freezes).
+pub fn may_overlap(busy: u64, waits_ms: u64) -> bool {
+    busy == 0 || busy < 3 && waits_ms >= 2_000
+}
+
 /// A look costs one 24 MB file and a tenth of a second of work, so it has a price: one per 5 s, of which three may come
 /// close together, and the more often we looked in the past hour, the longer a freeze must be to deserve another look.
 #[derive(Default)]
@@ -368,8 +374,8 @@ pub struct Shortage {
     seen: VecDeque<(u64, u32)>,
     until: u64,
 }
-/// More than 0.4 MB a second.
-const WRITTEN_A_SECOND: u64 = 100;
+/// 2 MB a second.
+const WRITTEN_A_SECOND: u64 = 500;
 const SHORTAGE_SPAN_MS: u64 = 10_000;
 
 impl Shortage {
@@ -383,16 +389,24 @@ impl Shortage {
         self.seen.push_back((now_ms, written));
         let (at, before) = self.seen[0];
         let much = written.wrapping_sub(before) as u64 * 1_000 > WRITTEN_A_SECOND * (now_ms - at).max(1_000);
-        if much || free < (total / 16).max(512 << 20) && total > 0 {
+        // Without a paging file nothing can be written out. Then there is only the amount, and it must be nearly nothing: on real
+        // computers with 0.5 to 2 GB left most freezes had other causes.
+        if much || free < (total / 64).max(128 << 20) && total > 0 {
             self.until = now_ms + SHORTAGE_SPAN_MS;
         }
+        self.short(now_ms)
+    }
+    pub fn short(&self, now_ms: u64) -> bool {
         now_ms < self.until
     }
 }
+/// Memory is short and stays short: so long a stopped recording waits, then it is saved all the same. One look in ten minutes costs
+/// little (see `burden`), and who took the memory is what the owner of such a computer wants to know.
+pub const HELD_MS: u64 = 120_000;
 
 impl Limits {
     pub fn need_ms(&self) -> u64 {
-        MIN_MS << (self.looks.len() / 10).min(4)
+        MIN_MS << (self.looks.len() / 20).min(4)
     }
     /// `took_ms`: the longest freeze that waits. `waits_ms`: how long the one that ended first waits already. `pace_ms`: from
     /// the start of the last look to its answer. Freezes often come in a row, so all but the first look wait as
@@ -414,7 +428,7 @@ impl Limits {
         if took_ms < self.need_ms() {
             return Err(No::Never(TOO_OFTEN));
         }
-        if self.looks.len() >= 30 {
+        if self.looks.len() >= 60 {
             return Err(No::Never(TOO_OFTEN));
         }
         self.looks.push_back(now_ms);
@@ -455,6 +469,8 @@ pub const NOTES_PER_DAY: usize = 3;
 pub const NOTE_MIN_MS: u64 = 400;
 /// The same if nobody else had a part in it: true, but there is nothing to do about it.
 pub const NOTE_OWN_MS: u64 = 2_000;
+/// "Just froze" is no longer true, and the user has gone on: later than this it is only written down.
+pub const NOTE_LATE_S: i64 = 60;
 
 impl Notes {
     /// `day` = days since 1970, local. `key` = what makes two hiccups "the same culprit again".
@@ -812,7 +828,7 @@ pub fn folder_owner(name: &str, product: &str) -> Option<u32> {
 pub fn recording_of(command: Option<&str>) -> Option<bool> {
     match command {
         Some("tray") => Some(true),
-        Some("record" | "watch" | "check" | "slowdown" | "disk" | "squeeze" | "hold") => Some(false),
+        Some("record" | "watch" | "check" | "slowdown" | "disk" | "squeeze" | "hold" | "readback") => Some(false),
         _ => None,
     }
 }
@@ -872,12 +888,12 @@ mod tests {
         // It stops: short for as long as some of it lies within 10 s, and for 10 s more.
         let still = (21..60).take_while(|s| m.add(2_000 + 1_000 * s, written(20), 2 * GB, 16 * GB)).count();
         assert!((15..=20).contains(&still), "{still}");
-        assert!(m.add(90_000, written(20), GB - 1, 16 * GB) && !m.add(101_000, written(20), GB, 16 * GB));
-        assert!(!m.add(200_000, written(20), 600 << 20, 4 * GB) && m.add(201_000, written(20), 500 << 20, 4 * GB));
+        assert!(m.add(90_000, written(20), GB / 4 - 1, 16 * GB) && !m.add(101_000, written(20), GB / 4, 16 * GB));
+        assert!(!m.add(200_000, written(20), 130 << 20, 4 * GB) && m.add(201_000, written(20), 120 << 20, 4 * GB));
         assert!(!Shortage::default().add(1, 0, 0, 0), "Windows does not say it");
         // A burst within less than a second counts as one second's worth.
         let mut m = Shortage::default();
-        assert!(!m.add(0, 0, 9 * GB, 16 * GB) && !m.add(100, 60, 9 * GB, 16 * GB) && m.add(200, 101, 9 * GB, 16 * GB));
+        assert!(!m.add(0, 0, 9 * GB, 16 * GB) && !m.add(100, 500, 9 * GB, 16 * GB) && m.add(200, 501, 9 * GB, 16 * GB));
     }
 
     #[test]
@@ -1174,15 +1190,20 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_helper_does_not_hold_up_the_rest() {
+        assert!(may_overlap(0, 0) && !may_overlap(1, 1_999) && may_overlap(1, 2_000) && may_overlap(2, 2_000) && !may_overlap(3, 60_000));
+    }
+
+    #[test]
     fn looks_get_dearer() {
         let mut l = Limits::default();
-        for i in 0..10 {
+        for i in 0..20 {
             assert!(l.allow(i * 5_000, 200, 2_000, 0).is_ok());
         }
-        assert!(l.allow(60_000, 399, 0, 0).is_err());
-        assert!(l.allow(60_000, 400, 0, 0).is_ok());
-        let n = (0..1000).filter(|i| l.allow(70_000 + i * 10_000 / 3, 60_000, 2_000, 0).is_ok()).count();
-        assert_eq!(n, 19, "never more than 30 in an hour");
+        assert!(l.allow(110_000, 399, 0, 0).is_err());
+        assert!(l.allow(110_000, 400, 0, 0).is_ok());
+        let n = (0..1000).filter(|i| l.allow(120_000 + i * 10_000 / 3, 60_000, 2_000, 0).is_ok()).count();
+        assert_eq!(n, 39, "never more than 60 in an hour");
         assert!(l.allow(10_000_000, 200, 0, 0).is_ok(), "an hour later it is cheap again");
         l.off = true;
         assert!(l.allow(10_000_001, 200, 0, 0).is_ok());

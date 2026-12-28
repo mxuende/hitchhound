@@ -157,6 +157,8 @@ foreach ($k in 'Microsoft\Edge', 'Google\Chrome') {
   New-Item -Force "HKLM:\SOFTWARE\Policies\$k" | Out-Null
   Set-ItemProperty "HKLM:\SOFTWARE\Policies\$k" HideFirstRunExperience 1 -Type DWord
 }
+# Windows 11 asks a new account about privacy, over the whole screen. Nobody has answered on this throw-away computer; a user has.
+if (Get-Process WWAHost -ErrorAction SilentlyContinue) { Picture 'windows-own-welcome'; Get-Process WWAHost | Stop-Process -Force; Start-Sleep 3 }
 $down = "$env:USERPROFILE\Downloads"; New-Item -Force -ItemType Directory $down | Out-Null
 Copy-Item $Exe "$down\Hitchhound.exe"
 Set-Content "$down\Hitchhound.exe" -Stream Zone.Identifier "[ZoneTransfer]`r`nZoneId=3`r`nHostUrl=https://github.com/mxuende/hitchhound/releases"

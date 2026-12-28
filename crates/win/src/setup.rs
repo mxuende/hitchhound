@@ -258,6 +258,33 @@ fn remove_folder(p: &Path) -> bool {
     std::fs::remove_dir(p).is_ok() || !p.exists()
 }
 
+/// A whole file, asked for in many parts at once. Behind the queue of a full disk every request waits, and one after the other they
+/// added up to 10 to 22 s for our own 21 MB (seen on real Windows); together they wait once.
+pub fn read_all(file: &str) -> std::io::Result<Vec<u8>> {
+    use std::os::windows::fs::FileExt;
+    const PART: usize = 1 << 20;
+    let mut all = vec![0u8; std::fs::metadata(file)?.len() as usize];
+    std::thread::scope(|s| {
+        let mut parts = Vec::new();
+        for (i, part) in all.chunks_mut(PART).enumerate() {
+            // Each with a handle of its own: Windows does the requests of one handle one after the other.
+            let read = move || -> std::io::Result<()> {
+                let (f, mut done) = (std::fs::File::open(file)?, 0);
+                while done < part.len() {
+                    match f.seek_read(&mut part[done..], (i * PART + done) as u64)? {
+                        0 => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+                        n => done += n,
+                    }
+                }
+                Ok(())
+            };
+            parts.push(std::thread::Builder::new().stack_size(64 * 1024).spawn_scoped(s, read)?);
+        }
+        parts.into_iter().try_for_each(|p| p.join().unwrap_or_else(|_| Err(std::io::ErrorKind::Other.into())))
+    })?;
+    Ok(all)
+}
+
 /// Deletes what we could not delete before and what copies of us that were killed have left behind.
 /// The folder of a copy that is still running (a test beside the installed program) stays.
 pub fn sweep() {

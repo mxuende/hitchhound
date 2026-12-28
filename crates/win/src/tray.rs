@@ -1,7 +1,7 @@
 //! The part a person sees: icon, menu, note, history. Everything here sleeps until Windows sends a message.
 use crate::etw::names;
 use crate::hub::{self, Cfg, Fresh, Hub, FRESH, GREW, WM_FRESH, WM_TRAY};
-use crate::logic::{grow, replace, Notes};
+use crate::logic::{grow, replace, Notes, NOTE_LATE_S};
 use crate::setup::{self, data_folder, my_data_folder};
 use crate::sys::*;
 use lagcam_face::{note, note_for, page, when::day_of, words, Act, Choice, Hiccup, Lang, Report, PRODUCT};
@@ -296,7 +296,7 @@ fn fresh(hwnd: HWND) {
             a.last = Some(h.clone());
         }
         let s = &mut a.settings;
-        let show = !s.muted.contains(&key) && s.notes.allow(day_of(h.at), &key, &h.verdict);
+        let show = local_now() - h.at <= NOTE_LATE_S && !s.muted.contains(&key) && s.notes.allow(day_of(h.at), &key, &h.verdict);
         if show {
             s.save();
         }

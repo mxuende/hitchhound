@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       what:
-        description: "all = the pass lines; parts = what real programs lose, and which event costs most; squeeze = what a look does when memory is short; squeeze-parts = which part of it; hold = can a stopped recording be saved a minute later"
+        description: "all = the pass lines; parts = what real programs lose, and which event costs most; squeeze = what a look does when memory is short; squeeze-parts = which part of it; hold = can a stopped recording be saved a minute later, and how long does reading it back take on a full disk"
         type: choice
         options: [all, parts, squeeze, squeeze-parts, hold]
         default: all
@@ -69,14 +69,18 @@ jobs:
       - name: Stop the recording, wait a minute, save it. Is everything still there?
         timeout-minutes: 5
         run: timeout 280 ./lagcam.exe hold || echo "ended with $?"
+      - name: Read it back while the disk is full of other requests
+        if: always()
+        timeout-minutes: 6
+        run: timeout 340 ./lagcam.exe readback || echo "ended with $?"
 
   squeeze:
     if: startsWith(inputs.what, 'squeeze')
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, windows-2025]
-        n: [1, 2]
+        os: [windows-2025]
+        n: [1, 2, 3, 4, 5, 6]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:
