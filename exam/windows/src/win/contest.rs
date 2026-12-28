@@ -40,7 +40,8 @@ pub fn run(o: &Options) -> Result<(), String> {
     let programs = programs(o)?;
     let seeds = o.seeds("seeds")?;
     let causes: Vec<Cause> = match o.text("causes") {
-        None => Cause::ALL.to_vec(),
+        // The later causes have no part in the comparison (docs/CONTEST.md, "Changes").
+        None => Cause::ALL.into_iter().filter(|c| c.compared() || programs.iter().all(|(f, _)| *f == Family::Lagcam)).collect(),
         Some(t) => t.split(',').map(|c| Cause::parse(c).ok_or(format!("unknown cause {c}"))).collect::<Result<_, _>>()?,
     };
     let stalls = o.number("stalls", 2)? as usize;

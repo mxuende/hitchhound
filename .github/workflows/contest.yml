@@ -109,10 +109,13 @@ jobs:
       - name: Build WTFIsStalling
         timeout-minutes: 12
         if: inputs.rivals && inputs.system != 'arm'
-        working-directory: rivals/wtfis
+        # Outside our own folder: inside it, cargo takes it for a part of our workspace.
         run: |
+          mv rivals/wtfis "$RUNNER_TEMP/wtfis"
+          here=$PWD
+          cd "$RUNNER_TEMP/wtfis"
           cargo build --release --locked --bin wtfis-cli
-          cp target/release/wtfis-cli.exe ../../players/
+          cp target/release/wtfis-cli.exe "$here/players/"
       - name: Build Stuttometer
         timeout-minutes: 12
         if: inputs.rivals && inputs.system != 'arm'
