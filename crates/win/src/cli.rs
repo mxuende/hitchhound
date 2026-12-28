@@ -327,6 +327,7 @@ fn settings(args: &[String], real: bool) -> Result<Cfg, String> {
 
 fn watch(args: &[String]) -> Result<Vec<String>, String> {
     setup::sweep();
+    setup::sweep_other_disks();
     let hub = Hub::new(settings(args, false)?);
     *HUB.lock().unwrap_or_else(|e| e.into_inner()) = Some(hub.clone());
     let hwnd = hub::window(Some(proc));

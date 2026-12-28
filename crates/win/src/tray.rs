@@ -372,6 +372,7 @@ pub fn run(cfg: Cfg) -> Result<(), String> {
     }
     setup::leave_folder();
     setup::sweep();
+    setup::sweep_other_disks();
     let hub = Hub::new(cfg);
     let settings = Settings::load();
     let lang = settings.lang;

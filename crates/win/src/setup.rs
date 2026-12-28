@@ -14,6 +14,7 @@ use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::Environment::SetCurrentDirectoryW;
 use windows_sys::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 use windows_sys::Win32::UI::Shell::{SHGetFolderPathW, ShellExecuteW, CSIDL_PROGRAM_FILES, CSIDL_WINDOWS};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -92,7 +93,7 @@ pub struct Folder(PathBuf);
 pub struct Room {
     file: PathBuf,
     /// The most a recording can need.
-    need: u64,
+    pub need: u64,
 }
 
 /// How this reason begins; the page has a sentence of its own for it.
@@ -176,7 +177,14 @@ pub fn farewell() {
 
 impl Folder {
     pub fn new() -> Result<Folder, String> {
-        let folder = format!("{}\\Temp\\{PRODUCT}-{}-{}", windows(), std::process::id(), qpc());
+        Self::below(&format!("{}\\Temp\\", windows()))
+    }
+    /// The same on another disk of this computer, when the one with Windows is full.
+    pub fn elsewhere(need: u64) -> Option<Folder> {
+        other_disks().into_iter().filter(|d| free_bytes(d).is_some_and(|b| b >= need + PLENTY)).find_map(|d| Self::below(&d).ok())
+    }
+    fn below(place: &str) -> Result<Folder, String> {
+        let folder = format!("{place}{PRODUCT}-{}-{}", std::process::id(), qpc());
         make_folder(&folder, "").map_err(|e| format!("{folder}: {}", why(e)))?;
         OPEN.lock().unwrap_or_else(|e| e.into_inner()).push(folder.clone().into());
         Ok(Folder(folder.into()))
@@ -184,6 +192,25 @@ impl Folder {
     pub fn file(&self, name: &str) -> String {
         self.0.join(name).to_string_lossy().into_owned()
     }
+}
+
+const FILE_PERSISTENT_ACLS: u32 = 8; // the file system keeps rights
+
+/// The roots of the disks without Windows, "D:\". Only built-in ones that know who may read what: no sticks, no cards, no network.
+fn other_disks() -> Vec<String> {
+    let system = windows()[..1].to_uppercase();
+    let fits = |root: &String| unsafe {
+        let mut can = 0;
+        let w = wide(root);
+        GetDriveTypeW(w.as_ptr()) == DRIVE_FIXED && GetVolumeInformationW(w.as_ptr(), null_mut(), 0, null_mut(), null_mut(), &mut can, null_mut(), 0) != 0 && can & FILE_PERSISTENT_ACLS != 0
+    };
+    ('A'..='Z').filter(|c| !system.starts_with(*c)).map(|c| format!("{c}:\\")).filter(fits).collect()
+}
+
+/// What killed copies have left on other disks. Once at the start, not before every look: such a disk may be asleep, and then
+/// it takes seconds. So never wait for it.
+pub fn sweep_other_disks() {
+    let _ = std::thread::Builder::new().stack_size(256 * 1024).spawn(|| other_disks().iter().for_each(|d| sweep_in(d)));
 }
 
 impl Drop for Folder {
@@ -231,9 +258,13 @@ fn remove_folder(p: &Path) -> bool {
 /// The folder of a copy that is still running (a test beside the installed program) stays.
 pub fn sweep() {
     LEFT.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| !remove_folder(p));
+    sweep_in(&format!("{}\\Temp", windows()));
+}
+
+fn sweep_in(place: &str) {
     let me = std::env::current_exe().map(|p| file_name(&p.to_string_lossy()).to_string()).unwrap_or_default();
     let alive = |pid| open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).and_then(|h| process_path(&h)).is_some_and(|p| file_name(&p).eq_ignore_ascii_case(&me));
-    for old in std::fs::read_dir(format!("{}\\Temp", windows())).into_iter().flatten().flatten() {
+    for old in std::fs::read_dir(place).into_iter().flatten().flatten() {
         let owner = folder_owner(&old.file_name().to_string_lossy(), PRODUCT);
         if owner.is_some_and(|pid| !alive(pid)) && is_ours(&old.path()) {
             remove_folder(&old.path());

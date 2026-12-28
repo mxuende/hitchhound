@@ -751,8 +751,13 @@ impl Watch {
     fn save(&mut self) -> Result<(Option<Folder>, String, Stats), String> {
         let Some(s) = &self.sessions else { return Err("paused".into()) };
         let room = &self.hub.s.room;
-        self.gave = room.ask()?;
-        let folder = Folder::new()?;
+        let folder = match room.ask() {
+            Ok(gave) => {
+                self.gave = gave;
+                Folder::new()?
+            }
+            Err(full) => Folder::elsewhere(room.need).ok_or(full)?,
+        };
         let file = folder.file("look.etl");
         let mut saved = s.rec.save(&file);
         // Somebody has filled the disk meanwhile.
