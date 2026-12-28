@@ -545,9 +545,7 @@ fn world(seed: u64, cause: &str) -> Case {
         // a third of the work is a third of the time: that may well stay open
         c if times == 2 && c.contains("times as") => true,
         // pages of a library: thrown out before, or read for the first time?
-        "own files, nobody looked at the memory" if !s.trace.started.contains_key(&app) => true,
-        // It did without the disk for a second after its start: the same picture as pages that somebody took from it.
-        "own files, nobody looked at the memory" | "own files, plenty of memory" => s.trace.started.get(&app).is_some_and(|t| t.saturating_add(1_000 * MS) < t0),
+        "own files, nobody looked at the memory" => !s.trace.started.contains_key(&app),
         "memory thrown out before, without a swap file" => true,
         // orders that find the helper busy and want no answer leave no trace at all
         c if c.starts_with("others") && c.ends_with("without answers") => true,
@@ -567,6 +565,9 @@ struct Score {
     unsure: u32,
     /// Not sure, and rightly so.
     doubt: u32,
+    /// Counted under `unsure`: the program did without the disk for a second after its start, and then its own files came from the
+    /// disk. That looks the same as pages that somebody took from it. (The measure stays as it was; this only says how many.)
+    late: u32,
 }
 
 fn play(worlds: u64, seed: u64, only: Option<&str>, spoil: impl Fn(&mut Trace, &Stall, u64) -> bool) -> BTreeMap<&'static str, Score> {
@@ -599,6 +600,7 @@ fn play(worlds: u64, seed: u64, only: Option<&str>, spoil: impl Fn(&mut Trace, &
                     "doubt"
                 } else if v.sure == Sure::Unsure {
                     e.unsure += 1;
+                    e.late += (cause.starts_with("own files") && c.trace.started.get(&c.victim).is_some_and(|t| t.saturating_add(1_000 * MS) < *from)) as u32;
                     "unsure"
                 } else if got == c.truth || got == "child.exe" {
                     e.right += 1;
@@ -622,18 +624,18 @@ fn play(worlds: u64, seed: u64, only: Option<&str>, spoil: impl Fn(&mut Trace, &
 }
 
 fn total(all: &BTreeMap<&str, Score>) -> Score {
-    all.values().fold(Score::default(), |a, b| Score { right: a.right + b.right, innocent: a.innocent + b.innocent, wrong: a.wrong + b.wrong, unsure: a.unsure + b.unsure, doubt: a.doubt + b.doubt })
+    all.values().fold(Score::default(), |a, b| Score { right: a.right + b.right, innocent: a.innocent + b.innocent, wrong: a.wrong + b.wrong, unsure: a.unsure + b.unsure, doubt: a.doubt + b.doubt, late: a.late + b.late })
 }
 fn number(n: &str, or: u64) -> u64 {
     std::env::var(n).ok().and_then(|x| x.parse().ok()).unwrap_or(or)
 }
 fn table(all: &BTreeMap<&str, Score>) {
-    println!("{:30} right innocent wrong unsure  doubt", "");
+    println!("{:30} right innocent wrong unsure  doubt  (unsure: own files long after the start)", "");
     for (k, s) in all {
-        println!("{k:30} {:5} {:8} {:5} {:6} {:6}", s.right, s.innocent, s.wrong, s.unsure, s.doubt);
+        println!("{k:30} {:5} {:8} {:5} {:6} {:6} {:5}", s.right, s.innocent, s.wrong, s.unsure, s.doubt, s.late);
     }
     let t = total(all);
-    println!("{:30} {:5} {:8} {:5} {:6} {:6}", "all", t.right, t.innocent, t.wrong, t.unsure, t.doubt);
+    println!("{:30} {:5} {:8} {:5} {:6} {:6} {:5}", "all", t.right, t.innocent, t.wrong, t.unsure, t.doubt, t.late);
 }
 
 /// The pass lines of docs/DESIGN.md, on our own invented worlds.

@@ -2243,6 +2243,20 @@ fn the_last_one_to_wake_a_window_may_be_a_passer_by() {
     }
 }
 
+#[test]
+fn a_handful_of_pages_from_the_page_file_is_no_shortage() {
+    // Healthy computers fetch one now and then: 24 were counted on a server with 13 of 16 GB free. Here a slow disk makes that a freeze.
+    for (pages, free, named) in [(1, 13_000, false), (24, 13_000, false), (60, 13_000, true), (24, 60, true)] {
+        let mut d = Draw::new(4);
+        let (app, old) = (d.program("app.exe"), d.program("old.exe"));
+        let took = 480.0 / pages as f64 - 1.0;
+        d.driver(3, 1.0, 1.1, "storport.sys").run(3, old, 0.0, 1.0, SLEEP).loads(0, app, 1000.0, pages, took, "\\Device\\HarddiskVolume3\\pagefile.sys");
+        d.run(0, app, 1480.0, 1481.0, WAIT).free(free, 16_384);
+        let v = d.ask(app, 1000.0, 1481.0);
+        assert!(if named { memory(&v) && v.sure > Unsure } else { v.sure == Unsure }, "{pages} {free} {v:#?}");
+    }
+}
+
 /// An old program is used again. Its pages come from `file`, some of them from where the reader does not know (`unknown` of ten).
 fn comes_back(file: &str, unknown: usize, started: Option<f64>, free: u64) -> Verdict {
     let mut d = Draw::new(4);

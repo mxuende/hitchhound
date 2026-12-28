@@ -2730,7 +2730,9 @@ impl<'a> Blame<'a> {
         let lost = !self.just_started(th) || ["\\windows\\", "/lib/", "/lib64/"].iter().any(|x| name.contains(x));
         if swap || short == Some(true) && lost && (code || name.is_empty() || others > 0) {
             // Pages in the page file show that the memory was used for something else at some time. That it ran short is certain
-            // only if little was free as well: a very large copy on a healthy computer might push them out too.
+            // only if little was free as well: a very large copy on a healthy computer might push them out too. And a handful of
+            // them proves nothing: healthy computers fetch one now and then (up to 24 were counted with 13 of 16 GB free).
+            self.guessing |= self.short() != Some(true) && self.from_swap(p) < 30;
             self.soft |= !swap || self.short() != Some(true);
             let n = self.step(at, Actor::Memory, How::AteMemory);
             self.charge(n, NOBODY, len(a, b));
@@ -2858,6 +2860,13 @@ impl<'a> Blame<'a> {
         });
         self.starting.borrow_mut().insert(pid, known);
         known
+    }
+
+    /// How many pages did `p` read back from swap space during the stall?
+    fn from_swap(&self, p: Prog) -> usize {
+        let ix = self.ix;
+        let known = |f: Option<Str>| f.is_some_and(|f| is_swap(ix.text(f)));
+        ix.programs[p as usize].threads.iter().flat_map(|t| &ix.threads[*t as usize].faults).filter(|f| f.1 > self.from && f.0 < self.to && known(f.2)).count()
     }
 
     /// Were most of the pages that `p` waited for during the stall read back from swap space?

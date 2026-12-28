@@ -62,6 +62,8 @@ A helper may have a queue inside: one thread takes the question, another one wor
 At least five processes of one program that a second program has just started count as one party with it.
 
 ## When memory counts as short
+A handful of pages from the page file is none: healthy computers fetch one now and then. Unless little memory is free it takes at least 30 during the freeze.
+
 Only if the recording says how much was free (`Trace.free`), if swap space was read, or if a program had to wait until a page was free. (Threads of Windows itself wait that way on a healthy computer; they do not count.) Short: at most three times the amount at which Windows itself reports low memory (32 MB for every 4 GB, at most 64 MB), so 192 MB on a computer with 16 GB. Plenty: a tenth of all memory or more, but never while one program is taking a lot of memory. In between, or if nobody looked, page reads give `Unsure`, unless the program was seen starting. With proven shortage a starting program that waits for files of Windows is short of memory as well, because all programs share those and they had been thrown out.
 
 The program that took the memory is named only if it, with all its processes, made more than half of all growth and grew by at least a tenth of what all programs use and of what the computer has. It is named as part of the answer "memory", never as the culprit of its own. Measured on real Windows with 16 GB: 0 MB in nine real shortages, 180 MB in one; 13.4 to 14.9 GB while programs were starting.
