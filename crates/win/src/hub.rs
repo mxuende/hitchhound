@@ -796,6 +796,9 @@ impl Watch {
                 self.second = (self.hub.cfg.twice_ms > 0).then(|| (found.clone(), awake_clock_ms() + self.hub.cfg.twice_ms));
                 self.look(found, "stall");
                 self.last = awake_clock_ms(); // saving took time; that was us, not a hiccup
+                if self.held.is_some() {
+                    self.state = State::Busy; // only the heartbeat notices that memory is back, so it goes on, also if nobody is there
+                }
             }
             Err(No::Later) => self.state = State::Busy, // the heartbeat asks again; it stops when nothing waits any more
             Err(No::Never(why)) => {
