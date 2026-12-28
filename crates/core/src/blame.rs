@@ -489,6 +489,12 @@ impl<'a> Blame<'a> {
         }
         // (Somebody it had asked before is no poker: that was an answer, and the next question to him.)
         let answered = (k..last).all(|j| self.poke(th, j) == Some(true));
+        // It waits for a window, not for a lock, and is woken by somebody who often turns to it and whom it never asked
+        // for anything: whoever moves the mouse, or asks whether it still answers. (Had that one been stuck itself all
+        // the time, it may have been the one that did not answer.)
+        if began.end == End::Wait(Why::Window) && here.by < SPECIAL && self.only_comes(th, here.by) && !self.steady(here.by, from.max(self.from), here.t) {
+            return Some(Real { by: end.by, from, to: end.t, sure: self.steady(end.by, from.max(self.from), end.t) });
+        }
         let passed_on = here.by >= SPECIAL || self.passes_on(here.by) || ix.sort(here.by) != Sort::User;
         if answered {
             return Some(Real { by: end.by, from, to: end.t, sure: self.steady(end.by, from, end.t) });
@@ -524,6 +530,13 @@ impl<'a> Blame<'a> {
         longest >= 0.9 * len(a, b)
     }
 
+    /// Has the program of `by` turned to that of `th` again and again, and never the other way round?
+    fn only_comes(&mut self, th: Th, by: Th) -> bool {
+        let (me, other) = (self.ix.prog(th), self.ix.prog(by));
+        self.serves(me, other);
+        me != other && self.relations.get(&me).and_then(|r| r.with.get(&other)).is_some_and(|x| x.came >= 3.0 && x.went == 0.0)
+    }
+
     /// Did `th` do nothing in its run `k` but take note of something and go back to waiting? `Some(true)`: it answered
     /// the one that had woken it, and nobody else.
     fn poke(&self, th: Th, k: usize) -> Option<bool> {
@@ -531,7 +544,7 @@ impl<'a> Blame<'a> {
         let me = &ix.threads[th as usize];
         let run = |k: usize| ix.runs[me.runs[k] as usize];
         let (before, r) = (run(k.checked_sub(1)?), run(k));
-        let same = matches!((before.end, r.end), (End::Wait(x), End::Wait(y)) if x == y && matches!(x, Why::Object | Why::Queue | Why::Reply | Why::Unknown));
+        let same = matches!((before.end, r.end), (End::Wait(x), End::Wait(y)) if x == y && matches!(x, Why::Object | Why::Queue | Why::Reply | Why::Window | Why::Unknown));
         if !same || r.b.saturating_sub(r.a) > 2 * MS || k + 1 >= me.runs.len() {
             return None;
         }
@@ -2286,7 +2299,7 @@ impl<'a> Blame<'a> {
     /// disk: a virus scanner, a network drive.
     fn really_paging(&self, th: Th, by: Th, why: Why, file: Option<Str>, g0: Ns, tw: Ns) -> bool {
         let ix = self.ix;
-        if !matches!(why, Why::Object | Why::Queue | Why::Reply | Why::Unknown) || file.is_some_and(|f| is_swap(ix.text(f))) {
+        if !matches!(why, Why::Object | Why::Queue | Why::Reply | Why::Window | Why::Unknown) || file.is_some_and(|f| is_swap(ix.text(f))) {
             return true;
         }
         if by < SPECIAL && by != th && ix.sort(by) == Sort::User && !self.passes_on(by) {

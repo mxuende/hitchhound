@@ -144,6 +144,8 @@ pub struct Sim {
     pub hazy_sleep: bool,
     /// The recorder says "waits in a queue" and "waits for a reply" where Windows does. Not everybody uses those calls.
     pub reasons: bool,
+    /// How a wait for an answer is called.
+    pub answers: Why,
     /// The file pages come from that are not in the swap file.
     pub code: Option<Str>,
     threads: Vec<Thread>,
@@ -170,7 +172,7 @@ impl Sim {
             linux: false,
             vague: false,
             exact: false,
-            code: None, hazy_sleep: false, reasons: false,
+            code: None, hazy_sleep: false, reasons: false, answers: Why::Object,
             threads: vec![],
             cpus: (0..cpus).map(|_| Cpu::default()).collect(),
             ready: VecDeque::new(),
@@ -461,8 +463,7 @@ impl Sim {
                     return None;
                 }
                 self.chans[ch].readers.push_back(i);
-                // (a window waits for its messages in another way)
-                Some(if self.reasons && self.threads[i].frame == 0 && ch % 4 != 3 { Off::Wait(Why::Queue) } else { object })
+                Some(if !self.reasons || ch % 4 == 3 { object } else if self.threads[i].frame > 0 { Off::Wait(Why::Window) } else { Off::Wait(Why::Queue) })
             }
             Op::Answer(to) => {
                 self.threads[to].answers += 1;
@@ -502,7 +503,7 @@ impl Sim {
                     return None;
                 }
                 self.threads[i].awaiting = true;
-                Some(if self.reasons && self.threads[i].tid % 3 != 0 { Off::Wait(Why::Reply) } else { object })
+                Some(Off::Wait(self.answers))
             }
             Op::DriverHere(d) => {
                 self.cpus[c].held = self.now + d;

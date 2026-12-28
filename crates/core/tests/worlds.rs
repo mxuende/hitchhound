@@ -81,6 +81,9 @@ fn world(seed: u64, cause: &str) -> Case {
     s.vague = !s.linux && !s.exact;
     s.hazy_sleep = !s.linux && r.chance(50);
     s.reasons = !s.linux && std::env::var("REASONS").map_or(seed / 7919 % 2 == 0, |x| x == "1");
+    if s.reasons {
+        s.answers = [Why::Reply, Why::Window, Why::Object][(seed / 7919 / 2 % 3) as usize];
+    }
     if r.chance(60) { s.disk(r.range(2, 8) as usize, r.range(60, 400) * US, r.range(300, 2000)) } else { s.disk(1, r.range(2, 7) * MS, r.range(80, 200)) }
     let start = s.now;
     let t0 = start + r.range(1500, 2500) * MS;

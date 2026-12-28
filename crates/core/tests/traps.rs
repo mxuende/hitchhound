@@ -1241,3 +1241,44 @@ fn the_killer_is_not_named_wherever_the_recording_stops() {
         }
     }
 }
+
+/// app.exe sends a message to the window of hung.exe, which sleeps from before that until 700. mover.exe moves the mouse:
+/// it wakes the window every 60 ms before that, and at 360. How is the wait called, and was mover.exe ever asked for anything?
+fn moved(wait: Off, asked_before: bool, stuck: bool) -> Verdict {
+    let mut d = Draw::new(4);
+    let (app, hung, mover) = (d.program("app.exe"), d.program("hung.exe"), d.program("mover.exe"));
+    d.driver(3, 1.0, 1.1, "storport.sys").run(1, hung, 0.0, 0.5, SLEEP);
+    for i in 0..10 {
+        let t = 10.0 + 60.0 * i as f64;
+        d.woken_by(t, mover, Waker::Timer).run(2, mover, t + 0.05, t + 0.3, SLEEP);
+        // the app looks what there is; sometimes it is asked whether it still answers
+        d.wake(t + 0.2, app, mover).run(0, app, t + 0.25, t + 0.4, wait);
+        if asked_before && i % 3 == 0 {
+            // a question of the app out of the blue, and an answer
+            d.interrupt(t + 20.0, app).run(0, app, t + 20.05, t + 20.3, wait).wake(t + 20.2, mover, app).run(2, mover, t + 20.25, t + 20.6, SLEEP);
+            d.wake(t + 20.5, app, mover).run(0, app, t + 20.55, t + 20.7, wait);
+        }
+    }
+    d.interrupt(1000.0, app).run(0, app, 1000.05, 1000.5, wait);
+    for i in 0..6 {
+        // it goes on; the window has not looked at the first move yet, so the next ones wake nobody
+        let t = 1010.0 + 60.0 * i as f64;
+        if !stuck {
+            d.woken_by(t, mover, Waker::Timer).run(2, mover, t + 0.05, t + 0.3, SLEEP);
+        }
+    }
+    d.woken_by(1360.0, mover, Waker::Timer).run(2, mover, 1360.05, 1360.3, SLEEP).wake(1360.2, app, mover).run(0, app, 1360.25, 1360.3, wait);
+    d.woken_by(1700.0, hung, Waker::Timer).run(1, hung, 1700.1, 1700.5, SLEEP).wake(1700.3, app, hung).run(0, app, 1700.35, 1706.0, WAIT);
+    d.ask(app, 1000.5, 1701.0)
+}
+
+#[test]
+fn whoever_moves_the_mouse_ends_no_wait_for_a_window() {
+    let v = moved(Off::Wait(Why::Window), false, false);
+    assert!(name(&v.culprit) == "hung.exe" && v.sure >= Likely, "{v:#?}");
+    // it may have held a lock, have been asked itself before, or have been stuck as well when it was asked for the first time
+    for (wait, asked, stuck) in [(WAIT, false, false), (WAIT, true, false), (Off::Wait(Why::Window), true, false), (Off::Wait(Why::Window), false, true)] {
+        let v = moved(wait, asked, stuck);
+        assert!(v.sure == Unsure, "{wait:?} {asked} {stuck} {v:#?}");
+    }
+}
