@@ -2,7 +2,7 @@
 # file, quit, start again, remove, install again without a restart, another user, an account without administrator rights.
 # Every check prints "CHECK name PASS|FAIL numbers", every step "STEP": what he sees, what he clicks, how long it took.
 # Pictures go into the job log as text ("PIC name part base64"). Changes the computer it runs on: for throw-away machines only.
-param([string]$Exe, [string]$Newer, [string]$Freeze)
+param([string]$Exe, [string]$Newer, [string]$Freeze, [string]$Handles)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationClient, UIAutomationTypes
 Add-Type -TypeDefinition @'
@@ -237,6 +237,13 @@ $my = (Get-Process -Id $PID).SessionId
 Say "screens: $((query session 2>&1) -join ' ;; ')"; Say "taking it away: $(tsdiscon $my 2>&1)"; Start-Sleep 4; Say "screens: $((query session 2>&1) -join ' ;; ')"; $gone = Recording
 As-System 'walk back' "$env:WINDIR\System32\tscon.exe" "$my /dest:console"; Start-Sleep 6; $back = Recording
 Check 'another-user-takes-the-screen' ($with -eq 1 -and $gone -eq 0 -and $back -eq 1) "recordings: before=$with meanwhile=$gone afterwards=$back"
+# Does every switch cost something that is never given back? Which kinds of handles, before and after each.
+$id = (Get-Process hitchhound | Select-Object -First 1).Id; $counts = @()
+foreach ($n in 0..10) {
+  if ($n) { tsdiscon $my; Start-Sleep 3; As-System 'walk back' "$env:WINDIR\System32\tscon.exe" "$my /dest:console"; Start-Sleep 5 }
+  $line = & $Handles $id; $counts += [int]($line | ConvertFrom-Json).all; Say "handles after $n switches: $line"
+}
+Check 'switching-costs-nothing' ($counts[10] -le $counts[6] -and $counts[10] - $counts[1] -le 6) "handles=[$($counts -join ', ')]"
 Quit
 # Two users with a screen each, as on a server: the second program must not make the first one deaf.
 $one = Start-Process $Exe -ArgumentList 'watch', '--log', 'C:\walk\one.jsonl', '--detector', 'win32k', '--seconds', '50', '--always' -PassThru -WindowStyle Hidden

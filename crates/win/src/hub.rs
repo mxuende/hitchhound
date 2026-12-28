@@ -729,6 +729,7 @@ impl Watch {
             let _ = std::fs::write(f.file("memory.txt"), memory); // if it fails there is no list, and nobody is named
         }
         let (saved, note_us) = ((started, qpc()), self.note_us);
+        self.limits.burden(awake_clock_ms(), qpc_ms(saved.1.saturating_sub(started), freq()), memory_is_short(now, total));
         // Freezes in a row: what ended before we began to save is in this recording as well, though it was reported only
         // now. A late heartbeat waits for the report of the window that belongs to it, as always.
         let new = std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|e| e.into_inner()));

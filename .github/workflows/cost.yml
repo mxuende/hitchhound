@@ -5,10 +5,11 @@ name: cost
 on:
   workflow_dispatch:
     inputs:
-      parts:
-        description: "Instead of all this: what real programs lose, and which event costs most"
-        type: boolean
-        default: false
+      what:
+        description: "all = the pass lines; parts = what real programs lose, and which event costs most; squeeze = what a look does when memory is short"
+        type: choice
+        options: [all, parts, squeeze]
+        default: all
 
 permissions:
   contents: read
@@ -26,7 +27,7 @@ env:
 
 jobs:
   parts:
-    if: inputs.parts
+    if: inputs.what == 'parts'
     runs-on: windows-latest
     timeout-minutes: 50
     steps:
@@ -50,8 +51,23 @@ jobs:
           mkdir -p many && cp -r crates docs exam many/ && head -c 60000000 "$(rustc --print sysroot)"/bin/rustc_driver*.dll > many/big
           timeout 540 ./lagcam.exe slowdown --pairs 40 --run "del packed.7z 2>nul & 7z a -mmt4 -mx3 packed.7z many" || echo "ended with $?"
 
+  squeeze:
+    if: inputs.what == 'squeeze'
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        timeout-minutes: 8
+        run: cargo build --release --locked --manifest-path crates/win/Cargo.toml && cp target/release/lagcam.exe .
+      - name: Does a look cause the next freeze when memory is short?
+        timeout-minutes: 20
+        run: timeout 1140 ./lagcam.exe squeeze --rounds 12 || echo "ended with $?"
+
   cost:
-    if: "!inputs.parts"
+    if: inputs.what == 'all'
     runs-on: windows-latest
     timeout-minutes: 35
     steps:

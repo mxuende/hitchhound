@@ -26,7 +26,7 @@ jobs:
       matrix:
         os: ${{ fromJSON(inputs.systems) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 3
@@ -37,14 +37,14 @@ jobs:
         shell: bash
         run: |
           mkdir -p out
-          cargo build --release --locked -p lagcam-win --bin lagcam --example freeze
+          cargo build --release --locked -p lagcam-win --bin lagcam --example freeze --example handles
           cp target/release/lagcam.exe out/old.exe
-          cp target/release/examples/freeze.exe out/
+          cp target/release/examples/freeze.exe target/release/examples/handles.exe out/
           sed -i 's/^version = "0.1.0"/version = "0.2.0"/' Cargo.toml
           cargo build --release -p lagcam-win --bin lagcam
           cp target/release/lagcam.exe out/new.exe
           ls -l out
       - name: Walk
-        timeout-minutes: 12
+        timeout-minutes: 18
         shell: pwsh
-        run: ./exam/newuser/walk.ps1 -Exe "$PWD/out/old.exe" -Newer "$PWD/out/new.exe" -Freeze "$PWD/out/freeze.exe"
+        run: ./exam/newuser/walk.ps1 -Exe "$PWD/out/old.exe" -Newer "$PWD/out/new.exe" -Freeze "$PWD/out/freeze.exe" -Handles "$PWD/out/handles.exe"

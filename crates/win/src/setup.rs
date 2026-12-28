@@ -265,6 +265,12 @@ pub fn sweep() {
     sweep_in(&format!("{}\\Temp", windows()));
 }
 
+/// Is there still a recording of ours in Windows' folder for temporary files?
+fn leftovers() -> bool {
+    let all = std::fs::read_dir(format!("{}\\Temp", windows())).into_iter().flatten().flatten();
+    all.into_iter().any(|f| folder_owner(&f.file_name().to_string_lossy(), PRODUCT).is_some() && is_ours(&f.path()))
+}
+
 fn sweep_in(place: &str) {
     let me = std::env::current_exe().map(|p| file_name(&p.to_string_lossy()).to_string()).unwrap_or_default();
     let alive = |pid| open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).and_then(|h| process_path(&h)).is_some_and(|p| file_name(&p).eq_ignore_ascii_case(&me));
@@ -419,6 +425,15 @@ pub fn uninstall() -> Result<(), String> {
     let _ = run("taskkill.exe", &["/F", "/IM", &name, "/FI", &format!("PID ne {}", std::process::id())]);
     for n in crate::etw::names(true) {
         crate::etw::stop(&n);
+    }
+    // Nobody will start again and clean up what a program left that was killed.
+    for _ in 0..20 {
+        sweep();
+        other_disks().iter().for_each(|d| sweep_in(d));
+        if !leftovers() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100)); // Windows still writes the end of a recording
     }
     let mine = user_sid().unwrap_or_default();
     let mut r = run("schtasks.exe", &["/Delete", "/F", "/TN", &task(&mine)]);

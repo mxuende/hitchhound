@@ -335,6 +335,13 @@ pub struct Limits {
     looks: VecDeque<u64>,
     /// When all looks are there again.
     full: u64,
+    /// The last look was a burden: until when we leave the computer alone, and how long the freeze was that we looked at.
+    rest: (u64, u64),
+}
+
+/// So little memory is left that programs lose theirs to each other. What we write and read then takes some from all of them.
+pub fn memory_is_short(free: u64, total: u64) -> bool {
+    free < (total / 16).max(512 << 20) && total > 0
 }
 
 impl Limits {
@@ -354,6 +361,10 @@ impl Limits {
         if self.full > now_ms + (LOOKS_AT_ONCE - 1) * LOOK_EVERY_MS || self.full > now_ms && waits_ms < 1_500u64.saturating_sub(pace_ms).min(1_300) {
             return Err(No::Later);
         }
+        // The ring would not hold the freeze until then, so there is no use in waiting. One that is much worse is looked at all the same.
+        if now_ms < self.rest.0 && took_ms < (4 * self.rest.1).max(2_000) {
+            return Err(No::Never("the last look was a burden for this computer, so we leave it alone for a moment"));
+        }
         if took_ms < self.need_ms() {
             return Err(No::Never("short, and we looked often in the past hour"));
         }
@@ -362,7 +373,17 @@ impl Limits {
         }
         self.looks.push_back(now_ms);
         self.full = self.full.max(now_ms) + LOOK_EVERY_MS;
+        self.rest = (0, took_ms);
         Ok(())
+    }
+
+    /// After a look: how long did saving take, and is memory short? On a disk at its limit others wait for our 24 MB, so we write
+    /// for a tenth of the time at most. When memory is short a look takes some from everybody, and the next freeze has the same cause.
+    pub fn burden(&mut self, now_ms: u64, save_ms: u64, short: bool) {
+        let rest = (10 * save_ms).max(if short { 20_000 } else { 0 }).min(60_000);
+        if rest > LOOK_EVERY_MS && !self.off {
+            self.rest.0 = now_ms + rest;
+        }
     }
 }
 
@@ -726,9 +747,15 @@ pub fn folder_owner(name: &str, product: &str) -> Option<u32> {
 pub fn recording_of(command: Option<&str>) -> Option<bool> {
     match command {
         Some("tray") => Some(true),
-        Some("record" | "watch" | "check" | "slowdown" | "disk") => Some(false),
+        Some("record" | "watch" | "check" | "slowdown" | "disk" | "squeeze") => Some(false),
         _ => None,
     }
+}
+
+/// Standard error of the mean.
+pub fn spread(v: &[f64]) -> f64 {
+    let (n, mean) = (v.len() as f64, v.iter().sum::<f64>() / v.len() as f64);
+    (v.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1.0).max(1.0) / n).sqrt()
 }
 
 /// Mean and standard error of the relative slowdown in percent, from (without, with) pairs.
@@ -753,6 +780,27 @@ mod tests {
     }
     fn verdict(ms: u64, sure: Sure) -> Verdict {
         Verdict { culprit: Culprit::Program { name: "A \"b\".exe".into(), pid: 7 }, how: How::HeldLock, sure, chain: vec![], shares: vec![], took: ms * 1_000_000 }
+    }
+
+    #[test]
+    fn a_look_that_was_a_burden_is_followed_by_a_rest() {
+        let mut l = Limits::default();
+        assert!(l.allow(0, 500, 0, 0).is_ok());
+        l.burden(100, 120, false);
+        assert!(l.allow(1_600, 500, 1_500, 0).is_ok(), "a quick disk: as always");
+        l.burden(4_000, 2_400, false);
+        assert!(matches!(l.allow(27_000, 500, 2_000, 0), Err(No::Never(_))), "24 s after a save of 2.4 s");
+        assert!(l.allow(28_000, 500, 2_000, 0).is_ok());
+        l.burden(28_100, 100, true);
+        assert!(matches!(l.allow(48_000, 1_900, 2_000, 0), Err(No::Never(_))), "memory is short");
+        assert!(l.allow(48_000, 2_000, 2_000, 0).is_ok(), "but this one is much worse");
+        l.burden(48_100, 100, true);
+        assert!(matches!(l.allow(60_000, 7_900, 2_000, 0), Err(No::Never(_))), "and this one is not worse than that");
+        let mut test = Limits { off: true, ..Limits::default() };
+        test.burden(0, 9_000, true);
+        assert!(test.allow(1, 200, 0, 0).is_ok());
+        assert!(memory_is_short(900 << 20, 16 << 30) && !memory_is_short(1_100 << 20, 16 << 30));
+        assert!(memory_is_short(500 << 20, 4 << 30) && !memory_is_short(600 << 20, 4 << 30) && !memory_is_short(0, 0));
     }
 
     #[test]

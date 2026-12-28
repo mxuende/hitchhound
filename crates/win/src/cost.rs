@@ -448,3 +448,109 @@ pub fn disk(args: &[String]) -> Result<Vec<String>, String> {
     std::thread::sleep(Duration::from_millis(300)); // so that the folder can go
     Ok(vec![])
 }
+
+/// The two others of `squeeze`: `hog MB` walks through so much memory for ever, `victim` needs 400 MB for its pictures, 60 a second,
+/// and tells every one that was late: when it should have come and by how many ms.
+pub fn squeeze_part(args: &[String]) -> Result<Vec<String>, String> {
+    let mb: usize = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(400);
+    let mut mine = vec![1u8; mb << 20];
+    let mut x = 88_172_645_463_325_252u64;
+    let mut touch = |n: usize| {
+        for _ in 0..n {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let i = x as usize % mine.len();
+            mine[i] = mine[i].wrapping_add(1);
+        }
+    };
+    if args.first().is_some_and(|a| a == "hog") {
+        loop {
+            touch(2_000);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    loop {
+        let t = qpc();
+        touch(64);
+        let ms = (qpc() - t) * 1_000 / freq();
+        if ms >= 30 {
+            tell(format!("{t} {ms}"));
+        }
+        std::thread::sleep(Duration::from_millis(16));
+    }
+}
+
+/// Does a look cause the next freeze when memory is short? Blocks of 20 s in turn: no look; looks as they were allowed in a row of
+/// freezes (three close together, then one in 5 s); and one look, as it is now when memory is short.
+pub fn squeeze(args: &[String]) -> Result<Vec<String>, String> {
+    let rounds: usize = option(args, "--rounds").and_then(|s| s.parse().ok()).unwrap_or(12);
+    let left: u64 = option(args, "--left-mb").and_then(|s| s.parse().ok()).unwrap_or(700);
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let total = free_memory().1 >> 20;
+    let part = |a: &[&str]| Command::new(&exe).arg("squeeze-part").args(a).stdin(Stdio::null()).stdout(Stdio::piped()).spawn().map_err(|e| e.to_string());
+    let mut victim = part(&["victim"])?;
+    let late = Arc::new(Mutex::new(Vec::<(u64, u64)>::new()));
+    if let Some(o) = victim.stdout.take() {
+        let late = late.clone();
+        std::thread::spawn(move || {
+            for l in std::io::BufRead::lines(std::io::BufReader::new(o)).map_while(Result::ok) {
+                if let Some((Ok(t), Ok(ms))) = l.split_once(' ').map(|(t, ms)| (t.parse(), ms.parse())) {
+                    late.lock().unwrap_or_else(|e| e.into_inner()).push((t, ms));
+                }
+            }
+        });
+    }
+    let s = Session::recorder(&names(false)[0], ring(cpus(), args))?;
+    std::thread::sleep(Duration::from_secs(5));
+    let mut hog = part(&["hog", &(total - left).to_string()])?;
+    std::thread::sleep(Duration::from_secs(40)); // until the memory is full
+    let look = |saves: &mut Vec<u64>| -> Result<(), String> {
+        let folder = crate::setup::Folder::new()?;
+        let (file, t) = (folder.file("look.etl"), qpc());
+        s.save(&file).map_err(|e| e.text)?;
+        saves.push((qpc() - t) * 1_000 / freq());
+        let _ = Command::new(&exe).args(["explain", &file]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        Ok(())
+    };
+    let plans: [(&str, &[u64]); 3] = [("no look", &[]), ("three close together, then one in 5 s", &[0, 1_500, 3_000, 5_000, 10_000, 15_000]), ("one", &[0])];
+    let mut all = [const { Vec::<[f64; 3]>::new() }; 3];
+    let (mut saves, mut soon, mut free) = (Vec::new(), [0u64; 2], Vec::new());
+    for round in 0..rounds {
+        for i in 0..3 {
+            let which = (i + round) % 3;
+            let (from, mut looks) = (qpc(), vec![]);
+            for at in plans[which].1 {
+                let gone = (qpc() - from) * 1_000 / freq();
+                std::thread::sleep(Duration::from_millis(at.saturating_sub(gone)));
+                looks.push(qpc());
+                look(&mut saves)?;
+            }
+            let gone = (qpc() - from) * 1_000 / freq();
+            std::thread::sleep(Duration::from_millis(20_000u64.saturating_sub(gone)));
+            free.push(free_memory().0 >> 20);
+            let to = from + 20 * freq();
+            let mine: Vec<_> = late.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().filter(|l| l.0 >= from && l.0 < to).collect();
+            let long = mine.iter().filter(|l| l.1 >= 200);
+            for l in long.clone() {
+                soon[looks.iter().any(|k| l.0 + l.1 * freq() / 1_000 > *k && l.0 < k + freq()) as usize] += 1;
+            }
+            all[which].push([long.count() as f64, mine.iter().map(|l| l.1).sum::<u64>() as f64, mine.iter().map(|l| l.1).max().unwrap_or(0) as f64]);
+        }
+    }
+    let _ = (hog.kill(), victim.kill(), hog.wait(), victim.wait());
+    drop(s);
+    let sum = |v: &[f64]| (v.iter().sum::<f64>() / v.len() as f64, crate::logic::spread(v));
+    for (which, blocks) in all.iter().enumerate() {
+        let of = |k: usize| blocks.iter().map(|b| b[k]).collect::<Vec<_>>();
+        let more = |k: usize| sum(&blocks.iter().zip(&all[0]).map(|(b, none)| b[k] - none[k]).collect::<Vec<_>>());
+        tell(format!(
+            "{{\"plan\":\"{}\",\"blocks\":{},\"freezes_from_200_ms\":{:.2},\"late_ms_together\":{:.0},\"longest_ms\":{:.0},\"more_freezes_than_without\":{:.2?},\"more_ms_than_without\":{:.0?}}}",
+            plans[which].0, blocks.len(), sum(&of(0)).0, sum(&of(1)).0, of(2).iter().copied().fold(0.0, f64::max), more(0), more(1)
+        ));
+    }
+    saves.sort_unstable();
+    free.sort_unstable();
+    tell(format!("{{\"freezes_away_from_a_look_and_within_1_s_of_it\":{soon:?},\"save_ms\":{:?},\"free_mb\":{:?}}}", [saves.first(), saves.get(saves.len() / 2), saves.last()], [free.first(), free.last()]));
+    Ok(vec![])
+}
