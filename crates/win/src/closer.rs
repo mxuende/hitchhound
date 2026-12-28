@@ -145,6 +145,8 @@ impl Closer {
             s.busy += 1;
             let spawned = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
                 let done = Done(shared);
+                // Very little work, but at once: with every processor busy it began half a second late.
+                unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
                 if let Err(e) = work(&done.0, pid, tid, began) {
                     done.0.note(began, &e);
                 }
