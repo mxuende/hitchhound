@@ -46,6 +46,8 @@ pub mod hook {
     pub const TIMER2_EXPIRED: u16 = 0x0f69;
     pub const TCP_RECEIVE: u16 = 0x060b;
     pub const TCP_RECEIVE_6: u16 = 0x061b;
+    pub const TCP_CONNECT: u16 = 0x060c;
+    pub const TCP_CONNECT_6: u16 = 0x061c;
     pub const UDP_RECEIVE: u16 = 0x080b;
     pub const UDP_RECEIVE_6: u16 = 0x081b;
     pub const IMAGE_UNLOAD: u16 = 0x1402;
@@ -366,14 +368,18 @@ impl<'a> Builder<'a> {
                 let (next, prev) = (d.u32(0)?, d.u32(4)?);
                 let (prio, reason, state) = (d.u8(8)? as i8, d.u8(12)?, d.u8(14)?);
                 let t = self.ns(e.ts);
-                let (off, maybe_io) = why(state, reason);
+                let (mut off, maybe_io) = why(state, reason);
+                // Two threads of the system always rest like this, also where there is plenty of memory.
+                if off == Off::Wait(Why::NoMemory) && self.pid_of(prev).is_none_or(|p| p == SYSTEM) {
+                    off = Off::Wait(Why::Unknown);
+                }
                 let kind = Kind::Switch { cpu: e.cpu, prev, next, off, next_prio: prio as i16 };
                 let at = self.push(t, kind);
                 self.waiting.remove(&next);
                 if matches!(off, Off::Wait(_)) && prev != 0 {
                     let goes_on = self.limits.remove(&prev).filter(|_| {
                         let since = self.cpus.get(e.cpu as usize).map_or(0, |c| c.since);
-                        matches!(off, Off::Wait(Why::Object | Why::Queue | Why::Reply)) && since > 0 && e.ts.saturating_sub(since) <= self.us(AT_ONCE_US)
+                        matches!(off, Off::Wait(Why::Object | Why::Queue | Why::Reply | Why::Window)) && since > 0 && e.ts.saturating_sub(since) <= self.us(AT_ONCE_US)
                     });
                     self.waiting.insert(prev, Waiting { at, since: e.ts, maybe_io, goes_on });
                 } else {
@@ -399,7 +405,9 @@ impl<'a> Builder<'a> {
                 if let Some(Some(slice)) = wait.and_then(|w| w.goes_on) {
                     self.slices.push((slice, at));
                 }
-                self.wake(e, at, target, by, wait);
+                // What drivers of the network finish raises the thread by two, what a timer or a disk ends by none and one.
+                let answer = d.u8(4)? == 1 && d.u8(5)? == 2;
+                self.wake(e, at, target, by, wait, answer);
             }
             TIMERS_START => {
                 let c = self.cpu(e.cpu);
@@ -423,8 +431,14 @@ impl<'a> Builder<'a> {
                 }
             }
             TIMER2_EXPIRED => self.cpu(e.cpu).timer = true,
-            TCP_RECEIVE | TCP_RECEIVE_6 | UDP_RECEIVE | UDP_RECEIVE_6 => {
+            TCP_RECEIVE | TCP_RECEIVE_6 | TCP_CONNECT | TCP_CONNECT_6 | UDP_RECEIVE | UDP_RECEIVE_6 => {
                 let pid = d.u32(0)?;
+                // What a program of this computer sends to another one is not the network.
+                let n = if matches!(e.hook, TCP_RECEIVE_6 | TCP_CONNECT_6 | UDP_RECEIVE_6) { 16 } else { 4 };
+                let (from, to) = (d.b.get(8..8 + n)?, d.b.get(8 + n..8 + 2 * n)?);
+                if from == to || n == 4 && from[0] == 127 {
+                    return Some(());
+                }
                 let near = self.near();
                 let c = self.cpu(e.cpu);
                 c.received = Some((e.ts, pid));
@@ -564,7 +578,7 @@ impl<'a> Builder<'a> {
 
     /// Who ended the wait of `target`? Only what the recording shows counts; without a sign it
     /// stays "from interrupt context".
-    fn wake(&mut self, e: &Event<'_>, at: usize, target: Tid, by: Option<Waker>, wait: Option<Waiting>) {
+    fn wake(&mut self, e: &Event<'_>, at: usize, target: Tid, by: Option<Waker>, wait: Option<Waiting>, answer: bool) {
         let near = self.near();
         let from_interrupt = by == Some(Waker::Interrupt);
         // A program's thread that wakes another is always the cause. Threads of the system also
@@ -603,7 +617,7 @@ impl<'a> Builder<'a> {
         }
         let pid = self.pid_of(target);
         let c = self.cpu(e.cpu);
-        if from_interrupt || system {
+        if answer && (from_interrupt || system) {
             if c.received.is_some_and(|(t, p)| t + near >= e.ts && Some(p) == pid) {
                 self.set_waker(at, Waker::Driver(NET));
                 self.not_sleep(wait);
@@ -662,10 +676,10 @@ impl<'a> Builder<'a> {
 
     fn set_off(&mut self, i: usize, why: Why) {
         if let Some(Kind::Switch { off, .. }) = self.out.get_mut(i).map(|e| &mut e.kind) {
-            // Memory that comes back from the disk also ends with a disk request. Who waited for a job or for a reply until
-            // his time was up did not want to sleep.
-            let for_others = matches!(off, Off::Wait(Why::Queue | Why::Reply)) && why == Why::Sleep;
-            if *off != Off::Wait(Why::PageIn) && !for_others {
+            // Memory that comes back from the disk also ends with a disk request. Who waited for a job, for a reply or for
+            // another window until his time was up did not want to sleep.
+            let for_others = matches!(off, Off::Wait(Why::Queue | Why::Reply | Why::Window)) && why == Why::Sleep;
+            if !matches!(off, Off::Wait(Why::PageIn | Why::NoMemory)) && !for_others {
                 *off = Off::Wait(why);
             }
         }
@@ -908,14 +922,21 @@ fn why(state: u8, reason: u8) -> (Off, bool) {
         (_, 22) => wait(Why::Exited),
         // Executive: drivers and the file system wait like this, for a disk or for anything else
         (_, 0 | 7) => (Off::Wait(Why::Object), true),
-        // Free page, pool, suspended, virtual memory, page out, swapped out, processor cap
-        (_, 1 | 3 | 5 | 8 | 10 | 12 | 18 | 19 | 23 | 24) => wait(Why::Unknown),
+        // Free page
+        (_, 8) => wait(Why::NoMemory),
+        // Free page (never seen), pool, suspended, virtual memory, page out, swapped out, processor cap. A program with a
+        // hard limit does not wait with that last one: it is ready and gets no processor.
+        (_, 1 | 3 | 5 | 10 | 12 | 18 | 19 | 23 | 24) => wait(Why::Unknown),
         // Queue, a message from whoever asks
         (_, 15 | 16) => wait(Why::Queue),
         // The answer to a message
         (_, 17) => wait(Why::Reply),
-        // User request, window, event pair, keyed event, resource, push lock, mutex, ...
-        (_, 6 | 13 | 14 | 20 | 21 | 25..=29 | 34..=37 | 40..=42) => wait(Why::Object),
+        // A message of its windows, or the answer of another window
+        (_, 13) => wait(Why::Window),
+        // Resource, push lock, fast mutex: only threads end these waits
+        (_, 27 | 28 | 34) => wait(Why::Lock),
+        // User request, event pair, keyed event, mutex, ...
+        (_, 6 | 14 | 20 | 21 | 25 | 26 | 29 | 35..=37 | 40..=42) => wait(Why::Object),
         _ => wait(Why::Unknown),
     }
 }
@@ -1053,7 +1074,7 @@ pub fn build(file: &mut File<'_>, known: &Known) -> Recording {
 
     let drivers = Drivers::new(std::mem::take(&mut b.images), &known.drivers);
     let routines = std::mem::take(&mut b.routines);
-    let (mut net, mut disk) = (None, None);
+    let mut disk = None;
     let modules: Vec<Str> = routines
         .iter()
         .map(|r| intern(&mut b.strings, &mut b.interned, drivers.find(r.0).to_string()))
@@ -1064,7 +1085,7 @@ pub fn build(file: &mut File<'_>, known: &Known) -> Recording {
             Kind::Wake { by, .. } => {
                 let Waker::Driver(m) = *by else { continue };
                 *by = match m {
-                    NET => Waker::Driver(*net.get_or_insert_with(|| intern(&mut b.strings, &mut b.interned, "tcpip.sys".into()))),
+                    NET => Waker::Network,
                     DISK => Waker::Driver(*disk.get_or_insert_with(|| intern(&mut b.strings, &mut b.interned, "disk.sys".into()))),
                     _ => match b.strings[modules[m as usize] as usize].as_str() {
                         "" => Waker::Interrupt,

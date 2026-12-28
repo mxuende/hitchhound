@@ -141,7 +141,11 @@ impl Buf {
         self.perf(ts, 0x0524, 4, d);
     }
     pub fn ready(&mut self, ts: u64, tid: u32, flags: u8) {
-        let d = self.p().u32(tid).raw(&[1, 0, flags, 0]);
+        self.raised(ts, tid, flags, 0);
+    }
+    /// `by`: how much the priority is raised: 1 after a disk request, 2 after an answer of the network.
+    pub fn raised(&mut self, ts: u64, tid: u32, flags: u8, by: u8) {
+        let d = self.p().u32(tid).raw(&[1, by, flags, 0]);
         self.perf(ts, 0x0532, 2, d);
     }
     /// Where a thread was at the moment `of` (a switch or a sample). Windows writes it a little later.
@@ -211,8 +215,12 @@ impl Buf {
     }
     /// Network data arrived for a process.
     pub fn received(&mut self, ts: u64, udp: bool, pid: u32) {
-        let d = self.p().u32(pid).u32(100).raw(&[127, 0, 0, 1, 127, 0, 0, 1, 0, 80, 200, 0]).u32(0).ptr(0);
-        self.perf(ts, if udp { 0x080b } else { 0x060b }, 2, d);
+        self.arrived(ts, if udp { 0x080b } else { 0x060b }, pid, &[93, 184, 215, 14], &[10, 0, 0, 5]);
+    }
+    /// `hook` 0x060b data, 0x060c connected, 0x061b and 0x061c with long addresses.
+    pub fn arrived(&mut self, ts: u64, hook: u16, pid: u32, from: &[u8], to: &[u8]) {
+        let d = self.p().u32(pid).u32(100).raw(from).raw(to).raw(&[0, 80, 200, 0]).u32(0).ptr(0);
+        self.perf(ts, hook, 2, d);
     }
     /// `opcode` 0 name, 32 create, 35 delete, 36 rundown.
     pub fn file(&mut self, ts: u64, opcode: u16, key: u64, name: &str) {

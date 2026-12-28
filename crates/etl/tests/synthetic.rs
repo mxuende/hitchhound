@@ -36,7 +36,7 @@ fn switches_and_their_reasons() {
         (5, 2, Off::Wait(PageIn)),
         (5, 9, Off::Wait(PageIn)),
         (5, 6, Off::Wait(Object)),
-        (5, 13, Off::Wait(Object)),
+        (5, 13, Off::Wait(Window)),
         (5, 14, Off::Wait(Object)),
         (5, 15, Off::Wait(Queue)),
         (5, 16, Off::Wait(Queue)),
@@ -44,7 +44,12 @@ fn switches_and_their_reasons() {
         (5, 37, Off::Wait(Object)),
         (5, 0, Off::Wait(Object)), // executive, no disk request in sight
         (4, 22, Off::Wait(Exited)),
-        (5, 24, Off::Wait(Unknown)), // processor cap
+        (5, 27, Off::Wait(Lock)),
+        (5, 28, Off::Wait(Lock)),
+        (5, 34, Off::Wait(Lock)),
+        (5, 29, Off::Wait(Object)), // the next three were never seen on real Windows
+        (5, 24, Off::Wait(Unknown)),
+        (5, 1, Off::Wait(Unknown)),
         (5, 200, Off::Wait(Unknown)),
     ];
     for wide in SIZES {
@@ -164,13 +169,17 @@ fn woken_by_the_clock() {
         b.limit(1997, 0xddd0);
         b.switch(1997, 54, 55, 5, 15); // a worker who goes home if there is no job for a while
         b.limit(1998, 0xeee0);
-        b.switch(1998, 55, 0, 5, 17); // asked somebody, but not for ever
+        b.switch(1998, 55, 56, 5, 17); // asked somebody, but not for ever
+        b.limit(1999, 0xfff0);
+        b.switch(1999, 56, 0, 5, 13); // asked another window, but not for ever
         b.timers(2000);
         b.expired(2001, 0xaaa0);
         b.expired(2002, 0xbbb0);
         b.expired2(2003, 0xccc0);
         b.expired(2003, 0xddd0);
         b.expired(2003, 0xeee0);
+        b.expired(2003, 0xfff0);
+        b.ready(2004, 56, 1);
         b.ready(2004, 54, 1);
         b.ready(2004, 55, 1);
         b.ready(2004, 51, 1);
@@ -180,7 +189,7 @@ fn woken_by_the_clock() {
         b.ready(2020, 53, 1); // the timers above have nothing to do with this one
         b.switch(2021, 50, 0, 5, 6);
     });
-    check(waits(&e, &machine()), &[(54, "Queue Timer"), (55, "Reply Timer"), (51, "Sleep Timer"), (50, "Object Timer"), (52, "Sleep Timer"), (53, "Object Interrupt")]);
+    check(waits(&e, &machine()), &[(56, "Window Timer"), (54, "Queue Timer"), (55, "Reply Timer"), (51, "Sleep Timer"), (50, "Object Timer"), (52, "Sleep Timer"), (53, "Object Interrupt")]);
 }
 
 /// One millisecond in ticks of the test clock.
@@ -244,14 +253,64 @@ fn network_and_disk_beside_a_timer() {
         b.switch(1994, 51, 0, 5, 15); // for its own disk request, at a completion port
         b.timers(2000);
         b.expired(2001, 0x9990);
-        b.ready(2005, 50, 1);
+        b.raised(2005, 50, 1, 2);
         b.received(2007, false, 5);
         b.routine(2010, 68, 2003, NTFS + 0x2001); // carries network and disk
         b.io_done(2021, 0, 0, 4096, 0, 0xd0, 28, 51);
         b.ready(2022, 51, 1);
         b.routine(2024, 68, 2020, NTFS + 0x2001);
     });
-    check(waits(&e, &machine()), &[(50, "Object tcpip.sys"), (51, "Io disk.sys")]);
+    check(waits(&e, &machine()), &[(50, "Object Network"), (51, "Io disk.sys")]);
+}
+
+/// Data arrives without end while another thread of the same program only sleeps. Measured on real Windows: 23 of 1125 such
+/// sleeps ended within 0.1 ms after data, in the same routine. An answer raises the priority by two, a timer by none.
+#[test]
+fn data_that_arrives_does_not_end_a_sleep() {
+    let far: (&[u8], &[u8]) = (&[93, 184, 215, 14], &[10, 0, 0, 5]);
+    let one = |raised: u8, hook: u16, (from, to): (&[u8], &[u8])| {
+        let mut e = etl(true);
+        e.buf(0, |b| {
+            b.switch(1990, 0, 50, 2, 0);
+            b.switch(1992, 50, 0, 5, 6);
+            b.arrived(2003, hook, 5, from, to);
+            b.raised(2005, 50, 1, raised);
+            b.arrived(2007, hook, 5, from, to);
+            b.routine(2010, 68, 2002, NTFS + 0x2001);
+        });
+        let mut w = waits(&e, &machine());
+        assert_eq!(w.len(), 1);
+        w.remove(0).1
+    };
+    let network = "Object Network";
+    assert_eq!(one(2, 0x060b, far), network);
+    assert_eq!(one(2, 0x060c, far), network); // the other computer has accepted a connection
+    for raised in [0, 1, 3] {
+        assert_ne!(one(raised, 0x060b, far), network);
+    }
+    // From this computer to itself.
+    assert_ne!(one(2, 0x060b, (&[127, 0, 0, 1], &[127, 0, 0, 1])), network);
+    assert_ne!(one(2, 0x060b, (&[127, 0, 0, 1], &[127, 0, 0, 2])), network);
+    assert_ne!(one(2, 0x060b, (far.1, far.1)), network);
+    let mut there = [0x20u8; 16];
+    assert_ne!(one(2, 0x061b, (&there, &there)), network);
+    there[15] = 1;
+    assert_eq!(one(2, 0x061b, (&there, &[0x20; 16])), network);
+    assert_eq!(one(2, 0x061c, (&there, &[0x20; 16])), network);
+}
+
+/// Two threads of the system wait for free pages all the time, on a healthy computer too. A program does only when memory is short.
+#[test]
+fn free_pages() {
+    let mut e = etl(true);
+    e.buf(0, |b| {
+        b.switch(2000, 50, 80, 5, 8);
+        b.switch(2010, 80, 999, 5, 8);
+        b.switch(2020, 999, 0, 5, 8); // nobody knows whose that is
+    });
+    let r = read_with(&e.bytes(), &machine()).unwrap();
+    let off: Vec<Off> = r.trace.events.iter().filter_map(|e| if let Kind::Switch { off, .. } = e.kind { Some(off) } else { None }).collect();
+    assert_eq!(off, [Off::Wait(Why::NoMemory), Off::Wait(Why::Unknown), Off::Wait(Why::Unknown)]);
 }
 
 #[test]
@@ -262,15 +321,15 @@ fn network_data_through_a_system_thread() {
         b.switch(1991, 50, 60, 5, 6);
         b.switch(1992, 60, 80, 5, 6); // 80 belongs to the system
         b.received(2000, true, 5);
-        b.ready(2002, 50, 0);
+        b.raised(2002, 50, 0, 2);
         b.received(2010, true, 7);
-        b.ready(2012, 60, 0); // that was for another program
+        b.raised(2012, 60, 0, 2); // that was for another program
         b.switch(2013, 80, 70, 5, 15);
         b.switch(2014, 70, 71, 5, 6);
         b.received(2020, false, 7);
-        b.ready(2021, 70, 0); // sent and received on this computer: thread 71 did it
+        b.raised(2021, 70, 0, 2); // sent and received on this computer: thread 71 did it
     });
-    check(waits(&e, &machine()), &[(50, "Object tcpip.sys"), (60, "Object Thread(80)"), (70, "Object Thread(71)")]);
+    check(waits(&e, &machine()), &[(50, "Object Network"), (60, "Object Thread(80)"), (70, "Object Thread(71)")]);
 }
 
 /// The kernel gives reading from a pipe the reason of a sleep.
