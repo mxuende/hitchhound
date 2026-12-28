@@ -11,7 +11,7 @@ on:
         description: Rounds of each kind
         default: "20"
       job:
-        description: waits (who ended a wait), stacks (which DLL holds a program up), locked (who holds a file), closer (both, as built in) or whole (the whole program against all of that)
+        description: waits (who ended a wait), stacks (which DLL holds a program up), locked (who holds a file), reasons (what Windows calls a wait), closer (both, as built in) or whole (the whole program against all of that)
         default: waits
       scenes:
         description: "whole: only these scenes, as numbers with commas between (empty = all)"
@@ -191,6 +191,32 @@ jobs:
         if: always()
         timeout-minutes: 3
         run: ./locked.exe --cost
+
+  # Which reason does Windows give for a wait, and who ends it?
+  reasons:
+    if: inputs.job == 'reasons'
+    strategy:
+      fail-fast: false
+      matrix:
+        windows: ${{ fromJSON(inputs.windows) }}
+    runs-on: ${{ matrix.windows }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        timeout-minutes: 5
+        working-directory: .
+        run: |
+          cargo build --release --locked --manifest-path crates/etl/Cargo.toml --example reasons
+          mkdir -p waits
+          cp target/release/examples/reasons.exe waits/
+
+      - name: Reasons
+        timeout-minutes: 8
+        run: ./reasons.exe 4 2>&1 | cut -c1-260
 
   # The same as `stacks` and `locked`, but with the code that is in the program: crates/win/src/closer.rs.
   closer:

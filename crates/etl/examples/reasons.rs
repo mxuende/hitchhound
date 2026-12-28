@@ -1,0 +1,419 @@
+//! Which reason does Windows give for a wait, in which situation, and who ends it? Workflow `waits`, job `reasons`.
+//! reasons [seconds]
+#[cfg(not(windows))]
+fn main() {
+    println!("Windows only");
+}
+
+#[cfg(windows)]
+fn main() {
+    real::main()
+}
+
+#[cfg(windows)]
+mod real {
+    use lagcam_core::model::*;
+    use lagcam_etl::{read_with, Known};
+    use std::collections::{BTreeMap, HashMap};
+    use std::io::Write;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::process::{Child, Command, Stdio};
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::time::{Duration, Instant};
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateEventW(security: usize, manual: i32, set: i32, name: usize) -> isize;
+        fn SetEvent(h: isize) -> i32;
+        fn WaitForSingleObject(h: isize, ms: u32) -> u32;
+        fn GetCurrentThreadId() -> u32;
+        fn GetModuleHandleW(name: usize) -> isize;
+        fn CreateJobObjectW(security: usize, name: usize) -> isize;
+        fn SetInformationJobObject(job: isize, class: i32, data: *const [u32; 2], len: u32) -> i32;
+        fn AssignProcessToJobObject(job: isize, process: *mut std::ffi::c_void) -> i32;
+        fn GlobalMemoryStatusEx(to: *mut [u64; 8]) -> i32;
+        fn VirtualAlloc(at: usize, len: usize, how: u32, protect: u32) -> *mut u8;
+    }
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn StartTraceW(session: *mut u64, name: *const u16, p: *mut Properties) -> u32;
+        fn ControlTraceW(session: u64, name: *const u16, p: *mut Properties, code: u32) -> u32;
+        fn OpenSCManagerW(machine: usize, database: usize, access: u32) -> isize;
+        fn OpenServiceW(manager: isize, name: *const u16, access: u32) -> isize;
+        fn QueryServiceStatus(service: isize, to: *mut [u32; 7]) -> i32;
+        fn CloseServiceHandle(h: isize) -> i32;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn RegisterClassW(c: *const Class) -> u16;
+        fn CreateWindowExW(ex: u32, class: *const u16, title: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: isize, menu: isize, module: isize, extra: usize) -> isize;
+        fn DefWindowProcW(h: isize, msg: u32, w: usize, l: isize) -> isize;
+        fn GetMessageW(msg: *mut [u64; 6], window: isize, first: u32, last: u32) -> i32;
+        fn DispatchMessageW(msg: *const [u64; 6]) -> isize;
+        fn SendMessageW(h: isize, msg: u32, w: usize, l: isize) -> isize;
+        fn FindWindowW(class: *const u16, title: *const u16) -> isize;
+    }
+    #[link(name = "winhttp")]
+    extern "system" {
+        fn WinHttpOpen(agent: *const u16, proxy: u32, a: usize, b: usize, flags: u32) -> isize;
+        fn WinHttpConnect(h: isize, server: *const u16, port: u16, zero: u32) -> isize;
+        fn WinHttpOpenRequest(h: isize, verb: *const u16, what: *const u16, a: usize, b: usize, c: usize, flags: u32) -> isize;
+        fn WinHttpSendRequest(h: isize, a: usize, b: u32, c: usize, d: u32, e: u32, f: usize) -> i32;
+        fn WinHttpReceiveResponse(h: isize, zero: usize) -> i32;
+        fn WinHttpReadData(h: isize, to: *mut u8, len: u32, got: *mut u32) -> i32;
+    }
+    #[repr(C)]
+    struct Class {
+        style: u32,
+        f: extern "system" fn(isize, u32, usize, isize) -> isize,
+        extra: [i32; 2],
+        module: isize,
+        rest: [usize; 4],
+        name: *const u16,
+    }
+
+    /// EVENT_TRACE_PROPERTIES with room for the two names behind it.
+    #[repr(C, align(8))]
+    struct Properties {
+        n: [u32; 30],
+        names: [u16; 1024],
+    }
+    const SESSION: &str = "Hitchhound reasons";
+    fn properties(file: &str) -> Properties {
+        let mut p = Properties { n: [0; 30], names: [0; 1024] };
+        p.n[0] = size_of::<Properties>() as u32;
+        p.n[6..10].copy_from_slice(&[0x2d5b81c3, 0x4e177a90, 0x83c0d4af, 0x91be3a72]);
+        p.n[10] = 1; // performance counter
+        p.n[11] = 0x2_0000;
+        p.n[12] = 512; // KB per buffer
+        p.n[13] = 16;
+        p.n[14] = 128;
+        p.n[16] = 0x0200_0001; // system logger, one file from start to end
+        // programs, threads, switches, wake-ups, routines, interrupts, disk with its beginnings, network, page reads
+        p.n[18] = 1 | 2 | 0x10 | 0x800 | 0x20 | 0x40 | 0x100 | 0x400 | 0x1_0000 | 0x2000;
+        p.n[28] = 120 + 1024;
+        p.n[29] = 120;
+        p.names[512..512 + file.len()].copy_from_slice(&file.encode_utf16().collect::<Vec<_>>());
+        p
+    }
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain([0]).collect()
+    }
+    fn stop() -> u32 {
+        unsafe { ControlTraceW(0, wide(SESSION).as_ptr(), &mut properties(""), 1) }
+    }
+
+    // ---- what the other programs do, for so many seconds
+
+    static SPINS: AtomicU64 = AtomicU64::new(0);
+    extern "system" fn window(h: isize, msg: u32, w: usize, l: isize) -> isize {
+        if msg == 0x8001 {
+            std::thread::sleep(Duration::from_millis(w as u64));
+            return 0;
+        }
+        unsafe { DefWindowProcW(h, msg, w, l) }
+    }
+    fn show(name: &str) {
+        unsafe {
+            let c = Class { style: 0, f: window, extra: [0; 2], module: GetModuleHandleW(0), rest: [0; 4], name: wide(name).leak().as_ptr() };
+            RegisterClassW(&c);
+            CreateWindowExW(0, c.name, c.name, 0x10cf_0000, 10, 10, 200, 100, 0, 0, c.module, 0);
+            let mut m = [0; 6];
+            while GetMessageW(&mut m, 0, 0, 0) > 0 {
+                DispatchMessageW(&m);
+            }
+        }
+    }
+    fn free_mb() -> u64 {
+        let mut m = [64u64, 0, 0, 0, 0, 0, 0, 0];
+        unsafe { GlobalMemoryStatusEx(&mut m) };
+        m[2] >> 20
+    }
+    /// Reads past the memory Windows keeps for files, so that every read is one of the disk.
+    fn from_disk() -> impl FnMut() {
+        let name = format!("disk-{}.bin", std::process::id());
+        std::fs::write(&name, vec![7u8; 64 << 20]).unwrap();
+        let f = std::fs::OpenOptions::new().read(true).custom_flags(0x2000_0000).open(&name).unwrap();
+        let _ = std::fs::remove_file(&name);
+        let page = unsafe { VirtualAlloc(0, 4096, 0x3000, 4) };
+        let mut n = 0u64;
+        move || {
+            use std::os::windows::fs::FileExt;
+            n = n * 6_364_136_223 + 1_442_695;
+            let _ = f.seek_read(unsafe { std::slice::from_raw_parts_mut(page, 4096) }, (n >> 8) % (16 << 10) * 4096);
+        }
+    }
+    fn child(what: &str, seconds: u64) {
+        let end = Instant::now() + Duration::from_secs(seconds);
+        let on = move || Instant::now() < end;
+        println!("{}", unsafe { GetCurrentThreadId() });
+        std::io::stdout().flush().unwrap();
+        let event = || unsafe { CreateEventW(0, 0, 0, 0) };
+        match what {
+            "compute" => {
+                while on() {
+                    SPINS.fetch_add(1, Relaxed);
+                }
+            }
+            "eat" => {
+                let mut all: Vec<usize> = vec![];
+                while on() && free_mb() > 150 {
+                    let p = unsafe { VirtualAlloc(0, 64 << 20, 0x3000, 4) };
+                    if p.is_null() {
+                        break;
+                    }
+                    (0..64 << 20).step_by(4096).for_each(|i| unsafe { p.add(i).write_volatile(i as u8 | 1) });
+                    all.push(p as usize);
+                }
+                eprintln!("  the eater has {} MB, {} MB are free", all.len() * 64, free_mb());
+                std::thread::scope(|s| {
+                    for k in 0..4 {
+                        let all = &all;
+                        s.spawn(move || {
+                            let mut n = k as u64;
+                            while on() && !all.is_empty() {
+                                n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695);
+                                let p = (all[(n >> 40) as usize % all.len()] + (n >> 20) as usize % (64 << 20)) as *mut u8;
+                                unsafe { p.write_volatile(p.read_volatile() | 1) };
+                                let _ = std::hint::black_box(vec![1u8; 300_000]);
+                            }
+                        });
+                    }
+                });
+            }
+            "files" => std::thread::scope(|s| {
+                for k in 0..8 {
+                    s.spawn(move || {
+                        while on() {
+                            let f = format!("many-{k}.txt");
+                            let _ = std::fs::write(&f, "x");
+                            let _ = std::fs::rename(&f, format!("many-{}.old", k % 3));
+                            let _ = std::fs::read_dir(".").map(|d| d.count());
+                        }
+                    });
+                }
+            }),
+            "window" => show("HitchhoundSlow"),
+            "messages" => {
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(seconds));
+                    std::process::exit(0);
+                });
+                show("HitchhoundIdle")
+            }
+            "services" => unsafe {
+                let m = OpenSCManagerW(0, 0, 1);
+                while on() {
+                    let s = OpenServiceW(m, wide("EventLog").as_ptr(), 4);
+                    QueryServiceStatus(s, &mut [0; 7]);
+                    CloseServiceHandle(s);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            },
+            // Data arrives without end, and the first thread waits for something else.
+            _ => {
+                if what.starts_with("load ") {
+                    std::thread::spawn(move || unsafe {
+                        let h = WinHttpOpen(wide("test").as_ptr(), 0, 0, 0, 0);
+                        let c = WinHttpConnect(h, wide("static.rust-lang.org").as_ptr(), 443, 0);
+                        let (mut all, mut buffer) = (0u64, vec![0u8; 1 << 16]);
+                        while on() {
+                            let r = WinHttpOpenRequest(c, wide("GET").as_ptr(), wide("/dist/rust-1.80.0-x86_64-pc-windows-msvc.tar.gz").as_ptr(), 0, 0, 0, 0x80_0000);
+                            if WinHttpSendRequest(r, 0, 0, 0, 0, 0, 0) == 0 || WinHttpReceiveResponse(r, 0) == 0 {
+                                break;
+                            }
+                            let mut n = 0;
+                            while on() && WinHttpReadData(r, buffer.as_mut_ptr(), buffer.len() as u32, &mut n) != 0 && n > 0 {
+                                all += n as u64;
+                            }
+                        }
+                        eprintln!("  loaded {} MB", all >> 20);
+                    });
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                match what.rsplit(' ').next().unwrap() {
+                    "lock" => {
+                        let (a, b) = (event(), event());
+                        std::thread::spawn(move || loop {
+                            unsafe { WaitForSingleObject(a, 1000) };
+                            std::thread::sleep(Duration::from_millis(2));
+                            unsafe { SetEvent(b) };
+                        });
+                        while on() {
+                            unsafe { SetEvent(a) };
+                            unsafe { WaitForSingleObject(b, 1000) };
+                        }
+                    }
+                    "send" => {
+                        let mut h = 0;
+                        while on() && h == 0 {
+                            std::thread::sleep(Duration::from_millis(20));
+                            h = unsafe { FindWindowW(wide("HitchhoundSlow").as_ptr(), std::ptr::null()) };
+                        }
+                        while on() {
+                            unsafe { SendMessageW(h, 0x8001, 30, 0) };
+                        }
+                    }
+                    "disk" => {
+                        let mut read = from_disk();
+                        while on() {
+                            read();
+                        }
+                    }
+                    "clock" => {
+                        let e = event();
+                        while on() {
+                            unsafe { WaitForSingleObject(e, 3) };
+                        }
+                    }
+                    _ => {
+                        while on() {
+                            std::thread::sleep(Duration::from_millis(3));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- the recording
+
+    fn start(what: &str, seconds: u64) -> Child {
+        Command::new(std::env::current_exe().unwrap()).args(["--child", what, &seconds.to_string()]).stdout(Stdio::null()).stdin(Stdio::null()).spawn().unwrap()
+    }
+    #[derive(Default)]
+    struct Sum {
+        n: u32,
+        ms: f64,
+        longest: f64,
+        by: BTreeMap<String, u32>,
+    }
+    const NAMES: [(u8, &str); 14] = [
+        (0, "Executive"), (1, "FreePage"), (4, "Delay"), (6, "UserRequest"), (8, "WrFreePage"), (13, "WrUserRequest"), (15, "WrQueue"), (16, "WrLpcReceive"),
+        (17, "WrLpcReply"), (24, "WrCpuRateControl"), (27, "WrResource"), (28, "WrPushLock"), (34, "WrFastMutex"), (35, "WrGuardedMutex"),
+    ];
+    /// The waits of the first threads of these programs or, without programs, of the whole computer. `most`: so many lines.
+    fn table(bytes: &[u8], pids: &[u32], first: bool, only: &[u8]) {
+        let Ok(r) = read_with(bytes, &Known::default()) else { return println!("  cannot be read") };
+        let mut reasons = HashMap::new();
+        let mut opened = HashMap::new();
+        let _ = lagcam_etl::raw(bytes, |e| {
+            if e.hook == 0x0524 && e.data.len() > 14 {
+                reasons.insert((e.cpu, r.ns(e.ts)), (e.data[12], e.data[14]));
+            }
+            if matches!(e.hook, 0x0501 | 0x0503) && e.data.len() > 8 {
+                let u = |i: usize| u32::from_le_bytes([e.data[i], e.data[i + 1], e.data[i + 2], e.data[i + 3]]);
+                opened.entry(u(0)).or_insert(u(4));
+            }
+        });
+        let t = &r.trace;
+        let ours = |tid: Tid| {
+            t.threads.get(&tid).is_some_and(|x| pids.is_empty() && x.pid != 0 || pids.contains(&x.pid) && (!first || opened.get(&x.pid) == Some(&tid)))
+        };
+        let mut off: HashMap<Tid, (Ns, u8, Option<String>)> = HashMap::new();
+        let mut sums: BTreeMap<u8, Sum> = BTreeMap::new();
+        let mut ran = 0;
+        for e in &t.events {
+            match e.kind {
+                Kind::Switch { cpu, prev, next, .. } => {
+                    let (reason, state) = reasons.get(&(cpu, e.t)).copied().unwrap_or((255, 0));
+                    if let Some((since, reason, by)) = off.remove(&next) {
+                        let s = sums.entry(reason).or_default();
+                        let ms = (e.t - since) as f64 / 1e6;
+                        s.n += 1;
+                        s.ms += ms;
+                        s.longest = s.longest.max(ms);
+                        *s.by.entry(by.unwrap_or("nobody".into())).or_default() += 1;
+                    }
+                    if state == 5 && prev != 0 && ours(prev) {
+                        off.insert(prev, (e.t, reason, None));
+                    }
+                    ran += ours(next) as u32;
+                }
+                Kind::Wake { target, by } => {
+                    if let Some(o) = off.get_mut(&target) {
+                        o.2.get_or_insert(match by {
+                            Waker::Thread(w) if t.threads.get(&w).is_some_and(|x| x.pid == 4) => "System's thread".into(),
+                            Waker::Thread(_) => "thread".into(),
+                            Waker::Driver(d) => t.strings[d as usize].clone(),
+                            x => format!("{x:?}"),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        println!("  {} events, {} lost; they ran {ran} times", t.events.len(), t.lost);
+        for (reason, s) in sums.iter().filter(|s| only.is_empty() || only.contains(s.0)) {
+            let name = NAMES.iter().find(|n| n.0 == *reason).map_or("", |n| n.1);
+            let mut by: Vec<_> = s.by.iter().collect();
+            by.sort_by_key(|b| std::cmp::Reverse(*b.1));
+            let by: Vec<_> = by.iter().take(7).map(|b| format!("{} {}", b.1, b.0)).collect();
+            println!("  {reason:>3} {name:16} {:>7} times {:>9.0} ms, longest {:>8.2}; ended by {}", s.n, s.ms, s.longest, by.join(", "));
+        }
+    }
+    const RARE: [u8; 8] = [1, 8, 24, 27, 28, 29, 34, 35];
+
+    pub fn main() {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if args.first().is_some_and(|a| a == "--child") {
+            return child(&args[1], args[2].parse().unwrap());
+        }
+        let seconds: u64 = args.first().and_then(|a| a.parse().ok()).unwrap_or(4);
+        let log = std::env::current_dir().unwrap().join("reasons.etl").display().to_string();
+        // what is said about it, who takes part (the first one is looked at), only the first thread, a job's limit
+        let scenes: [(&str, &[&str], bool, Option<[u32; 2]>); 18] = [
+            ("nothing", &[], false, None),
+            ("computes", &["compute"], true, None),
+            ("computes, may use 10% of the computer (hard limit)", &["compute"], true, Some([1 | 4, 1000])),
+            ("computes, a job with a weight only", &["compute"], true, Some([1 | 2, 2])),
+            ("computes with a weight only, all processors wanted", &["compute", "compute", "compute", "compute", "compute", "compute"], true, Some([1 | 2, 1])),
+            ("eight threads work with the same files", &["files"], false, None),
+            ("SendMessage to the window of another program", &["send", "window"], true, None),
+            ("GetMessage", &["messages"], true, None),
+            ("asks the service manager", &["services"], true, None),
+            ("waits for a lock", &["lock"], true, None),
+            ("waits for a lock, data arrives", &["load lock"], true, None),
+            ("waits for the disk", &["disk"], true, None),
+            ("waits for the disk, data arrives", &["load disk"], true, None),
+            ("waits with a time limit, data arrives", &["load clock"], true, None),
+            ("sleeps, data arrives", &["load sleep"], true, None),
+            ("the window of another program, data arrives", &["load send", "window"], true, None),
+            ("eats all memory", &["eat"], false, None),
+            ("nothing, afterwards", &[], false, None),
+        ];
+        for (name, who, first, limit) in scenes {
+            let time = if who.contains(&"eat") { 25 } else { seconds };
+            stop();
+            let rc = unsafe { StartTraceW(&mut 0, wide(SESSION).as_ptr(), &mut properties(&log)) };
+            println!("== {name}{}", if rc == 0 { String::new() } else { format!(": the recording does not start, {rc}") });
+            let mut all: Vec<Child> = who.iter().map(|w| start(w, time)).collect();
+            if let Some(l) = limit {
+                unsafe {
+                    let job = CreateJobObjectW(0, 0);
+                    let ok = [SetInformationJobObject(job, 15, &l, 8), AssignProcessToJobObject(job, all[0].as_raw_handle())];
+                    println!("  the job: {ok:?}");
+                }
+            }
+            if who.is_empty() {
+                std::thread::sleep(Duration::from_secs(time));
+            }
+            let pids: Vec<u32> = all.iter().map(Child::id).collect();
+            for (c, w) in all.iter_mut().zip(who) {
+                if *w != "window" {
+                    let _ = c.wait();
+                }
+            }
+            stop();
+            all.iter_mut().for_each(|c| drop((c.kill(), c.wait())));
+            let bytes = std::fs::read(&log).unwrap_or_default();
+            if !pids.is_empty() {
+                table(&bytes, &pids[..1], first, &[]);
+            }
+            println!("  the whole computer:");
+            table(&bytes, &[], false, &RARE);
+        }
+        let _ = std::fs::remove_file(&log);
+    }
+}
