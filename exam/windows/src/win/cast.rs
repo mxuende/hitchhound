@@ -135,6 +135,7 @@ fn prepare(o: Orders) -> Result<Play, String> {
         Role::Decoy | Role::DecoyFriend => return decoy(o),
         Role::Beside => return super::start::beside(o),
         Role::Scanner => return super::start::scanner(o),
+        Role::Asker => super::victim::asker(o),
         Role::Culprit => return culprit(o),
         Role::MidA if o.plan.cause == Cause::HelperFlood => {
             serve(o.plan.object(0), one_worker_service(4.0))?;
@@ -223,7 +224,7 @@ fn just_above() -> u32 {
 fn culprit(o: Orders) -> Result<Play, String> {
     let n = processors();
     Ok(match o.plan.cause.plain() {
-        Cause::Chain2Known | Cause::SlowNetKnown | Cause::OwnWorkBack | Cause::HogBack | Cause::Chain3Back | Cause::HungWindowBack | Cause::HogAlone | Cause::Chain3Alone | Cause::MemoryStart | Cause::MemoryOld => {
+        Cause::Chain2Known | Cause::SlowNetKnown | Cause::OwnWorkBack | Cause::HogBack | Cause::Chain3Back | Cause::HungWindowBack | Cause::HogAlone | Cause::Chain3Alone | Cause::MemoryStart | Cause::MemoryOld | Cause::MemorySwap | Cause::HungWindowAsked | Cause::Broadcast => {
             return Err("not a plain cause".into())
         }
         Cause::Hog | Cause::HighBurst => {
@@ -361,6 +362,10 @@ fn culprit(o: Orders) -> Result<Play, String> {
             let start = super::victim::sluggish_window(o)?;
             from_start(move |t| drop(start.send(t)))
         }
+        Cause::Paste => {
+            let start = super::victim::copied_from(o)?;
+            from_start(move |t| drop(start.send(t)))
+        }
         Cause::Chain2 => {
             let name = o.plan.object(0).to_string();
             serve(&name, move |end| if end == 0 { work(0.5) } else { o.hold_until(end as i64) })?;
@@ -389,12 +394,12 @@ fn culprit(o: Orders) -> Result<Play, String> {
             });
             Box::new(|_| ())
         }
-        Cause::Memory if o.plan.cause == Cause::MemoryOld => {
+        Cause::Memory if o.plan.cause.after_shortage() => {
             let exe = format!("{}\\{}.exe", o.dir, o.plan.exe(Role::Child));
             from_start(move |start| {
                 for (i, s) in o.plan.stalls.iter().enumerate().filter(|_| !o.silent) {
                     let used = start + ticks(f64::from(s.at_ms + 2 * LEAD_MS));
-                    let [from, more, to] = [EATEN_MS.0, EATEN_MS.1, EATEN_MS.2].map(|t| used - ticks(f64::from(t)));
+                    let [from, more, to] = eaten_ms(i).map(|t| used - ticks(f64::from(t)));
                     sleep_until(from);
                     let (exe, words) = (exe.clone(), format!("eat {} {more} {to}", o.memory_cap_mb));
                     let eater = std::thread::spawn(move || run_program(&exe, &words, 0, 40_000));

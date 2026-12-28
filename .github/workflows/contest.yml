@@ -153,8 +153,8 @@ jobs:
   play:
     needs: build
     runs-on: ${{ fromJSON('{"2025":"windows-2025","2022":"windows-2022","arm":"windows-11-arm"}')[inputs.system] }}
-    # A seed takes about 55 minutes with all rivals. The runner stops by itself between two rounds.
-    timeout-minutes: 200
+    # A seed takes about 80 minutes, with all causes or with all rivals. The runner stops by itself between two rounds.
+    timeout-minutes: 320
     strategy:
       fail-fast: false
       matrix:
@@ -170,7 +170,7 @@ jobs:
           (cd players && sha256sum -c players.sha256)
           ./players/arena.exe check
       - name: Play
-        timeout-minutes: 175
+        timeout-minutes: 290
         env:
           MACHINE: ${{ matrix.machine }}
           ROUNDS: ${{ inputs.rounds }}
@@ -178,7 +178,7 @@ jobs:
           CAUSES: ${{ inputs.causes }}
         run: |
           first=$((10#$FIRST + MACHINE * ROUNDS))
-          set -- contest --out results --seeds "$first-$((first + ROUNDS - 1))" --minutes 170 --lagcam players/lagcam.exe
+          set -- contest --out results --seeds "$first-$((first + ROUNDS - 1))" --minutes 280 --lagcam players/lagcam.exe
           [ -f players/wtfis-cli.exe ] && set -- "$@" --wtfis players/wtfis-cli.exe
           [ -f players/stuttometer.exe ] && set -- "$@" --stut players/stuttometer.exe
           [ -n "$CAUSES" ] && set -- "$@" --causes "$CAUSES"

@@ -95,6 +95,7 @@ fn lines_of_design(rows: &[&Row], out: &mut String) {
     let unsure = count(&|r| r.top == Some(Outcome::Nothing) && !r.alone);
     let unsure_total = count(&|r| r.top == Some(Outcome::Nothing));
     let missed = count(&|r| r.result() == "not noticed" && !r.alone);
+    let left = count(&|r| r.result() == "left alone" && !r.alone);
     let missed_total = count(&|r| r.result() == "not noticed");
     let own = count(&|r| r.cause.own_fault() && !r.alone);
     let own_right = count(&|r| r.cause.own_fault() && !r.alone && right(r));
@@ -110,7 +111,7 @@ fn lines_of_design(rows: &[&Row], out: &mut String) {
     let _ = writeln!(out, "| line | result | |\n|---|---|---|");
     let _ = writeln!(out, "| A1 a named cause is right: at least 99% | {} of {named} right or right in kind, {wrong} wrong | {} |", named - wrong, says(named > 0 && wrong * 100 <= named));
     let _ = writeln!(out, "| A2 innocent programs named: 0 | {innocent} | {} |", says(innocent == 0));
-    let _ = writeln!(out, "| A3 no answer: at most 20% | {unsure} of {all} ({}), of these not even noticed: {missed}; with nobody there as well: {unsure_total} of {total} ({}), not noticed {missed_total} | {} |", share(unsure, all), share(unsure_total, total), says(unsure * 5 <= all));
+    let _ = writeln!(out, "| A3 no answer: at most 20% | {unsure} of {all} ({}), of these not even noticed: {missed}, seen but not looked into: {left}; with nobody there as well: {unsure_total} of {total} ({}), not noticed {missed_total} | {} |", share(unsure, all), share(unsure_total, total), says(unsure * 5 <= all));
     let _ = writeln!(out, "| A4 own fault said so: at least 95%, never somebody else | {own_right} of {own} ({}), {own_wrong} wrong | {} |", share(own_right, own), says(own > 0 && own_wrong == 0 && own_right * 100 >= own * 95));
     if let Some(last) = after.last() {
         let middle = after[after.len() / 2];
@@ -119,7 +120,7 @@ fn lines_of_design(rows: &[&Row], out: &mut String) {
     let ours: Vec<f64> = real.iter().map(|r| r.ours_ms).filter(|x| *x > 0.0).collect();
     let _ = writeln!(out, "| no time booked on our own program | {} of {total}, the most {:.0} ms | {} |", ours.len(), ours.iter().fold(0.0, |a: f64, b| a.max(*b)), says(ours.is_empty()));
     let _ = writeln!(out, "| separate cases per cause: at least 10 | {fewest} for the rarest | {} |\n", says(fewest >= 10));
-    let _ = writeln!(out, "| cause | right | kind only | not sure | not noticed | WRONG | of these innocent | nobody there: right / not sure / not noticed / WRONG | all together | separate cases | void | verdict after, middle and longest ms |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+    let _ = writeln!(out, "| cause | right | kind only | not sure | left alone | not noticed | WRONG | of these innocent | nobody there: right / not sure / left alone / not noticed / WRONG | all together | separate cases | void | verdict after, middle and longest ms |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
     for c in Cause::ALL {
         let mine: Vec<&&Row> = rows.iter().filter(|r| r.cause == c).collect();
         if mine.is_empty() {
@@ -128,12 +129,12 @@ fn lines_of_design(rows: &[&Row], out: &mut String) {
         let _ = write!(out, "| {} |", c.key());
         let mut after: Vec<f64> = mine.iter().filter(|r| r.top.is_some()).filter_map(|r| r.after_ms).collect();
         after.sort_by(f64::total_cmp);
-        for word in ["right", "kind only", "not sure", "not noticed", "WRONG", "innocent"] {
+        for word in ["right", "kind only", "not sure", "left alone", "not noticed", "WRONG", "innocent"] {
             let is = |r: &&&&Row| !r.alone && (r.result() == word || word == "innocent" && r.top == Some(Outcome::Innocent));
             let _ = write!(out, " {} |", mine.iter().filter(is).count());
         }
         let alone = |word: &str| mine.iter().filter(|r| r.alone && r.result() == word).count();
-        let _ = write!(out, " {} / {} / {} / {} |", alone("right") + alone("kind only"), alone("not sure"), alone("not noticed"), alone("WRONG"));
+        let _ = write!(out, " {} / {} / {} / {} / {} |", alone("right") + alone("kind only"), alone("not sure"), alone("left alone"), alone("not noticed"), alone("WRONG"));
         let void = mine.iter().filter(|r| r.top.is_none()).count();
         let _ = write!(out, " {} | {} | {void} |", mine.len() - void, separate(c));
         let _ = write!(out, " {:.0}, {:.0} |", after.get(after.len() / 2).unwrap_or(&0.0), after.last().unwrap_or(&0.0));
@@ -314,7 +315,7 @@ mod tests {
     use super::*;
 
     fn row(seed: i64, contestant: &str, cause: Cause, top: Outcome) -> Row {
-        Row { seed, cause, contestant: contestant.into(), stall: 0, ms: 500.0, top: Some(top), anywhere: false, said: String::new(), hand: true, noticed: true, after_ms: None, alone: false, ours_ms: 0.0 }
+        Row { seed, cause, contestant: contestant.into(), stall: 0, ms: 500.0, top: Some(top), anywhere: false, said: String::new(), hand: true, noticed: true, left_alone: false, after_ms: None, alone: false, ours_ms: 0.0 }
     }
 
     #[test]
@@ -345,12 +346,17 @@ mod tests {
         let mut alone = all.clone();
         alone.extend((10..40).map(|i| Row { alone: true, noticed: false, ..row(i, "lagcam", Cause::Hog, Outcome::Nothing) }));
         let t = table(alone.clone());
-        assert!(!t.contains("FAILS") && t.contains("| 0 / 0 / 30 / 0 | 40 | 10 | 0 |") && t.contains("not noticed 30 |"), "{t}");
+        assert!(!t.contains("FAILS") && t.contains("| 0 / 0 / 0 / 30 / 0 | 40 | 10 | 0 |") && t.contains("not noticed 30 |"), "{t}");
         alone.last_mut().unwrap().top = Some(Outcome::Innocent);
         assert!(table(alone).contains("innocent programs named: 0 | 1 | **FAILS**"));
         let mut booked = all.clone();
         booked[3].ours_ms = 32.0;
-        assert!(table(booked).contains("our own program | 1 of 290, the most 32 ms | **FAILS**"));
+        assert!(table(booked).contains(&format!("our own program | 1 of {}, the most 32 ms | **FAILS**", all.len())));
+        // Seen but not looked into: no answer either, and it counts as such.
+        let mut left = all.clone();
+        left.iter_mut().step_by(3).for_each(|r| (r.top, r.noticed, r.left_alone) = (Some(Outcome::Nothing), false, true));
+        let t = table(left);
+        assert!(t.contains("not even noticed: 0, seen but not looked into: 110;") && t.contains("| A3 no answer: at most 20% | 110 of 330 (33.3%)"), "{t}");
         // The two freezes of a round are one case.
         let mut pairs = all.clone();
         pairs.iter_mut().for_each(|r| (r.seed, r.stall) = (r.seed / 2, r.seed as usize % 2));

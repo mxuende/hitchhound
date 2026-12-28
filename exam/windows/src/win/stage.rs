@@ -274,7 +274,7 @@ pub fn play(r: &Round) -> Result<Json, String> {
         left = l;
     }
     let lost = cast.lost();
-    let said: Vec<Json> = [Role::Victim, Role::Culprit, Role::Beside, Role::Scanner].iter().flat_map(|r| cast.said(*r)).filter_map(|l| Json::parse(&l).ok()).collect();
+    let said: Vec<Json> = [Role::Victim, Role::Culprit, Role::Beside, Role::Scanner, Role::Asker].iter().flat_map(|r| cast.said(*r)).filter_map(|l| Json::parse(&l).ok()).collect();
     let programs = cast.list(plan, &said);
     let notes = cast.early.iter().chain(&said).map(|j| j.get("note").str().to_string()).filter(|n| !n.is_empty()).collect();
     let silences: Vec<Json> = said.into_iter().filter(|j| !j.get("from_qpc").is_null()).collect();

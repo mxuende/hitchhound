@@ -8,10 +8,17 @@ use crate::rng::Rng;
 pub const LEAD_MS: u32 = 40;
 /// The memory culprit needs this long before the stall to drive the victim's memory to the disk.
 pub const PRESSURE_MS: u32 = 4_000;
-/// How long before the freeze the one starts who eats the memory and then ends, how long before it
-/// takes more than there is, and how long before it has to end. The last is more than 10 s, because LagCam looks at one freeze in ten seconds at most, and the
-/// whole computer may already stand still while the memory is being eaten.
-pub const EATEN_MS: (u32, u32, u32) = (36_000, 20_000, 13_000);
+/// After a look that was hard on the computer (little memory, slow disk) LagCam leaves it alone for
+/// up to a minute. The second freeze must not fall into that, or it would be no case at all.
+pub const REST_MS: u32 = 62_000;
+/// How long before freeze number `n` the one starts who eats the memory, how long before it he takes
+/// more than there is, and how long before it he has to end. The first time a moment before (but more
+/// than 10 s, because the whole computer may already stand still while he eats), the second time
+/// longer ago than `REST_MS`: LagCam may have looked at such a standstill, and then it rests.
+pub fn eaten_ms(n: usize) -> [u32; 3] {
+    let end = if n % 2 == 0 { 13_000 } else { REST_MS + 4_000 };
+    [end + 23_000, end + 7_000, end]
+}
 /// A silence of the victim this long is written down, and voids the round if the culprit was silent.
 pub const STALL_MS: f64 = 100.0;
 /// A planted stall counts from here on. None is planned shorter; one that is did not work.
@@ -65,10 +72,18 @@ pub enum Cause {
     MemoryStart,
     /// The one who ate the memory is gone; only then the victim uses its old pages again.
     MemoryOld,
+    /// The same with memory of its own, which comes back from the swap file.
+    MemorySwap,
+    /// Like `HungWindow`, while a third program keeps asking the victim's window something.
+    HungWindowAsked,
+    /// Like `HungWindow`, but the victim asks all windows of the desktop, one after the other.
+    Broadcast,
+    /// The victim pastes; the program that the text was copied from hands it over only now, and slowly.
+    Paste,
 }
 
 impl Cause {
-    pub const ALL: [Cause; 29] = [
+    pub const ALL: [Cause; 33] = [
         Cause::Hog,
         Cause::HighBurst,
         Cause::ChildSwarm,
@@ -98,6 +113,10 @@ impl Cause {
         Cause::DeadFolder,
         Cause::MemoryStart,
         Cause::MemoryOld,
+        Cause::MemorySwap,
+        Cause::HungWindowAsked,
+        Cause::Broadcast,
+        Cause::Paste,
     ];
 
     pub fn key(self) -> &'static str {
@@ -131,6 +150,10 @@ impl Cause {
             Cause::DeadFolder => "dead-folder",
             Cause::MemoryStart => "memory-start",
             Cause::MemoryOld => "memory-old",
+            Cause::MemorySwap => "memory-swap",
+            Cause::HungWindowAsked => "hung-window-asked",
+            Cause::Broadcast => "broadcast",
+            Cause::Paste => "paste",
         }
     }
 
@@ -165,6 +188,10 @@ impl Cause {
             Cause::DeadFolder => "a program that starts waits for a network folder that does not answer; two others start beside it",
             Cause::MemoryStart => "like memory, while two others start and read their own files",
             Cause::MemoryOld => "another program took more memory than there is and has ended since; then the victim, which has been there for longer, needs from the disk what it had in memory",
+            Cause::MemorySwap => "like memory-old, but what the victim needs was its own memory and comes from the swap file",
+            Cause::HungWindowAsked => "like hung-window, while a third program keeps asking the victim's window small things",
+            Cause::Broadcast => "the victim sends a message to all windows; the one of another program does not answer",
+            Cause::Paste => "the victim pastes, and the program it was copied from takes long to hand the text over",
         }
     }
 
@@ -181,7 +208,8 @@ impl Cause {
             Cause::HogBack | Cause::HogAlone => Cause::Hog,
             Cause::Chain3Back | Cause::Chain3Alone => Cause::Chain3,
             Cause::HungWindowBack => Cause::HungWindow,
-            Cause::MemoryStart | Cause::MemoryOld => Cause::Memory,
+            Cause::MemoryStart | Cause::MemoryOld | Cause::MemorySwap => Cause::Memory,
+            Cause::HungWindowAsked | Cause::Broadcast => Cause::HungWindow,
             c => c,
         }
     }
@@ -198,7 +226,7 @@ impl Cause {
 
     /// Fixed before the first result. The others came later and have no part in any comparison.
     pub fn compared(self) -> bool {
-        self.plain() == self && self != Cause::OwnTimer && !self.starts()
+        self.plain() == self && !matches!(self, Cause::OwnTimer | Cause::Paste) && !self.starts()
     }
 
     /// What freezes is a program that has just been started, not the victim that is there all the time.
@@ -211,9 +239,19 @@ impl Cause {
         self.starts() || self == Cause::MemoryStart
     }
 
+    /// The memory was eaten by a program that has ended before the freeze.
+    pub fn after_shortage(self) -> bool {
+        matches!(self, Cause::MemoryOld | Cause::MemorySwap)
+    }
+
+    /// Looking at such a freeze is itself hard on the computer.
+    pub fn heavy(self) -> bool {
+        matches!(self.plain(), Cause::Memory | Cause::DiskFlood)
+    }
+
     /// Another program of the play starts and ends during the round, under the name of `Role::Child`.
     pub fn has_child(self) -> bool {
-        self.starts() || matches!(self, Cause::ChildSwarm | Cause::MemoryOld)
+        self.starts() || self.after_shortage() || self == Cause::ChildSwarm
     }
 
     /// Nobody touches the computer for more than 40 s before each freeze.
@@ -239,6 +277,8 @@ pub enum Role {
     Beside,
     /// Reads through many files, one after the other.
     Scanner,
+    /// Keeps asking the victim's window small things.
+    Asker,
     Noise(u32),
     Decoy,
     /// The program that waits, innocently, for the sleeping decoy.
@@ -255,13 +295,14 @@ impl Role {
             Role::Child => "child".into(),
             Role::Beside => "beside".into(),
             Role::Scanner => "scanner".into(),
+            Role::Asker => "asker".into(),
             Role::Noise(n) => format!("noise-{n}"),
             Role::Decoy => "decoy".into(),
             Role::DecoyFriend => "decoy-friend".into(),
         }
     }
     pub fn parse(s: &str) -> Option<Role> {
-        [Role::Victim, Role::Culprit, Role::MidA, Role::MidB, Role::Child, Role::Beside, Role::Scanner, Role::Decoy, Role::DecoyFriend]
+        [Role::Victim, Role::Culprit, Role::MidA, Role::MidB, Role::Child, Role::Beside, Role::Scanner, Role::Asker, Role::Decoy, Role::DecoyFriend]
             .into_iter()
             .chain((0..NOISE).map(Role::Noise))
             .find(|r| r.key() == s)
@@ -311,7 +352,7 @@ impl Plan {
         let names = r.names(24);
         // Memory first has to be filled, which takes time.
         let first = match cause.plain() {
-            _ if cause == Cause::MemoryOld => EATEN_MS.0 + 12_000,
+            _ if cause.after_shortage() => eaten_ms(0)[0] + 12_000,
             Cause::Memory => 13_000,
             // The round begins with a mouse move. Then nobody must be there for long.
             _ if cause.lonely() => ALONE_MS + 11_000,
@@ -319,7 +360,7 @@ impl Plan {
         };
         let mut at = first + r.range(0, 1_500);
         let mut list = Vec::new();
-        for _ in 0..stalls {
+        for n in 0..stalls {
             // Stuttometer ignores gaps of 2 s and more, WTFIsStalling waits of more than 2 s, and
             // LagCam only hears of delays above about 200 ms: stay where all three can see.
             // Somebody who comes back has to see enough of the freeze: at least 480 ms.
@@ -327,7 +368,7 @@ impl Plan {
             list.push(Planned { at_ms: at, hold_ms: r.range(least, most) });
             // Our own program looks at one stall in 10 s at most, by default. The pause keeps it at
             // its normal settings, and gives every press of "I felt it" a window of its own.
-            at += if cause == Cause::DeadFolder { GIVES_UP_MS + 15_000 } else if cause.lonely() { ALONE_MS + 14_000 } else if cause == Cause::MemoryOld { EATEN_MS.0 + 4_000 } else { 11_000 } + r.range(0, 1_500);
+            at += if cause == Cause::DeadFolder { GIVES_UP_MS + 15_000 } else if cause.lonely() { ALONE_MS + 14_000 } else if cause.after_shortage() { eaten_ms(n + 1)[0] + 4_000 } else if cause.heavy() { REST_MS + 10_000 } else { 11_000 } + r.range(0, 1_500);
         }
         let takes_processors = matches!(cause.plain(), Cause::Hog | Cause::HighBurst | Cause::ChildSwarm | Cause::Memory);
         let decoy = match r.range(0, 5) {
@@ -337,7 +378,7 @@ impl Plan {
             3 | 4 => Decoy::Sleeper,
             _ => Decoy::None,
         };
-        Plan { seed, cause, stalls: list, hand: (r.chance(67) || cause == Cause::MemoryOld) && !cause.lonely(), busy: r.chance(50), decoy, names }
+        Plan { seed, cause, stalls: list, hand: (r.chance(67) || cause.after_shortage()) && !cause.lonely(), busy: r.chance(50), decoy, names }
     }
 
     /// When somebody comes back, from the common start: 40 to 55 % into every freeze.
@@ -358,7 +399,8 @@ impl Plan {
             Role::DecoyFriend => 6,
             Role::Noise(n) => 7 + n as usize,
             Role::Beside => 10,
-            Role::Scanner => 11,
+            // Never in the same round.
+            Role::Scanner | Role::Asker => 11,
         };
         &self.names[i]
     }
@@ -378,6 +420,9 @@ impl Plan {
         }
         if self.cause.others_start() {
             v.push(Role::Beside);
+        }
+        if self.cause == Cause::HungWindowAsked {
+            v.push(Role::Asker);
         }
         match self.cause.plain() {
             Cause::ColdStartScan => v.push(Role::Scanner),
@@ -410,7 +455,7 @@ impl Plan {
     pub fn truth(&self) -> &str {
         match self.cause {
             Cause::DeadFolder => "network",
-            Cause::MemoryOld => self.exe(Role::Child),
+            c if c.after_shortage() => self.exe(Role::Child),
             c if c.starts() => self.exe(Role::Child),
             c if c.own_fault() => self.exe(Role::Victim),
             _ => self.exe(Role::Culprit),
@@ -453,7 +498,7 @@ mod tests {
                 let p = Plan::new(seed, c, 2);
                 let cast = p.cast();
                 // Whoever started the eater has a part in it, as with the swarm.
-                let all = cast.iter().copied().filter(|r| c != Cause::MemoryOld || *r != Role::Culprit).chain((c.has_child() && c != Cause::ChildSwarm).then_some(Role::Child));
+                let all = cast.iter().copied().filter(|r| !c.after_shortage() || *r != Role::Culprit).chain((c.has_child() && c != Cause::ChildSwarm).then_some(Role::Child));
                 let guilty: Vec<Role> = all.filter(|r| p.part(*r) == "culprit").collect();
                 assert_eq!(guilty.len(), usize::from(c != Cause::DeadFolder), "{c:?}");
                 assert!(guilty.iter().all(|r| (*r == p.frozen()) == c.own_fault() && p.exe(*r) == p.truth()));
@@ -468,6 +513,24 @@ mod tests {
                 exes.sort_unstable();
                 exes.dedup();
                 assert_eq!(exes.len(), n, "every name is used once");
+            }
+        }
+    }
+
+    /// The comparison with the rivals was fixed before the first result.
+    #[test]
+    fn later_causes_have_no_part_in_the_comparison() {
+        assert_eq!(Cause::ALL.iter().filter(|c| c.compared()).count(), 15);
+        assert!(Cause::ALL.iter().skip(16).all(|c| !c.compared()));
+    }
+
+    #[test]
+    fn after_a_heavy_look_there_is_time_to_rest() {
+        for c in Cause::ALL.into_iter().filter(|c| c.heavy()) {
+            for seed in 0..200 {
+                let p = Plan::new(seed, c, 2);
+                assert!(p.stalls[1].at_ms >= p.stalls[0].at_ms + REST_MS + 8_000, "{c:?}");
+                assert!(!c.after_shortage() || p.hand && p.stalls[0].at_ms > eaten_ms(0)[0] && p.stalls[1].at_ms > p.stalls[0].at_ms + eaten_ms(1)[0]);
             }
         }
     }

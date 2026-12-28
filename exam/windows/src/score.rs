@@ -62,6 +62,8 @@ pub struct Row {
     pub ours_ms: f64,
     /// The contestant wrote anything at all about this stall.
     pub noticed: bool,
+    /// It says that it saw the stall and why it did not look into it.
+    pub left_alone: bool,
     /// From the end of the stall to the verdict, if the contestant says so.
     pub after_ms: Option<f64>,
 }
@@ -73,6 +75,7 @@ impl Row {
             None => "void",
             Some(Right) => "right",
             Some(Kind) => "kind only",
+            Some(Nothing) if self.left_alone => "left alone",
             Some(Nothing) if !self.noticed => "not noticed",
             Some(Nothing) => "not sure",
             Some(_) => "WRONG",
@@ -85,12 +88,16 @@ struct Answer {
     anywhere: bool,
     said: String,
     noticed: bool,
+    left_alone: bool,
     after_ms: Option<f64>,
     ours_ms: f64,
 }
 
+/// How LagCam's reasons for this begin.
+const LEFT_ALONE: &str = "seen, not looked into:";
+
 fn silent() -> Answer {
-    Answer { top: Nothing, anywhere: false, said: String::new(), noticed: false, after_ms: None, ours_ms: 0.0 }
+    Answer { top: Nothing, anywhere: false, said: String::new(), noticed: false, left_alone: false, after_ms: None, ours_ms: 0.0 }
 }
 
 fn short(s: &str) -> String {
@@ -248,7 +255,7 @@ fn lagcam(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
             // It may say who took the most. Then that has to be the culprit.
             "memory" if s.cause.plain() == Cause::Memory => match j.get("name").str() {
                 // Whoever took it is gone when the victim freezes.
-                "" if s.cause == Cause::MemoryOld => Right,
+                "" if s.cause.after_shortage() => Right,
                 "" => Kind,
                 name => s.part_of(name, 0).map_or(Innocent, by_part),
             },
@@ -261,7 +268,7 @@ fn lagcam(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
         let mut all = String::new();
         ["name", "chain", "shares"].iter().for_each(|k| j.get(k).all_text(&mut all));
         // In its own fault the victim is the start of every chain; being listed there is no answer.
-        Answer { top, anywhere: top == Right || !s.cause.own_fault() && s.names_culprit(&all), said: short(&s.explained(&in_words(j))), noticed: true, after_ms: Some(j.get("verdict_after_ms").num()), ours_ms: ours(j) }
+        Answer { top, anywhere: top == Right || !s.cause.own_fault() && s.names_culprit(&all), said: short(&s.explained(&in_words(j))), noticed: true, left_alone: false, after_ms: Some(j.get("verdict_after_ms").num()), ours_ms: ours(j) }
     };
     let answer = |i: usize| {
         let Some(gap) = of(i) else { return silent() };
@@ -277,7 +284,8 @@ fn lagcam(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
         // No word about the victim, but about another window that stood still at the same time: the
         // reader sees that verdict, so it counts. "Itself" then blames that other program.
         let another = |j: &&Json| times(j).0 < gap.to && times(j).1 > gap.from;
-        lines.iter().find(mine).or_else(|| lines.iter().find(another)).map_or_else(|| Answer { said: short(&passed_over()), ..silent() }, judge)
+        let left_alone = others.iter().filter(mine).any(|j| j.get("why").str().starts_with(LEFT_ALONE));
+        lines.iter().find(mine).or_else(|| lines.iter().find(another)).map_or_else(|| Answer { said: short(&passed_over()), left_alone, ..silent() }, judge)
     };
     let alarms = lines.iter().filter(|j| s.quiet(times(j).0, times(j).1) && judge(j).top == Innocent).count();
     ((0..planned).map(answer).collect(), alarms)
@@ -346,7 +354,7 @@ fn stuttometer(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answe
             _ => Other,
         };
         let said = format!("{} pid {}: {guess}, {}", a.get("process").str(), a.get("pid").int(), first.get("summary").str());
-        Answer { top, anywhere: top == Right || in_evidence(j.get("diagnoses")), said: short(&said), noticed: true, after_ms: None, ours_ms: 0.0 }
+        Answer { top, anywhere: top == Right || in_evidence(j.get("diagnoses")), said: short(&said), noticed: true, left_alone: false, after_ms: None, ours_ms: 0.0 }
     };
     let answer = |i: usize| {
         let Some(gap) = of(i) else { return silent() };
@@ -480,6 +488,7 @@ fn wtfis(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
             anywhere: top == Right || !s.cause.own_fault() && (s.names_culprit(result) || s.names_culprit(&whole)),
             said: short(&format!("{title} | {said}")),
             noticed: !title.is_empty() || !said.is_empty(),
+            left_alone: false,
             after_ms: None,
             ours_ms: 0.0,
         }
@@ -528,6 +537,7 @@ impl Round {
             said: self.answers[i].said.clone(),
             hand: self.hand,
             noticed: self.answers[i].noticed,
+            left_alone: self.answers[i].left_alone,
             after_ms: self.answers[i].after_ms,
             alone: self.alone(i),
             ours_ms: self.answers[i].ours_ms,
@@ -590,6 +600,13 @@ mod tests {
         let skip = r#"{"t":"skip","why":"too young","from_qpc":100000,"to_qpc":110000}"#;
         let r = score(&round("mutex", "lagcam"), &[skip.into()]).unwrap().rows(true).remove(0);
         assert_eq!((r.result(), r.said.as_str()), ("not noticed", "skip: too young"));
+        // It saw the freeze and says why it did not look: a box of its own, but only for this window.
+        let seen = r#"{"t":"skip","why":"seen, not looked into: memory is nearly gone","victim":{"pid":10},"from_qpc":100000,"to_qpc":110000}"#;
+        assert_eq!(result(seen), "left alone");
+        assert_eq!(result(&seen.replace(":10}", ":77}")), "not noticed");
+        assert_eq!(result(&[seen, &line("program", "culpriba.exe", 20, "Likely")].join("\n")), "right");
+        let face = include_str!("../../../crates/face/src/lib.rs");
+        assert!(face.matches(&format!("= \"{LEFT_ALONE} ")).count() >= 4, "our program words it differently now");
         // In pieces: the short click after the long silence is not the one that is asked about.
         let mut j = round("mutex", "lagcam").to_string();
         j = j.replace("\"silences\":[", "\"silences\":[{\"planned\":0,\"from_qpc\":120000,\"to_qpc\":120600,\"ms\":60.0},");

@@ -1,18 +1,20 @@
 //! The program that freezes: a real window whose one thread answers messages and shows a new
 //! picture about sixty times a second. It writes down every silence of its own, to the tick.
 
-use super::cast::{make_big_file, make_file, note, Orders, Play, BIG_FILE, CHAT_END_MS, CHAT_EVERY_MS, CHAT_MS};
+use super::cast::{from_start, make_big_file, make_file, note, Orders, Play, BIG_FILE, CHAT_END_MS, CHAT_EVERY_MS, CHAT_MS};
 use super::sys::*;
 use crate::json::Json;
 use crate::plan::*;
 use crate::rng::Rng;
 use std::io::{Read, Write};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::DataExchange::*;
 use windows_sys::Win32::System::LibraryLoader::*;
+use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -32,6 +34,10 @@ unsafe extern "system" fn procedure(w: HWND, msg: u32, a: WPARAM, b: LPARAM) -> 
     match msg {
         ASK => 42,
         WM_CLOSE => 0,
+        WM_RENDERFORMAT => {
+            hand_over();
+            0
+        }
         // A lone Alt key opens the window's menu, and DefWindowProc then waits there for a choice.
         // Tried on real Windows: the window was silent until the menu was closed from outside.
         WM_SYSCOMMAND if (a & 0xFFF0) as u32 == SC_KEYMENU => 0,
@@ -227,7 +233,7 @@ fn play(o: &Orders, start: i64, mut act: Action, w: HWND, screen: &mut Screen) {
         })
         .collect();
     // From when to when the culprit means to be at it.
-    let before = 2 * LEAD_MS + if o.plan.cause.plain() == Cause::Memory && o.plan.cause != Cause::MemoryOld { PRESSURE_MS } else { 0 };
+    let before = 2 * LEAD_MS + if o.plan.cause.plain() == Cause::Memory && !o.plan.cause.after_shortage() { PRESSURE_MS } else { 0 };
     let windows: Vec<(i64, i64)> = moments.iter().map(|(begin, end)| (begin - ticks(f64::from(before)), *end)).collect();
     let mut next = 0;
     let mut next_chat = 0;
@@ -304,7 +310,7 @@ type Action = Box<dyn FnMut(usize, i64)>;
 fn action(o: &Orders) -> Result<Action, String> {
     let p = &o.plan;
     Ok(match p.cause.plain() {
-        Cause::Chain2Known | Cause::SlowNetKnown | Cause::OwnWorkBack | Cause::HogBack | Cause::Chain3Back | Cause::HungWindowBack | Cause::HogAlone | Cause::Chain3Alone | Cause::MemoryStart | Cause::MemoryOld => {
+        Cause::Chain2Known | Cause::SlowNetKnown | Cause::OwnWorkBack | Cause::HogBack | Cause::Chain3Back | Cause::HungWindowBack | Cause::HogAlone | Cause::Chain3Alone | Cause::MemoryStart | Cause::MemoryOld | Cause::MemorySwap | Cause::HungWindowAsked | Cause::Broadcast => {
             return Err("not a plain cause".into())
         }
         Cause::Hog | Cause::HighBurst | Cause::ChildSwarm => {
@@ -349,10 +355,32 @@ fn action(o: &Orders) -> Result<Action, String> {
                 }
                 sleep_ms(20);
             };
-            Box::new(move |_, _| {
-                unsafe { SendMessageW(other as HWND, ASK, 0, 0) };
+            let all = p.cause == Cause::Broadcast;
+            // A message nobody knows: every window answers it at once and does nothing.
+            let word = unsafe { RegisterWindowMessageW(wide(p.object(3)).as_ptr()) };
+            Box::new(move |_, _| unsafe {
+                if all {
+                    let mut answer = 0;
+                    SendMessageTimeoutW(HWND_BROADCAST, word, 0, 0, SMTO_NORMAL, 5_000, &mut answer);
+                } else {
+                    SendMessageW(other as HWND, ASK, 0, 0);
+                }
             })
         }
+        Cause::Paste => Box::new(|n, _| unsafe {
+            let until = qpc() + ticks(1_000.0);
+            while OpenClipboard(null_mut()) == 0 {
+                if qpc() > until {
+                    return note(&format!("paste {}: somebody else kept the clipboard open", n + 1));
+                }
+                sleep_ms(5);
+            }
+            let text = GetClipboardData(TEXT);
+            CloseClipboard();
+            if text.is_null() {
+                note(&format!("paste {}: got nothing", n + 1));
+            }
+        }),
         Cause::SlowNet => {
             let port = std::fs::read_to_string(o.file(p.object(4))).map_err(|e| e.to_string())?;
             let mut s = std::net::TcpStream::connect(format!("127.0.0.1:{}", port.trim())).map_err(|e| e.to_string())?;
@@ -387,16 +415,24 @@ fn action(o: &Orders) -> Result<Action, String> {
             })
         }
         Cause::Memory => {
-            let path = o.file(p.object(8));
-            make_file(&path, BOOK_MB as u64)?;
-            let b = Mapped::new(&open(&path, Open::Shared)?, BOOK_MB << 20)?;
+            // It keeps this until the end.
+            let book: &'static [u8] = if p.cause == Cause::MemorySwap {
+                let b = Box::leak(Box::new(Block::new(BOOK_MB << 20).ok_or("no memory")?));
+                let mut r = Rng::new(p.seed);
+                b.bytes().chunks_mut(8).for_each(|c| c.copy_from_slice(&r.next().to_le_bytes()));
+                b.bytes()
+            } else {
+                let path = o.file(p.object(8));
+                make_file(&path, BOOK_MB as u64)?;
+                Box::leak(Box::new(Mapped::new(&open(&path, Open::Shared)?, BOOK_MB << 20)?)).bytes()
+            };
             let look = move |patience: f64| {
                 let t = qpc();
                 let mut sum = 0u8;
-                let pages = b.bytes().len() / 4096;
+                let pages = book.len() / 4096;
                 // Here and there, as programs do, and not in a row. 7919 is prime.
                 for n in 0..pages {
-                    sum = sum.wrapping_add(b.bytes()[n * 7919 % pages * 4096]);
+                    sum = sum.wrapping_add(book[n * 7919 % pages * 4096]);
                     if n % 64 == 0 && ms(qpc() - t) > patience {
                         break;
                     }
@@ -485,6 +521,110 @@ fn sluggish_loop(o: &Orders, start: &Receiver<i64>) {
         }
         rest(15.0);
     }
+}
+
+/// Unicode text, the kind of content nearly every program copies.
+const TEXT: u32 = 13;
+/// From when to when whoever has the text takes his time, and whether he works or sleeps meanwhile.
+static SLOW: [AtomicI64; 2] = [AtomicI64::new(i64::MAX), AtomicI64::new(0)];
+static WORKS: AtomicBool = AtomicBool::new(false);
+
+/// Windows wants the text that was only promised when it was copied. Large programs do it this way.
+fn hand_over() {
+    let [from, to] = [0, 1].map(|n| SLOW[n].load(Ordering::Relaxed));
+    if qpc() < from {
+        return; // Not the victim but some collector of copied things. It gets nothing, the promise stays.
+    }
+    if WORKS.load(Ordering::Relaxed) {
+        spin_until(to)
+    } else {
+        sleep_until(to)
+    }
+    let text = wide("a line of text");
+    unsafe {
+        let h = GlobalAlloc(GMEM_MOVEABLE, text.len() * 2);
+        let p = GlobalLock(h).cast::<u16>();
+        if !p.is_null() {
+            std::ptr::copy_nonoverlapping(text.as_ptr(), p, text.len());
+            GlobalUnlock(h);
+            SetClipboardData(TEXT, h);
+        }
+    }
+}
+
+/// The program that the text was copied from: copies anew 1.5 s before every paste.
+pub fn copied_from(o: Orders) -> Result<Sender<i64>, String> {
+    let (tell, told) = channel::<Result<(), String>>();
+    let (send, start) = channel::<i64>();
+    WORKS.store(o.plan.busy, Ordering::Relaxed);
+    std::thread::spawn(move || {
+        let w = match window("table", o.plan.object(0), true) {
+            Ok(w) => w,
+            Err(e) => return drop(tell.send(Err(e))),
+        };
+        let _ = tell.send(Ok(()));
+        let answer_until = |t: i64| {
+            while qpc() < t {
+                pump();
+                rest(ms(t - qpc()).min(15.0));
+            }
+        };
+        let t0 = loop {
+            answer_until(qpc() + ticks(15.0));
+            if let Ok(t) = start.try_recv() {
+                break t;
+            }
+        };
+        for (n, s) in o.plan.stalls.iter().enumerate() {
+            let from = t0 + ticks(f64::from(s.at_ms));
+            answer_until(from - ticks(1_500.0));
+            SLOW[0].store(from, Ordering::Relaxed);
+            SLOW[1].store(if o.silent { 0 } else { from + ticks(f64::from(2 * LEAD_MS + s.hold_ms)) }, Ordering::Relaxed);
+            let copied = unsafe {
+                let free = (0..50).any(|_| OpenClipboard(w) != 0 || { sleep_ms(10); false });
+                free && EmptyClipboard() != 0 && {
+                    SetClipboardData(TEXT, null_mut());
+                    CloseClipboard() != 0
+                }
+            };
+            if !copied {
+                note(&format!("copy {}: {}", n + 1, last_error("the clipboard was not free")));
+            }
+            answer_until(from + ticks(5_000.0));
+        }
+        loop {
+            answer_until(qpc() + ticks(100.0));
+        }
+    });
+    told.recv().map_err(|_| "the second window could not be made".to_string())??;
+    Ok(send)
+}
+
+/// Asks the victim's window small things all the time around every planned freeze, as taskbars, window
+/// managers and screen readers do. The window answers even while it waits for somebody else.
+pub fn asker(o: Orders) -> Play {
+    from_start(move |start| {
+        let mut r = Rng::new(o.plan.seed ^ 55);
+        for s in &o.plan.stalls {
+            let from = start + ticks(f64::from(s.at_ms));
+            let end = from + ticks(f64::from(2 * LEAD_MS + s.hold_ms) + 200.0);
+            sleep_until(from - ticks(1_000.0));
+            let w = unsafe { FindWindowW(wide("ArenaVictim").as_ptr(), null()) };
+            let (mut asked, mut quick) = (0, 0);
+            while qpc() < end {
+                let (t, mut answer) = (qpc(), 0);
+                let said = match r.range(0, 2) {
+                    0 => unsafe { SendMessageTimeoutW(w, WM_GETTEXTLENGTH, 0, 0, SMTO_NORMAL, 3_000, &mut answer) },
+                    1 => unsafe { SendMessageTimeoutW(w, WM_GETICON, 0, 0, SMTO_ABORTIFHUNG, 3_000, &mut answer) },
+                    _ => unsafe { SendNotifyMessageW(w, WM_NULL, 0, 0) as isize },
+                };
+                asked += i32::from(t > from);
+                quick += i32::from(t > from && said != 0 && ms(qpc() - t) < 50.0);
+                sleep_ms(r.range(20, 200));
+            }
+            note(&format!("asked {asked} times during the freeze, {quick} times with a quick answer"));
+        }
+    })
 }
 
 /// Shows pictures the way a game or player does (Direct3D 11, calculated by the processor, because
