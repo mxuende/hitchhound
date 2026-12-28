@@ -426,6 +426,8 @@ fn sampler(s: &Shared) {
                     x.1 += io - old.map_or(0, |o| o.2);
                 }
             }
+            let processors = unsafe { GetActiveProcessorCount(0) }.max(1);
+            e.full = Some(busy.values().map(|x| x.0).sum::<f64>() / time / f64::from(processors));
             let mut disk: Vec<_> = busy.iter().map(|(n, x)| (n.to_string(), x.1)).collect();
             disk.sort_by_key(|d| -d.1);
             let mut list: Vec<(String, f64)> = busy.into_iter().map(|(n, x)| (n.to_string(), x.0)).filter(|x| x.1 >= 10.0).collect();
@@ -434,8 +436,9 @@ fn sampler(s: &Shared) {
             let mut st: Vec<_> = states.iter().collect();
             st.sort_by_key(|x| std::cmp::Reverse(x.1));
             e.text = format!(
-                "states {}; over {time:.0} ms: cpu {}; disk {}; memory {:.0} MB free, {:.0}% promised, {} pages fetched; chain {}",
+                "states {}; over {time:.0} ms: processors {:.0}% in use, cpu {}; disk {}; memory {:.0} MB free, {:.0}% promised, {} pages fetched; chain {}",
                 st.iter().take(3).map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(" "),
+                e.full.unwrap_or(0.0) * 100.0,
                 list.iter().take(5).map(|(n, t)| format!("{n} {t:.0}")).collect::<Vec<_>>().join(" "),
                 disk.iter().take(3).filter(|d| d.1 > 1 << 20).map(|(n, b)| format!("{n} {} MB", b >> 20)).collect::<Vec<_>>().join(" "),
                 low.map_or(-1.0, |l| l.free_mb), low.map_or(-1.0, |l| l.promised * 100.0), fetched(&after).wrapping_sub(fetched(b)), chain.0

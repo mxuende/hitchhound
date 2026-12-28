@@ -36,6 +36,8 @@ pub struct Evidence {
     pub own: f64,
     /// Share of the looks that found the thread waiting inside Windows for a file or a disk, not for another program.
     pub io: f64,
+    /// How much of all processors was in use, 0 to 1.
+    pub full: Option<f64>,
     pub text: String,
 }
 
@@ -275,8 +277,9 @@ fn refuted(e: &Evidence, s: &Said) -> bool {
         (Culprit::Memory { .. }, _) => e.memory.is_some_and(|m| m.0 > 0.25 && m.1 < 0.85),
         // "It was busy itself", and it hardly ran.
         (Culprit::Itself, How::OwnWork) => e.ran + e.ready < 0.15 && e.own < 0.12,
-        // "Somebody hogged the processor", and it did not even want to run.
-        (_, How::TookProcessor) => e.ready < 0.1,
+        // "Somebody hogged the processor", and it did not even want to run, and there was room on the processors. Without the
+        // last part nothing is refuted: it may have waited for a helper that stood in the queue.
+        (_, How::TookProcessor) => e.ready < 0.1 && e.full.is_some_and(|f| f < 0.4),
         _ => false,
     }
 }
@@ -450,7 +453,9 @@ mod tests {
         s.hiccup.verdict.how = How::OwnWait;
         assert_eq!(natural(&calm, &s, "x.exe"), Mark::Unexplained);
         s.hiccup.verdict.how = How::TookProcessor;
-        assert_eq!(natural(&calm, &s, "x.exe"), Mark::Refuted);
+        assert_eq!(natural(&Evidence { full: Some(0.2), ..calm.clone() }, &s, "x.exe"), Mark::Refuted);
+        assert_eq!(natural(&Evidence { full: Some(0.9), ..calm.clone() }, &s, "x.exe"), Mark::Unexplained); // a helper stood in the queue
+        assert_eq!(natural(&calm, &s, "x.exe"), Mark::Unexplained);
         // The network at the end of Windows' own wait chain agrees with "the network".
         let net = Evidence { waited: 1.0, blocker: Some("network".into()), ..Evidence::default() };
         assert_eq!(natural(&net, &line("network", "", "Certain", 1000, 1600), "x.exe"), Mark::Agrees);

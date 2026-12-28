@@ -132,7 +132,8 @@ impl Day {
         }
         // Real notes: only after a freeze that somebody felt, at most three a day, never in the way.
         for n in &self.seen {
-            let felt = self.said.iter().filter(|s| (n.at - s.to - s.after_ms).abs() < 5_000.0).any(|s| {
+            // A note waits up to a minute for a moment without typing and clicking.
+            let felt = self.said.iter().filter(|s| (-5_000.0..65_000.0).contains(&(n.at - s.to - s.after_ms))).any(|s| {
                 let seen = self.silences.iter().any(|x| x.ms() >= 0.9 * FREEZE_MS && x.present && !about(x, std::slice::from_ref(s)).is_empty());
                 // Or somebody switched to that window and had to wait until it came: it was not in front yet, so nobody asked it.
                 seen || self.in_front(s.from, s.to + 500.0).split(" > ").skip(1).any(|w| w == s.hiccup.victim.to_lowercase())
