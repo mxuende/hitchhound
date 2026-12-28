@@ -1062,7 +1062,7 @@ impl<'a> Blame<'a> {
         let top = users.iter().max_by(|x, y| x.ns.total_cmp(&y.ns)).map(|u| u.who);
         let most = plain.iter().map(|u| u.ns).fold(0.0, f64::max);
         let doubtful = !bound && plain.iter().any(|u| Some(u.who) == top && u.ns < 0.9 * most);
-        self.guessing |= doubtful || hole > 0.2 * span || bound && others > 0.0 && !self.stays_on(th, home);
+        self.guessing |= doubtful || hole > 0.2 * span || bound && others > 0.0 && !self.stays_on(th, home) || self.held_back(th, before, after, home, a, b);
         if sum > 0.0 {
             for u in users {
                 let ns = explained * u.ns / sum;
@@ -1087,6 +1087,46 @@ impl<'a> Blame<'a> {
             self.charge(n, NOBODY, rest - blind);
             self.guessing = was;
         }
+    }
+
+    /// `th` was ready from `a` to `b` and did not run. Was there a processor it could have had, for a good part of that time:
+    /// one that did nothing, or worked for somebody less important? Then nobody next door robbed it. The system held it back:
+    /// a ration of processor time, for instance.
+    fn held_back(&self, th: Th, before: Option<Run>, after: Option<Run>, home: usize, a: Ns, b: Ns) -> bool {
+        let ix = self.ix;
+        if len(a, b) < 5e6 {
+            return false;
+        }
+        // Windows lends importance to whoever has waited for long, and takes it back later: the lower one counts
+        let of = |r: Option<Run>| r.map_or(NO_PRIO, |r| r.prio);
+        let prio = if ix.less_important(of(before), of(after)) || of(after) == NO_PRIO { of(before) } else { of(after) };
+        let free = |c: usize| {
+            let mut taken: Vec<(Ns, Ns)> = ix.driver_on(c, a, b).map(|d| (d.0, d.1)).collect();
+            taken.extend(ix.on_cpu(c, a, b).filter(|r| ix.sort(r.th) != Sort::Idle && r.th != th && !ix.less_important(r.prio, prio)).map(|r| (r.a.max(a), r.b.min(b))));
+            taken.sort_unstable();
+            let (mut gaps, mut at) = (vec![], a);
+            for (x, y) in taken {
+                if x > at {
+                    gaps.push((at, x));
+                }
+                at = at.max(y);
+            }
+            if at < b {
+                gaps.push((at, b));
+            }
+            gaps
+        };
+        let sum = |mut g: Vec<(Ns, Ns)>| {
+            g.sort_unstable();
+            let (mut all, mut at) = (0.0, a);
+            for (x, y) in g {
+                all += len(x.max(at), y);
+                at = at.max(y);
+            }
+            all
+        };
+        let much = 0.2 * len(a, b);
+        sum(free(home)) > much || !self.stays_on(th, home) && sum((0..ix.cpus.len()).flat_map(free).collect()) > much
     }
 
     /// Has `th` always run on this one processor, although it changed places often enough to notice?

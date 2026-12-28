@@ -49,19 +49,27 @@ fn waker_was_itself_waiting_for_the_disk() {
 
 #[test]
 fn unimportant_background_work_is_not_the_hog() {
-    // both ran as long as each other, but one of them would have stepped aside
-    for linux in [false, true] {
+    // Both ran as long as each other, but one of them would have stepped aside. The app may only use the first processor;
+    // if it had been allowed on the other one, it would have pushed the indexer aside at once, so something else held it back.
+    for (linux, tied) in [(false, true), (true, true), (false, false), (true, false)] {
         let (normal, high, low) = if linux { (120, 100, 139) } else { (8, 15, 1) };
         let mut d = Draw::new(2);
         let (app, hog, idle) = (d.program("app"), d.program("hog"), d.program("indexer"));
         d.prio = normal;
-        d.run(0, app, 0.0, 1.0, READY).run(0, app, 201.0, 202.0, WAIT);
+        for i in 0..8 {
+            d.run(if tied { 0 } else { i % 2 }, app, 10.0 * i as f64, 10.0 * i as f64 + 1.0, SLEEP);
+        }
+        d.interrupt(100.0, app).run(0, app, 100.0, 101.0, READY).run(0, app, 301.0, 302.0, WAIT);
         d.prio = high;
-        d.run(0, hog, 1.0, 201.0, READY);
+        d.run(0, hog, 101.0, 301.0, READY);
         d.prio = low;
-        d.run(1, idle, 0.0, 210.0, READY);
-        let v = d.ask(app, 0.0, 202.0);
-        expect(&v, "hog", How::TookProcessor, Certain);
+        d.run(1, idle, 80.0, 310.0, READY);
+        let v = d.ask(app, 100.0, 302.0);
+        if tied {
+            expect(&v, "hog", How::TookProcessor, Certain);
+        } else {
+            assert_eq!(v.sure, Unsure, "{linux} {v:#?}");
+        }
     }
 }
 
@@ -1465,5 +1473,50 @@ fn somebody_who_waits_for_a_free_page_proves_it_for_all() {
         let v = d.ask(app, 1.0, 401.0);
         assert!(!no_page || matches!(v.culprit, Culprit::Memory { .. }) && v.sure == Likely, "{no_page} {v:#?}");
         assert!(no_page || !matches!(v.culprit, Culprit::Memory { .. }), "{no_page} {v:#?}");
+    }
+}
+
+/// app.exe is ready from 101 to 600 and does not run. What do the two processors do meanwhile? Each: who has it (importance; 0 = nobody).
+fn kept_waiting(before: i16, after: i16, home: i16, next: i16) -> Verdict {
+    let mut d = Draw::new(2);
+    let (app, busy, other) = (d.program("app.exe"), d.program("busy.exe"), d.program("other.exe"));
+    d.prio = before;
+    for i in 0..8 {
+        d.run(i % 2, app, 10.0 * i as f64, 10.0 * i as f64 + 1.0, SLEEP);
+    }
+    d.interrupt(100.0, app).run(0, app, 100.0, 101.0, READY);
+    // (12 and 12: the same program has both)
+    let third = d.thread(busy);
+    for (cpu, th, prio) in [(0, busy, home), (1, if (home, next) == (12, 12) { third } else { other }, next)] {
+        d.prio = prio;
+        if prio > 0 {
+            // in turns with a second thread of the same program, as Windows does
+            let second = d.thread(th);
+            for i in 0..25 {
+                let t = 101.0 + 20.0 * i as f64;
+                d.run(cpu, if i % 2 == 0 { th } else { second }, t, if i == 24 { 600.0 } else { t + 20.0 }, READY);
+            }
+        }
+    }
+    d.prio = after;
+    d.run(0, app, 600.0, 605.0, WAIT);
+    d.ask(app, 100.0, 602.0)
+}
+
+#[test]
+fn a_ration_of_processor_time_is_not_blamed_on_the_neighbour() {
+    // a processor was idle, or worked for somebody less important: app.exe was held back by the system itself
+    for (home, next) in [(8, 0), (0, 8), (0, 0), (8, 4), (4, 8), (4, 4), (13, 4), (4, 0)] {
+        let v = kept_waiting(8, 8, home, next);
+        assert!(v.sure == Unsure, "{home} {next} {v:#?}");
+    }
+    // every processor worked for somebody as important as app.exe, or more so: these did it
+    for (home, next) in [(8, 8), (13, 13), (13, 8)] {
+        let v = kept_waiting(8, 8, home, next);
+        assert!(["busy.exe", "other.exe", "unknown"].contains(&name(&v.culprit).as_str()) && !matches!(v.culprit, Culprit::System), "{home} {next} {v:#?}");
+    }
+    // Windows lets those go first in the end that have waited for very long: that does not make the others less important
+    for after in [8, 15] {
+        expect(&kept_waiting(8, after, 12, 12), "busy.exe", How::TookProcessor, Certain);
     }
 }
