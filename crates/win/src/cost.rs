@@ -4,6 +4,7 @@ use crate::logic::{option, ring, slowdown, Ring};
 use crate::setup::find_running;
 use crate::sys::*;
 use crate::tables::switches;
+use lagcam_core::model::Kind;
 use std::mem::zeroed;
 use std::process::{Command, Stdio};
 use std::ptr::{null, null_mut};
@@ -479,6 +480,66 @@ pub fn squeeze_part(args: &[String]) -> Result<Vec<String>, String> {
         }
         std::thread::sleep(Duration::from_millis(16));
     }
+}
+
+/// Can we stop the recording in the bad moment and save it a minute later? A thread notes when it wakes up, every 10 ms. Three times:
+/// saved at once; events off, a minute of work by others, then saved; and the same minute with the events on, where nothing of it may
+/// be left (otherwise the second one proves nothing).
+pub fn hold(args: &[String]) -> Result<Vec<String>, String> {
+    let wait: u64 = option(args, "--seconds").and_then(|s| s.parse().ok()).unwrap_or(60);
+    static END: AtomicBool = AtomicBool::new(false);
+    let marks = Arc::new(Mutex::new(Vec::<u64>::new()));
+    let (m, (tid_to, tid)) = (marks.clone(), std::sync::mpsc::channel());
+    std::thread::spawn(move || {
+        let _ = tid_to.send(unsafe { GetCurrentThreadId() });
+        while !END.load(Relaxed) {
+            std::thread::sleep(Duration::from_millis(10));
+            m.lock().unwrap_or_else(|e| e.into_inner()).push(qpc());
+        }
+    });
+    let tid = tid.recv().map_err(|e| e.to_string())?;
+    // Work of others: pairs of threads that wake each other all the time, so that the ring goes round in a few seconds.
+    for _ in 0..cpus() {
+        let ((a, b), (c, d)) = (std::sync::mpsc::channel::<()>(), std::sync::mpsc::channel::<()>());
+        std::thread::spawn(move || while !END.load(Relaxed) && a.send(()).is_ok() && d.recv().is_ok() {});
+        std::thread::spawn(move || while b.recv().is_ok() && c.send(()).is_ok() {});
+    }
+    for (what, off, seconds) in [("saved at once", false, 0), ("off, saved later", true, wait), ("on, saved later", false, wait)] {
+        let s = Session::recorder(&names(false)[0], ring(cpus(), args))?;
+        std::thread::sleep(Duration::from_secs(4));
+        let before = s.events().map_err(why)?;
+        let (free, at) = (free_memory().0, qpc());
+        if off {
+            s.set_events(&[0; 8]).map_err(why)?;
+        }
+        let done = qpc();
+        std::thread::sleep(Duration::from_secs(seconds));
+        let free_after = free_memory().0;
+        let folder = crate::setup::Folder::new()?;
+        let file = folder.file("look.etl");
+        let until = now_file_time();
+        let saved = s.save(&file).map_err(|e| e.text)?;
+        let bytes = std::fs::read(&file).map_err(|e| e.to_string())?;
+        let r = crate::explain::open(&bytes, &crate::tables::known(until), [0, saved.stats.lost], None)?.r;
+        let t = |q: u64| r.ns(q) as f64 / 1e6;
+        let woke: Vec<f64> = r.trace.events.iter().filter_map(|e| matches!(e.kind, Kind::Switch { next, .. } if next == tid).then_some(e.t as f64 / 1e6)).collect();
+        let marks = marks.lock().unwrap_or_else(|e| e.into_inner());
+        // The last second before the end of the recording, as it was planned.
+        let mine: Vec<f64> = marks.iter().filter(|m| **m < at && **m + freq() > at).map(|m| t(*m)).collect();
+        let mut apart: Vec<f64> = mine.iter().map(|m| woke.iter().map(|w| m - w).filter(|d| *d >= 0.0).fold(f64::MAX, f64::min)).collect();
+        apart.sort_by(f64::total_cmp);
+        let found = apart.iter().filter(|d| **d < 1.0).count();
+        let after = r.trace.events.iter().filter(|e| e.t as f64 / 1e6 > t(done)).count();
+        let ends = |e: Option<&lagcam_core::model::Event>| e.map_or(0.0, |e| e.t as f64 / 1e6 - t(at));
+        // And does it go on afterwards?
+        let again = if off { s.set_events(&before).map_err(why)?; std::thread::sleep(Duration::from_secs(1)); s.events().map_err(why)? == before } else { true };
+        tell(format!(
+            "{{\"hold\":\"{what}\",\"seconds\":{seconds},\"call_us\":{},\"marks\":{},\"found\":{found},\"apart_ms\":{:.3?},\"first_ms\":{:.0},\"last_ms\":{:.0},\"events\":{},\"events_after\":{after},\"mb\":{},\"lost\":{},\"free_mb\":{:?},\"events_on_again\":{again}}}",
+            (done - at) * 1_000_000 / freq(), mine.len(), [apart.first(), apart.get(apart.len() / 2), apart.last()], ends(r.trace.events.first()), ends(r.trace.events.last()), r.trace.events.len(), saved.bytes >> 20, r.trace.lost, [free >> 20, free_after >> 20]
+        ));
+    }
+    END.store(true, Relaxed);
+    Ok(vec![])
 }
 
 /// Does a look cause the next freeze when memory is short? Blocks of 20 s in turn: no look; looks as they were allowed in a row of

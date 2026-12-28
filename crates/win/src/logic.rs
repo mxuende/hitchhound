@@ -812,7 +812,7 @@ pub fn folder_owner(name: &str, product: &str) -> Option<u32> {
 pub fn recording_of(command: Option<&str>) -> Option<bool> {
     match command {
         Some("tray") => Some(true),
-        Some("record" | "watch" | "check" | "slowdown" | "disk" | "squeeze") => Some(false),
+        Some("record" | "watch" | "check" | "slowdown" | "disk" | "squeeze" | "hold") => Some(false),
         _ => None,
     }
 }

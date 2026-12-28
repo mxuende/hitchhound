@@ -103,6 +103,7 @@ pub fn stats(name: &str) -> Option<Stats> {
 /// Stops when dropped. A session outlives its process, so the panic hook and the next start clean up too.
 pub struct Session {
     name: String,
+    handle: CONTROLTRACE_HANDLE,
 }
 
 impl Drop for Session {
@@ -133,7 +134,7 @@ impl Session {
             rc = go();
         }
         if rc == 0 {
-            Ok((Session { name: name.into() }, h))
+            Ok((Session { name: name.into(), handle: h }, h))
         } else {
             Err(rc)
         }
@@ -182,6 +183,17 @@ impl Session {
         } else {
             Err(format!("EnableTraceEx2(Microsoft-Windows-Win32k) failed: {}", why(rc)))
         }
+    }
+
+    /// Which events are on. All off keeps what the ring holds: nothing is written over it any more.
+    pub fn events(&self) -> Result<[u32; 8], u32> {
+        let mut mask = [0u32; 8];
+        let rc = unsafe { TraceQueryInformation(self.handle, TraceSystemTraceEnableFlagsInfo, mask.as_mut_ptr() as *mut c_void, 32, null_mut()) };
+        if rc == 0 { Ok(mask) } else { Err(rc) }
+    }
+    pub fn set_events(&self, mask: &[u32; 8]) -> Result<(), u32> {
+        let rc = unsafe { TraceSetInformation(self.handle, TraceSystemTraceEnableFlagsInfo, mask.as_ptr() as *const c_void, 32) };
+        if rc == 0 { Ok(()) } else { Err(rc) }
     }
 
     /// Hands over what is in the buffers now.

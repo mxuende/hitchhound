@@ -6,16 +6,16 @@ on:
   workflow_dispatch:
     inputs:
       what:
-        description: "all = the pass lines; parts = what real programs lose, and which event costs most; squeeze = what a look does when memory is short; squeeze-parts = which part of it"
+        description: "all = the pass lines; parts = what real programs lose, and which event costs most; squeeze = what a look does when memory is short; squeeze-parts = which part of it; hold = can a stopped recording be saved a minute later"
         type: choice
-        options: [all, parts, squeeze, squeeze-parts]
+        options: [all, parts, squeeze, squeeze-parts, hold]
         default: all
 
 permissions:
   contents: read
 
 concurrency:
-  group: cost
+  group: cost-${{ inputs.what }}
   cancel-in-progress: false
 
 defaults:
@@ -50,6 +50,25 @@ jobs:
         run: |
           mkdir -p many && cp -r crates docs exam many/ && head -c 60000000 "$(rustc --print sysroot)"/bin/rustc_driver*.dll > many/big
           timeout 540 ./lagcam.exe slowdown --pairs 40 --run "del packed.7z 2>nul & 7z a -mmt4 -mx3 packed.7z many" || echo "ended with $?"
+
+  hold:
+    if: inputs.what == 'hold'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        timeout-minutes: 10
+        run: cargo build --release --locked --manifest-path crates/win/Cargo.toml && cp target/release/lagcam.exe .
+      - name: Stop the recording, wait a minute, save it. Is everything still there?
+        timeout-minutes: 5
+        run: timeout 280 ./lagcam.exe hold || echo "ended with $?"
 
   squeeze:
     if: startsWith(inputs.what, 'squeeze')
