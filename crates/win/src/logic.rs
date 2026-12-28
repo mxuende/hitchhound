@@ -405,6 +405,7 @@ impl Shortage {
     }
     /// Is memory short, or was it just now?
     pub fn add(&mut self, now_ms: u64, written: u32, free: u64, total: u64) -> bool {
+        let still = self.seen.back().is_some_and(|s| written.wrapping_sub(s.1) as u64 * 1_000 > WRITTEN_A_SECOND * (now_ms - s.0).max(1_000));
         self.seen.retain(|s| s.0 + SHORTAGE_SPAN_MS > now_ms);
         self.seen.push_back((now_ms, written));
         let (at, before) = self.seen[0];
@@ -412,8 +413,9 @@ impl Shortage {
         // Without a paging file nothing can be written out. Then there is only the amount, and it must be nearly nothing: on real
         // computers with 0.5 to 2 GB left most freezes had other causes.
         let little = free < (total / 64).max(128 << 20) && total > 0;
-        // Whoever took it all has just ended: Windows was still writing a moment ago, but there is plenty now.
-        if free > total / 4 && total > 0 {
+        // Whoever took it all has just ended: Windows was still writing a moment ago, but no longer, and there is plenty now. Plenty
+        // alone says nothing: with a big program still at it a third of the memory was free at times, because so much was written out.
+        if free > total / 4 && total > 0 && !still {
             self.seen.drain(..self.seen.len() - 1);
             self.until = 0;
         } else if little || much {
@@ -933,8 +935,9 @@ mod tests {
         // Whoever took it ends: a quarter is free again, so nobody waits any longer.
         let mut m = Shortage::default();
         assert!(!m.add(0, 0, 2 * GB, 16 * GB) && m.add(1_000, 100_000, 2 * GB, 16 * GB) && m.add(2_000, 100_000, 4 * GB, 16 * GB));
-        assert!(!m.add(3_000, 200_000, 4 * GB + 1, 16 * GB) && !m.add(4_000, 200_000, 2 * GB, 16 * GB), "what was written before does not count again");
-        assert!(m.add(5_000, 300_000, 2 * GB, 16 * GB));
+        assert!(m.add(3_000, 200_000, 6 * GB, 16 * GB), "it is still being written");
+        assert!(!m.add(4_000, 200_100, 4 * GB + 1, 16 * GB) && !m.add(5_000, 200_100, 2 * GB, 16 * GB), "what was written before does not count again");
+        assert!(m.add(6_000, 300_000, 2 * GB, 16 * GB));
     }
 
     #[test]

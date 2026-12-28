@@ -635,11 +635,15 @@ fn squeeze_after(args: &[String], rounds: usize, mb: u64) -> Result<Vec<String>,
             let mut hog = part(&["hog", &mb.to_string(), &FULL_S.to_string()])?;
             let began = Instant::now();
             // While it goes on the rule must not say that all is well.
-            let mut said = Vec::new();
+            let (mut said, mut signs) = (Vec::new(), Vec::new());
+            let mut written = crate::tables::written_out();
             for n in 1..=FULL_S {
                 std::thread::sleep((began + Duration::from_secs(n)).saturating_duration_since(Instant::now()));
                 said.push(short(began));
+                let now = crate::tables::written_out();
+                signs.push((free_memory().0 >> 20, now.wrapping_sub(std::mem::replace(&mut written, now)), *said.last().unwrap_or(&true) as u8));
             }
+            tell(format!("{{\"free_mb_and_pages_written_and_short\":\"{}\"}}", signs.iter().map(|s| format!("{} {} {}", s.0, s.1, s.2)).collect::<Vec<_>>().join(", ")));
             let calm = said.iter().skip_while(|s| !**s).filter(|s| !**s).count();
             let full = free_memory().0 >> 20;
             s.set_events(&[0; 8]).map_err(why)?;
