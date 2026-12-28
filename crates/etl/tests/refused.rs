@@ -26,10 +26,19 @@ fn only_what_this_thread_was_refused() {
         b.opened(2710, 0xe, NO);
         b.open(2800, 0xa, 404, r"\b.txt");
         b.opened(2810, 0xa, NO);
+        // MoveFileEx: the old way is refused, the new one tells why. The name is that of the file in the way.
+        b.rename(2900, 0xa, 404, 10, r"\??\C:\c.txt");
+        b.opened(2901, 0xa, 0xc000_0022);
+        b.rename(2910, 0xa, 404, 65, r"\??\C:\c.txt");
+        b.opened(2911, 0xa, NO);
+        b.rename(2920, 0xa, 804, 65, r"\??\C:\c.txt"); // another thread
+        b.opened(2921, 0xa, NO);
+        b.rename(2930, 0xa, 404, 65, DOC);
+        b.opened(2931, 0xa, NO);
     });
     let good = e.bytes();
     let r = |ts, f: &str| Refusal { ts, file: f.into() };
-    assert_eq!(refusals(&good, 404).unwrap(), [r(2010, DOC), r(2810, r"\b.txt")]);
+    assert_eq!(refusals(&good, 404).unwrap(), [r(2010, DOC), r(2810, r"\b.txt"), r(2911, r"C:\c.txt"), r(2931, DOC)]);
     assert!(refusals(b"nonsense", 404).is_err());
     // Damaged: no panic.
     let used = good.iter().rposition(|b| *b != 0 && *b != 0xff).unwrap();

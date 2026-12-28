@@ -162,6 +162,11 @@ impl Buf {
         let d = self.p().ptr(irp).ptr(0xffff_a00d).u32(tid).u32(0x20).u32(0x80).u32(7).text(path);
         self.perf(ts, 0x0440, 3, d);
     }
+    /// `to` is the name the file shall get; `class` 10 the old way, 65 the new one.
+    pub fn rename(&mut self, ts: u64, irp: u64, tid: u32, class: u32, to: &str) {
+        let d = self.p().ptr(irp).ptr(0xffff_a00d).ptr(0xffff_a00e).ptr(0).u32(tid).u32(class).text(to);
+        self.perf(ts, 0x0450, 3, d);
+    }
     pub fn opened(&mut self, ts: u64, irp: u64, status: u32) {
         let d = self.p().ptr(irp).ptr(0).u32(status).u32(0);
         self.perf(ts, 0x044c, 3, d);

@@ -332,7 +332,8 @@ mod real {
                 let part = |at: usize| u(e.data, at) & 0xf_ffff;
                 let text = |at: usize| {
                     let c: Vec<u16> = e.data.get(at..).unwrap_or_default().chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0).collect();
-                    String::from_utf16_lossy(&c).rsplit('\\').next().unwrap_or("").to_string()
+                    let whole = String::from_utf16_lossy(&c);
+                    if e.hook == 0x0450 { whole } else { whole.rsplit('\\').next().unwrap_or("").to_string() }
                 };
                 let irp = e.data.get(..8).unwrap_or_default().to_vec();
                 let (thread, more) = match e.hook {

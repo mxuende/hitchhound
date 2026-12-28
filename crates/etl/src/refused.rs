@@ -5,6 +5,9 @@ use lagcam_core::model::{Pid, Tid};
 use std::collections::HashMap;
 
 const OPEN: u16 = 0x0440;
+/// Give a file the name of another one. MoveFileEx tries it in the old way first, and that is refused as soon as anybody has
+/// the other file open, whatever he allows (0xC0000022). Only the second, newer way tells whether he is in the way.
+const RENAME: u16 = 0x0450;
 const ANSWER: u16 = 0x044c;
 const SHARING_VIOLATION: u32 = 0xc000_0043;
 /// A thread that tries so often really wants the file.
@@ -28,9 +31,11 @@ pub fn refusals(bytes: &[u8], tid: Tid) -> Result<Vec<Refusal>, Error> {
         match e.hook {
             // The number of a request is used again, so one of another thread ends ours.
             OPEN if third != tid => drop(open.remove(&(low, high))),
-            OPEN => {
-                let name = e.data.get(32..).unwrap_or_default().chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0);
-                open.insert((low, high), String::from_utf16_lossy(&name.collect::<Vec<_>>()));
+            RENAME if u32_at(32) != Some(tid) => drop(open.remove(&(low, high))),
+            OPEN | RENAME => {
+                let name = e.data.get(if e.hook == OPEN { 32 } else { 40 }..).unwrap_or_default().chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0);
+                let name = String::from_utf16_lossy(&name.collect::<Vec<_>>());
+                open.insert((low, high), name.strip_prefix(r"\??\").map_or(name.clone(), String::from));
             }
             ANSWER => {
                 if let Some(file) = open.remove(&(low, high)).filter(|f| third == SHARING_VIOLATION && !f.is_empty()) {
