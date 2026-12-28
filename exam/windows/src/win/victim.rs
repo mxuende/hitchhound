@@ -93,7 +93,66 @@ pub fn to_front(w: HWND) {
             alt_key();
             SetForegroundWindow(w);
         }
+        if GetForegroundWindow() != w {
+            click_on(w);
+        }
+        let other = GetForegroundWindow();
+        if other != w && !other.is_null() {
+            // As one input queue with the one in front, a program may hand the front on.
+            let (me, them) = (GetCurrentThreadId(), GetWindowThreadProcessId(other, null_mut()));
+            AttachThreadInput(me, them, 1);
+            BringWindowToTop(w);
+            SetForegroundWindow(w);
+            AttachThreadInput(me, them, 0);
+        }
     }
+}
+
+/// Lifts the window above all others for a moment and clicks in its middle.
+unsafe fn click_on(w: HWND) {
+    let mut r: RECT = std::mem::zeroed();
+    if GetWindowRect(w, &mut r) == 0 {
+        return;
+    }
+    let stay = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+    SetWindowPos(w, HWND_TOPMOST, 0, 0, 0, 0, stay);
+    SetCursorPos((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    for flags in [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP] {
+        let mut i: INPUT = std::mem::zeroed();
+        i.r#type = INPUT_MOUSE;
+        i.Anonymous.mi.dwFlags = flags;
+        SendInput(1, &i, std::mem::size_of::<INPUT>() as i32);
+    }
+    pump();
+    rest(100.0);
+    pump();
+    SetWindowPos(w, HWND_NOTOPMOST, 0, 0, 0, 0, stay);
+}
+
+/// Before anybody plays: brings the window to the front and puts away what does not let it. Windows 11
+/// on GitHub's ARM machines shows a full screen window of its own that stays until somebody closes it.
+fn clear_front(w: HWND) -> bool {
+    for _ in 0..10 {
+        to_front(w);
+        pump();
+        rest(100.0);
+        let other = unsafe { GetForegroundWindow() };
+        if other == w {
+            return true;
+        }
+        if !other.is_null() {
+            let mut class = [0u16; 128];
+            let n = unsafe { GetClassNameW(other, class.as_mut_ptr(), class.len() as i32) };
+            note(&format!("puts away a window of the kind {}", String::from_utf16_lossy(&class[..n.max(0) as usize])));
+            unsafe { ShowWindowAsync(other, SW_MINIMIZE) };
+        }
+        let until = qpc() + ticks(500.0);
+        while qpc() < until {
+            pump();
+            rest(20.0);
+        }
+    }
+    false
 }
 
 unsafe fn alt_key() {
@@ -109,7 +168,9 @@ pub fn prepare(o: Orders) -> Result<Play, String> {
     step("Direct3D", 20.0);
     let mut screen = Screen::new(w);
     step("bringing the window to the front", 20.0);
-    to_front(w);
+    if !clear_front(w) {
+        note("the window does not get to the front");
+    }
     step("showing the first pictures", 20.0);
     // A few pictures before "ready", so that the first one does not count as a stall.
     for _ in 0..30 {
@@ -533,7 +594,7 @@ pub fn try_window() -> Result<(bool, &'static str), String> {
     at("Direct3D");
     let mut s = Screen::new(w);
     at("bringing the window to the front");
-    to_front(w);
+    clear_front(w);
     at("answering messages");
     pump();
     at("showing the first picture");

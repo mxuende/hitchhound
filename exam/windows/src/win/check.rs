@@ -96,7 +96,7 @@ pub fn run() -> Result<(), String> {
     let (front, picture) = super::victim::try_window()?;
     println!("a window can be shown; in front: {front}; pictures through {picture}");
     if !front {
-        println!("::warning::the window did not come to the front; programs that look at the front window are at a disadvantage");
+        return Err("the window does not come to the front: nobody who looks at the front window would notice anything".into());
     }
     if picture != "direct3d" {
         println!("::warning::no Direct3D: Stuttometer cannot notice the victim's freezes here");

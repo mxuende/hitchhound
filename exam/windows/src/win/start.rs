@@ -12,6 +12,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 const LIBRARY_MB: usize = 256;
 /// The same for each of the two that start beside it.
 const BESIDE_MB: usize = 128;
+/// Where 64 pages come sooner than this, those two pause after each 64. At full speed on such a disk
+/// they made the third one's start 1.7 times as long, and then it was not its own fault any more.
+const QUICK_MS: f64 = 4.0;
+const PAUSE_MS: u32 = 5;
 const PAGE: usize = 4096;
 /// The new window stays this long after its first answer.
 const STAY_MS: f64 = 5_000.0;
@@ -97,7 +101,16 @@ pub fn run(args: &[String]) {
     let number = |n: usize| arg(n).parse::<i64>().unwrap_or(0);
     let done = match arg(0) {
         // One without a window: reads its library until `end`.
-        "beside" => use_library(arg(1), |_| qpc() < number(2)),
+        "beside" => {
+            let mut last = qpc();
+            use_library(arg(1), |n| {
+                if n > 0 && ms(qpc() - last) < QUICK_MS {
+                    sleep_ms(PAUSE_MS);
+                }
+                last = qpc();
+                last < number(2)
+            })
+        }
         // One with a window that does not answer while it reads `pages` pages.
         "window" => in_a_window(arg(1), || use_library(arg(2), |n| (n as i64) < number(3))),
         // One with a window that does not answer while it waits for a file in a network folder.
