@@ -27,12 +27,12 @@
 
 | | Goal | Latest result |
 | --- | --- | --- |
-| Right when it names a cause | at least 99% | **81.9%** in the first third of the fourth secret exam (Linux, 20 new causes); 98.98% in the third. Real Windows, last full run over all 28 causes: **all 329 named causes right**. But a 29th cause, added afterwards because of the secret exam, was **wrong 8 times out of 9** (an old program gets its memory back after another one had eaten it); after the repair 1 of 20, the others "not sure". In smaller runs with hard causes since then 4 wrong of 192. 25 people drawn by lot: none wrong of 236 |
-| Innocent programs blamed | 0 | 54 of 572 in the first third of the fourth secret exam (Linux); 3 of 750 in the third. Real Windows: 0 of 448 in the last full run and 0 of 236 with people drawn by lot; 3 of 192 in smaller runs with hard causes |
+| Right when it names a cause | at least 99% | **81.9%** in the first third of the fourth secret exam (Linux, 20 new causes); 98.98% in the third. Real Windows, the big test on three systems with 33 causes: **1,485 of 1,490 named causes right (99.7%)**, but 27% "not sure" or left alone (allowed: 20%) and 143 of 2,242 freezes not noticed. 25 people drawn by lot: none wrong of 236 |
+| Innocent programs blamed | 0 | 54 of 572 in the first third of the fourth secret exam (Linux); 3 of 750 in the third. Real Windows: **3 of 2,242 in the big test, so it is not passed**; 0 of 236 with people drawn by lot |
 | Processor use of its own process | under 0.1% of one core | 0 at rest, 0.04 to 0.09% while watching a busy computer |
 | Memory | under 10 MB, plus at most 32 MB of buffers | 2 to 3 MB, plus 24 MB of buffers |
 
-**A mistake we made:** when a program had just been opened, it said "memory ran short" although the program was only reading its own files. The first test with people drawn by lot showed it ([results](docs/RESULTS.md)). Since the repair 24 of 26 such freezes were answered rightly and none wrongly, and in the big run all 32 were right. But the repair made a new mistake, and the fourth exam found it: when memory really had been short a moment ago, we now blamed the frozen program. There is no download until every planted cause passes on real Windows.
+**A mistake we made:** when a program had just been opened, it said "memory ran short" although the program was only reading its own files. The first test with people drawn by lot showed it ([results](docs/RESULTS.md)). Since the repair 24 of 26 such freezes were answered rightly and none wrongly, and in the big run all 32 were right. But the repair made a new mistake, and the fourth exam found it: when memory really had been short a moment ago, we now blamed the frozen program (8 of 9 at first, 2 of 64 in the big test). There is no download until every planted cause passes on real Windows.
 
 What it does not notice yet: a late mouse, stutter in full-screen games, a slow boot. When the computer is very busy it still misses freezes.
 Every detail that has to be right, and where it stands: [checklist](docs/CHECKLIST.md).

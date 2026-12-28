@@ -318,3 +318,27 @@ Two machines froze in bursts by themselves, so the blocks say more than the sums
 
 ## 2026-12-28: five hours without a break
 Run: https://github.com/mxuende/hitchhound/actions/runs/52203468915 (started from a9b9442), Windows Server 2025 and Windows 11 on ARM, about seven freezes a minute under changing load. 4,005 freezes: 2,912 right, 1,091 "not sure" (27%), **0 wrong**, 2 without any answer. From the first to the last hour our own memory stayed the same (2.5 to 2.6 MB and 2.9 to 2.9 MB), as did handles, threads and processor time. Nothing was left behind. The slowest answer took 5.9 s. The causes are ones we had planned, and few in kind; this test is about lasting, not about new causes.
+
+## 2026-12-28: the gate, first try: not passed
+Version 2195e48 on three systems, 33 planted causes, 6 machines with 2 rounds each: Windows Server 2025 (https://github.com/mxuende/hitchhound/actions/runs/52287242351), Windows Server 2022 (https://github.com/mxuende/hitchhound/actions/runs/52287358009), Windows 11 on ARM (https://github.com/mxuende/hitchhound/actions/runs/52287473703). This is the run that decides whether there is a download.
+
+| | Server 2025 | Server 2022 | ARM | all |
+| --- | --- | --- | --- | --- |
+| freezes that count | 783 | 691 | 768 | 2,242 |
+| right | 513 | 451 | 517 | 1,481 |
+| right kind, no name | 0 | 0 | 4 | 4 |
+| not sure | 204 | 168 | 173 | 545 |
+| left alone | 24 | 19 | 21 | 64 |
+| not noticed | 42 | 50 | 51 | 143 |
+| **wrong** | **0** | **3** | **2** | **5** |
+| void (the planted cause made no freeze) | 9 | 101 | 24 | 134 |
+
+* **Innocents blamed: 3, allowed are 0.** All on Server 2022: a hung window that got messages from another program all the time; we named the sender of the messages.
+* **"Itself" twice, wrongly,** on ARM: an old program got its memory back from the disk after another one had eaten it. The pages have no file name in the recording, and we took the reading for the program's own work.
+* When a cause was named it was right in 1,485 of 1,490 (99.7%). Programs that froze by their own doing: 285 of 285 said so, nobody else blamed.
+* **"Not sure" or left alone: 609 of 2,242 (27%), allowed are 20%.** Never answered: a folder on a silent computer (0 of 72), an old program after a shortage of memory (0 of 48), the same with the swap file (0 of 64). Hardly ever: a hung window that others ask questions (2 of 72).
+* **Not noticed: 143.** 51 of them are freezes of about 1.4 s while memory was short.
+* On Server 2022 three causes hardly froze anything (void), so they do not have the ten separate cases that we ask for; on ARM the two cold starts have nine.
+* The answers when memory is short came after 22 to 57 s, allowed are 2 s. The recording waits until memory is back.
+
+There is still nothing to download.
