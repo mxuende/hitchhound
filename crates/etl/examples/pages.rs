@@ -90,6 +90,9 @@ mod real {
 
     /// Every open file and its key: a recording of file names only, switched on and off again at once.
     fn names() -> (HashMap<u64, String>, String) {
+        names_with(0x100 | 0x200)
+    }
+    fn names_with(flags: u32) -> (HashMap<u64, String>, String) {
         // How long does anybody wait who opens a file meanwhile?
         let (done, longest) = (AtomicBool::new(false), AtomicU64::new(0));
         std::thread::scope(|s| {
@@ -103,8 +106,7 @@ mod real {
             std::thread::sleep(Duration::from_millis(20));
             longest.store(0, Relaxed);
             let t = Instant::now();
-            // Names come only if the disk is recorded too.
-            let rc = start(NAMES, "names.etl", 0x100 | 0x200 | 0x1000_0000);
+            let rc = start(NAMES, "names.etl", flags);
             let on = t.elapsed();
             let end = stop(NAMES);
             let took = t.elapsed();
@@ -112,15 +114,20 @@ mod real {
             let bytes = std::fs::read("names.etl").unwrap_or_default();
             let mut all = HashMap::new();
             let mut hooks: BTreeMap<u16, u32> = BTreeMap::new();
+            let mut swap_hooks = vec![];
             let _ = lagcam_etl::raw(&bytes, |e| {
                 if e.hook >> 8 == 4 && e.data.len() > 8 {
                     *hooks.entry(e.hook).or_default() += 1;
                     let text: Vec<u16> = e.data[8..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0).collect();
-                    all.insert(word(e.data, 0), String::from_utf16_lossy(&text));
+                    let name = String::from_utf16_lossy(&text);
+                    if is_swap(&name) {
+                        swap_hooks.push(e.hook);
+                    }
+                    all.insert(word(e.data, 0), name);
                 }
             });
             let note = format!(
-                "start {rc}, stop {end}: {:.1} ms on, {:.1} ms in all, {} KB, events {hooks:x?}, longest wait of somebody who asks about a file {:.1} ms",
+                "start {rc}, stop {end}: {:.1} ms on, {:.1} ms in all, {} KB, events {hooks:x?}, for swap files {swap_hooks:x?}, longest wait of somebody who asks about a file {:.1} ms",
                 on.as_secs_f64() * 1e3,
                 took.as_secs_f64() * 1e3,
                 bytes.len() >> 10,
@@ -331,8 +338,18 @@ mod real {
         }
         let rounds: u32 = args.first().and_then(|a| a.parse().ok()).unwrap_or(3);
         println!("memory in MB [all, free, promised at most]: {:?}", free_mb());
-        let (first, note) = names();
-        println!("names: {note}");
+        for (what, flags) in [
+            ("disk, names, no configuration", 0x1000_0300),
+            ("names", 0x200),
+            ("disk, names", 0x300),
+            ("disk, names, page reads", 0x2300),
+            ("names, files opened", 0x0200_0200),
+            ("names, all about files", 0x0600_0300),
+        ] {
+            let (all, note) = names_with(flags);
+            println!("names with [{what}]: {} files, {} to swap to; {note}", all.len(), all.values().filter(|n| is_swap(n)).count());
+        }
+        let (first, _) = names();
         let swap = |all: &HashMap<u64, String>| {
             let mut v: Vec<(u64, String)> = all.iter().filter(|x| is_swap(x.1)).map(|x| (*x.0, x.1.clone())).collect();
             v.sort();
@@ -342,8 +359,10 @@ mod real {
         println!("files to swap to: {before:x?}\n");
         println!("{:<34} page reads: pagefile.sys / swapfile.sys / other file / no name / no key", "");
         let mut wrong = 0;
-        for round in 0..rounds {
-            for what in ["own", "mapped", "copied", "own, by eating", "programs start", "own, large files"] {
+        // Eating comes last: what others lose then they fetch back later.
+        let healthy = ["own, large files", "programs start", "own", "mapped", "copied"].map(|w| (0..rounds).map(move |r| (r, w)));
+        for (round, what) in healthy.into_iter().flatten().chain((0..rounds).map(|r| (r, "own, by eating"))) {
+            {
                 memory_list(3);
                 memory_list(4);
                 let mut victim = (what != "programs start").then(|| Other::new(what));
@@ -359,7 +378,7 @@ mod real {
                     }
                     None => String::new(),
                 };
-                let rc = start(PAGES, "pages.etl", 1 | 2 | 0x100 | 0x2000 | 0x1000_0000);
+                let rc = start(PAGES, "pages.etl", 1 | 2 | 0x100 | 0x200 | 0x2000 | 0x1000_0000);
                 let took = match &mut victim {
                     Some(v) => v.does("back")[0].clone(),
                     None => {
@@ -371,7 +390,16 @@ mod real {
                     }
                 };
                 let end = stop(PAGES);
-                let (now, _) = names(); // while the program still lives, or its file has no name any more
+                let (mut now, _) = names(); // while the program still lives, or its file has no name any more
+                let asked = now.values().filter(|n| is_swap(n)).count();
+                now.extend(first.iter().filter(|f| is_swap(f.1)).map(|f| (*f.0, f.1.clone())));
+                let mut told: BTreeMap<u16, u32> = BTreeMap::new();
+                let _ = lagcam_etl::raw(&std::fs::read("pages.etl").unwrap_or_default(), |e| {
+                    let text: Vec<u16> = e.data.get(8..).unwrap_or(&[]).chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0).collect();
+                    if e.hook >> 8 == 4 && is_swap(&String::from_utf16_lossy(&text)) {
+                        *told.entry(e.hook).or_default() += 1;
+                    }
+                });
                 let (faults, reads, young, lost) = seen();
                 let inside = |f: &&Fault| f.tid as u64 == tid && (base..base + len).contains(&f.address);
                 let even = |f: &&Fault| (f.address - base) & 4096 == 0;
@@ -395,6 +423,9 @@ mod real {
                 let kb = mine.iter().map(|f| f.bytes as u64).sum::<u64>() >> 10;
                 let of_swap: u32 = reads.iter().filter(|r| now.get(r.0).is_some_and(|n| is_swap(n))).map(|r| r.1).sum();
                 println!("    {took} ms, {kb} KB of {} read in; everybody else {elsewhere:?}; reads of the disk {} of them of the swap file {of_swap}; {away}; start {rc} stop {end} lost {lost}", len >> 10, reads.values().sum::<u32>());
+                let mut keys: BTreeMap<u64, u32> = BTreeMap::new();
+                mine.iter().for_each(|f| *keys.entry(f.key).or_default() += 1);
+                println!("    asked again: {asked} swap files; told in the recording itself {told:x?}; keys of its pages {:x?}", keys.iter().take(3).collect::<Vec<_>>());
                 if swap(&now) != before {
                     println!("    the key has changed: {:x?}", swap(&now));
                 }
