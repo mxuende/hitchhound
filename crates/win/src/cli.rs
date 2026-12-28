@@ -68,6 +68,7 @@ pub fn run(args: &[String]) -> Result<Vec<String>, String> {
         "squeeze" => alone().and_then(|_m| cost::squeeze(rest)),
         "hold" => alone().and_then(|_m| cost::hold(rest)),
         "readback" => alone().and_then(|_m| cost::readback(rest)),
+        "gently" => alone().and_then(|_m| cost::gently(rest)),
         "squeeze-part" => cost::squeeze_part(rest),
         "slowdown" => alone().and_then(|_m| cost::slow(rest)),
         "cost" => cost::cost(rest),

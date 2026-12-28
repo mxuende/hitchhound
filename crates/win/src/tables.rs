@@ -1,5 +1,5 @@
 //! Who is who right now. The ring has long overwritten Windows' own start-up list, so we ask when we need it.
-use crate::logic::{alive, born, file_name, held, Note};
+use crate::logic::{alive, born, file_name, figures, held, Note};
 use crate::sys::{freq, last_error, now_file_time, open_process, privilege, process_path, qpc, why};
 use lagcam_core::model::Process;
 use lagcam_etl::{Driver, Known};
@@ -87,14 +87,14 @@ pub fn known(until: u64) -> Known {
 }
 
 /// The memory of all programs now. With names it takes a little longer; they are only needed when we look.
-pub fn memory(with_names: bool) -> (Note, Vec<(u32, String)>) {
+pub fn memory(with_names: bool, tids: &[u32]) -> (Note, Vec<(u32, String)>) {
     let b = system_info(5);
     let mut p: PERFORMANCE_INFORMATION = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32;
     let ok = unsafe { K32GetPerformanceInfo(&mut p, size) } != 0;
     let used = if ok { p.CommitTotal as u64 * p.PageSize as u64 } else { 0 };
     let names = with_names.then(|| alive(&b, b.as_ptr() as u64, u64::MAX, 0).processes.into_iter().map(|(pid, name, _)| (pid, name)).collect());
-    (Note { qpc: qpc(), used, list: held(&b) }, names.unwrap_or_default())
+    (Note { qpc: qpc(), used, list: held(&b), figures: figures(&b, tids) }, names.unwrap_or_default())
 }
 
 /// Where the program `pid` stands in the answer of SystemProcessInformation: process id at 80, its parent at 88, threads at 4,

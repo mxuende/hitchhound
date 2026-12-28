@@ -743,6 +743,48 @@ pub struct Note {
     /// Memory promised to everybody, programs and Windows itself, in bytes.
     pub used: u64,
     pub list: Vec<Held>,
+    pub figures: Figures,
+}
+
+/// Only for our log, to see what they tell: per program what it has in memory, the most it ever had, and how often a page was missing
+/// (bytes, bytes, count); per thread that we asked for the time it worked in Windows and in the program, in ms.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Figures {
+    pub programs: Vec<(u32, [u64; 3])>,
+    pub threads: Vec<(u32, [u64; 2])>,
+}
+
+/// From the answer of SystemProcessInformation, see `alive`: missing pages at 128, the most at 136, now at 144. Thread: kernel time
+/// at 0, user time at 8.
+pub fn figures(b: &[u8], tids: &[u32]) -> Figures {
+    let (u4, u8_) = (|i| u32::from_le_bytes(part(b, i)), |i| u64::from_le_bytes(part(b, i)));
+    let (mut f, mut i) = (Figures::default(), 0);
+    while i + 256 <= b.len() {
+        f.programs.push((u8_(i + 80) as u32, [u8_(i + 144), u8_(i + 136), u4(i + 128) as u64]));
+        for t in (0..u4(i + 4) as usize).map(|t| i + 256 + 80 * t).take_while(|t| t + 80 <= b.len()) {
+            let tid = u8_(t + 48) as u32;
+            if tid != 0 && tids.contains(&tid) {
+                f.threads.push((tid, [u8_(t) / 10_000, u8_(t + 8) / 10_000]));
+            }
+        }
+        match u4(i) as usize {
+            0 => break,
+            n => i += n,
+        }
+    }
+    f
+}
+
+/// One frozen program before and after, for the log: from the last note before the freeze and from the one right after it.
+pub fn figures_text(pid: u32, tid: u32, before: Option<(&Figures, u64)>, after: &Figures) -> String {
+    let program = |f: &Figures| f.programs.iter().find(|p| p.0 == pid).map(|p| p.1);
+    let thread = |f: &Figures| f.threads.iter().find(|t| t.0 == tid).map(|t| t.1);
+    let mb = |p: Option<[u64; 3]>| p.map_or("null".into(), |p| format!("{:?}", [p[0] >> 20, p[1] >> 20]));
+    let two = [before.map(|b| b.0), Some(after)];
+    let faults = two.map(|f| f.and_then(program).map_or("null".into(), |p| p[2].to_string())).join(",");
+    let times = two.map(|f| f.and_then(thread).map_or("null".into(), |t| format!("{t:?}"))).join(",");
+    let age = before.map_or("null".into(), |b| b.1.to_string());
+    format!("\"before_mb\":{},\"after_mb\":{},\"faults\":[{faults}],\"thread_kernel_user_ms\":[{times}],\"age_ms\":{age}", mb(two[0].and_then(program)), mb(program(after)))
 }
 
 /// From the answer of SystemProcessInformation, see `alive`.
@@ -905,6 +947,24 @@ mod tests {
         assert_eq!(born(&[(4, 10)], 50_000_000, 3_000, 1_000)[1], (4, 0));
         let k = Known { born: b, ..Known::default() };
         assert_eq!(known_read(&known_text(&k)), k);
+    }
+
+    #[test]
+    fn figures_of_the_frozen_program_are_read_and_told() {
+        // Two programs, the second with two threads, laid out as Windows does.
+        let mut b = vec![0u8; 256 + 256 + 160];
+        let mut put = |at: usize, v: u64| b[at..at + 8].copy_from_slice(&v.to_le_bytes());
+        for (at, v) in [(0, 256), (80, 4), (144, 1 << 20), (136, 2 << 20), (128, 7)] {
+            put(at, v);
+        }
+        for (at, v) in [(0, 2 << 32), (80, 9), (144, 50 << 20), (136, 80 << 20), (128, 1_234), (256 + 48, 91), (336, 30_000), (336 + 8, 150_000), (336 + 48, 92)] {
+            put(256 + at, v);
+        }
+        let f = figures(&b, &[92, 5]);
+        assert_eq!((f.programs.len(), f.programs[1], &f.threads[..]), (2, (9, [50 << 20, 80 << 20, 1_234]), &[(92, [3, 15])][..]));
+        assert_eq!(figures_text(9, 92, None, &f), "\"before_mb\":null,\"after_mb\":[50, 80],\"faults\":[null,1234],\"thread_kernel_user_ms\":[null,[3, 15]],\"age_ms\":null");
+        assert!(figures_text(8, 92, Some((&f, 40)), &f).starts_with("\"before_mb\":null,\"after_mb\":null,\"faults\":[null,null],\"thread_kernel_user_ms\":[[3, 15],[3, 15]],\"age_ms\":40"));
+        assert_eq!(figures(&b[..100], &[92]), Figures::default());
     }
 
     #[test]
@@ -1155,7 +1215,7 @@ mod tests {
     #[test]
     fn who_grew_is_seen_only_if_it_can_be() {
         const GB: u64 = 1 << 30;
-        let note = |s: u64, used: u64, list: &[Held]| Note { qpc: s * F, used, list: list.to_vec() };
+        let note = |s: u64, used: u64, list: &[Held]| Note { qpc: s * F, used, list: list.to_vec(), ..Note::default() };
         let notes = [note(100, 0, &[]), note(160, 0, &[])];
         let at = |s: u64| note_before(&notes, s * F, F).map(|n| n.qpc / F);
         assert_eq!([at(200), at(170), at(99), at(320)], [Some(160), Some(100), None, None]);

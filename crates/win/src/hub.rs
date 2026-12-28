@@ -629,7 +629,8 @@ impl Watch {
             return;
         }
         self.keep_room(); // costs nothing while it is there
-        self.notes.push(tables::memory(false).0);
+        let front: Vec<u32> = self.fronts.last().iter().map(|f| f.tid).collect();
+        self.notes.push(tables::memory(false, &front).0);
         self.notes.drain(..self.notes.len().saturating_sub(2));
         self.note_us = (qpc() - t) * 1_000_000 / freq();
     }
@@ -823,7 +824,13 @@ impl Watch {
     fn look(&mut self, found: Vec<Found>, what: &'static str) {
         crate::setup::sweep();
         let (started, until) = (qpc(), now_file_time());
-        let (memory, names) = tables::memory(true); // now, because whoever took it may soon be gone
+        let tids: Vec<u32> = found.iter().map(|f| f.tid).collect();
+        let (memory, names) = tables::memory(true, &tids); // now, because whoever took it may soon be gone
+        for f in found.iter().filter(|f| !f.desktop() && self.hub.cfg.log.is_some()) {
+            let before = self.notes.iter().filter(|n| n.qpc <= f.from).max_by_key(|n| n.qpc);
+            let text = figures_text(f.pid, f.tid, before.map(|n| (&n.figures, qpc_ms(f.from - n.qpc, freq()))), &memory.figures);
+            self.hub.cfg.log(&format!("{{\"t\":\"in memory\",\"tid\":{},\"from_qpc\":{},{text}}}", f.tid, f.from));
+        }
         let first = found.iter().map(|f| f.from).min().unwrap_or(0);
         let (now, total) = free_memory();
         let short = self.shortage.add(awake_clock_ms(), tables::written_out(), now, total);

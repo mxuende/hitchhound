@@ -71,7 +71,7 @@ fn parts(delays: &str) -> String {
         ("processor time of a thread", &|| { me.as_ref().and_then(thread_cpu_ms); }),
         ("anybody there", &|| { nobody_for_ms(); }),
         ("hand over the reports", &|| { control(delays, &mut props(), EVENT_TRACE_CONTROL_FLUSH); }),
-        ("list of programs", &|| { crate::tables::memory(false); }),
+        ("list of programs", &|| { crate::tables::memory(false, &[]); }),
     ];
     let mut text = vec![];
     for (name, f) in all {
@@ -484,6 +484,95 @@ pub fn squeeze_part(args: &[String]) -> Result<Vec<String>, String> {
     }
 }
 
+/// Does our saving hold up others who need the disk? A victim reads 64 KB somewhere on the disk again and again, past Windows' file
+/// cache. In turn: nothing, a save as always, a save by a thread whose requests come after those of all others. Alone and beside
+/// four others who read and write.
+pub fn gently(args: &[String]) -> Result<Vec<String>, String> {
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtSetInformationThread(thread: *mut std::ffi::c_void, class: i32, value: *const u32, len: u32) -> i32;
+    }
+    // ThreadIoPriority: 0 very low, 1 low, 2 normal.
+    let priority = |n: u32| unsafe { NtSetInformationThread(GetCurrentThread(), 22, &n, 4) };
+    let rounds: usize = option(args, "--rounds").and_then(|s| s.parse().ok()).unwrap_or(12);
+    let folder = crate::setup::Folder::new()?;
+    let big = folder.file("others");
+    std::fs::write(&big, vec![7u8; 1 << 30]).map_err(|e| e.to_string())?;
+    let s = Session::recorder(&names(false)[0], ring(cpus(), args))?;
+    let end = Arc::new(AtomicBool::new(false));
+    // Something to record, so that the memory is full: threads in pairs that wake each other.
+    for i in 0..cpus() as u64 {
+        let ((a, b), (c, d)) = (std::sync::mpsc::channel::<()>(), std::sync::mpsc::channel::<()>());
+        let end = end.clone();
+        std::thread::spawn(move || while !end.load(Relaxed) && a.send(()).is_ok() && d.recv().is_ok() { std::thread::sleep(Duration::from_micros(200 + i)) });
+        std::thread::spawn(move || while b.recv().is_ok() && c.send(()).is_ok() {});
+    }
+    type Times = Arc<Mutex<Vec<u64>>>;
+    // Reads, or also writes, `size` bytes at random places until told to stop, and says how many microseconds each took.
+    let worker = |seed: u64, size: usize, go: Arc<AtomicBool>, times: Times| {
+        let big = big.clone();
+        std::thread::spawn(move || {
+            let Ok(f) = std::fs::OpenOptions::new().read(true).write(true).custom_flags(FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH).open(big) else { return };
+            let mut room = vec![0u8; size + 4096];
+            let from = room.as_ptr().align_offset(4096);
+            let mut x = 88_172_645_463_325_252u64 + seed;
+            while go.load(Relaxed) {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                let (at, part, t) = ((x % 1023) << 20, &mut room[from..from + size], qpc());
+                let _ = if seed > 0 && x >> 40 & 1 == 0 { f.seek_write(part, at) } else { f.seek_read(part, at) };
+                if seed == 0 {
+                    times.lock().unwrap_or_else(|e| e.into_inner()).push((qpc() - t) * 1_000_000 / freq());
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        })
+    };
+    std::thread::sleep(Duration::from_secs(12));
+    for others in [0u64, 4] {
+        let (go, times) = (Arc::new(AtomicBool::new(true)), Times::default());
+        let threads: Vec<_> = (0..=others).map(|i| worker(i, if i == 0 { 64 << 10 } else { 1 << 20 }, go.clone(), times.clone())).collect();
+        std::thread::sleep(Duration::from_secs(2));
+        let ways = ["nothing", "as always", "after all others"];
+        let mut all = vec![[Vec::new(), Vec::new(), Vec::new()]; 3];
+        let mut said = 0;
+        for round in 0..rounds {
+            for k in 0..3 {
+                let which = (k + round) % 3;
+                let look = crate::setup::Folder::new()?;
+                times.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                let from = qpc();
+                if which > 0 {
+                    if which == 2 {
+                        said = priority(1);
+                    }
+                    let saved = s.save(&look.file("look.etl"));
+                    priority(2);
+                    saved.map_err(|e| e.text)?;
+                    all[which][0].push((qpc() - from) * 1_000 / freq());
+                }
+                std::thread::sleep(Duration::from_millis(2_500));
+                let mine = std::mem::take(&mut *times.lock().unwrap_or_else(|e| e.into_inner()));
+                all[which][1].push(mine.iter().max().unwrap_or(&0) / 1_000);
+                // A program that needs twenty such pieces one after the other: how long at worst?
+                all[which][2].push(mine.windows(20).map(|w| w.iter().sum::<u64>() / 1_000).max().unwrap_or(0));
+            }
+        }
+        go.store(false, Relaxed);
+        for t in threads {
+            let _ = t.join();
+        }
+        for (way, [save, one, twenty]) in ways.iter().zip(&mut all) {
+            [&mut *save, &mut *one, &mut *twenty].into_iter().for_each(|v| v.sort_unstable());
+            tell(format!("{{\"others\":{others},\"saving\":\"{way}\",\"windows_said\":{said},\"save_ms\":{save:?},\"longest_read_ms\":{one:?},\"twenty_reads_ms\":{twenty:?}}}"));
+        }
+    }
+    end.store(true, Relaxed);
+    std::thread::sleep(Duration::from_millis(300));
+    Ok(vec![])
+}
+
 /// How long does it take to read our own file back while the disk is full of other requests? In turn as one file and in parts at once,
 /// each time a fresh recording, because Windows may still have the last one in memory.
 pub fn readback(args: &[String]) -> Result<Vec<String>, String> {
@@ -625,7 +714,7 @@ fn squeeze_after(args: &[String], rounds: usize, mb: u64) -> Result<Vec<String>,
     let events = s.events().map_err(why)?;
     let ways = ["no look", "by the rule", "after 20 s"];
     for round in 0..rounds {
-        for k in 0..6 {
+        for k in 0..if args.iter().any(|a| a == "--ends") { 3 } else { 6 } {
             let (way, ends) = (ways[(k + round) % 3], k < 3);
             let mut shortage = crate::logic::Shortage::default();
             let mut short = |t: Instant| {
@@ -752,7 +841,7 @@ pub fn squeeze(args: &[String]) -> Result<Vec<String>, String> {
                 looks.push(qpc());
                 if plans[which].0 == HELD {
                     s.set_events(&[0; 8]).map_err(why)?;
-                    let kept = (crate::tables::memory(true), crate::logic::known_text(&crate::tables::known(now_file_time())));
+                    let kept = (crate::tables::memory(true, &[]), crate::logic::known_text(&crate::tables::known(now_file_time())));
                     std::hint::black_box(&kept);
                     held_ms.push((qpc() - looks[0]) * 1_000 / freq());
                     continue;

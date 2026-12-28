@@ -8,7 +8,7 @@ on:
       what:
         description: "all = the pass lines; parts = what real programs lose, and which event costs most; squeeze = what a look does when memory is short; squeeze-parts = which part of it; squeeze-after = may we look as soon as memory is back; hold = can a stopped recording be saved a minute later, and how long does reading it back take on a full disk"
         type: choice
-        options: [all, parts, squeeze, squeeze-parts, squeeze-after, hold]
+        options: [all, parts, squeeze, squeeze-parts, squeeze-after, hold, gently]
         default: all
       trial:
         description: "squeeze only: one machine and one round, to see that it works"
@@ -56,7 +56,7 @@ jobs:
           timeout 540 ./lagcam.exe slowdown --pairs 40 --run "del packed.7z 2>nul & 7z a -mmt4 -mx3 packed.7z many" || echo "ended with $?"
 
   hold:
-    if: inputs.what == 'hold'
+    if: inputs.what == 'hold' || inputs.what == 'gently'
     strategy:
       fail-fast: false
       matrix:
@@ -72,9 +72,14 @@ jobs:
         run: cargo build --release --locked --manifest-path crates/win/Cargo.toml && cp target/release/lagcam.exe .
       - name: Stop the recording, wait a minute, save it. Is everything still there?
         timeout-minutes: 5
+        if: inputs.what == 'hold'
         run: timeout 280 ./lagcam.exe hold || echo "ended with $?"
+      - name: Does our saving hold up others who need the disk?
+        if: inputs.what == 'gently'
+        timeout-minutes: 8
+        run: timeout 460 ./lagcam.exe gently || echo "ended with $?"
       - name: Read it back while the disk is full of other requests
-        if: always()
+        if: always() && inputs.what == 'hold'
         timeout-minutes: 6
         run: timeout 340 ./lagcam.exe readback || echo "ended with $?"
 
@@ -96,7 +101,7 @@ jobs:
         run: cargo build --release --locked --manifest-path crates/win/Cargo.toml && cp target/release/lagcam.exe .
       - name: Does a look cause the next freeze when memory is short?
         timeout-minutes: 42
-        run: timeout 2460 ./lagcam.exe squeeze ${{ inputs.what == 'squeeze-parts' && '--parts --rounds 10' || inputs.what == 'squeeze-after' && (inputs.trial && '--after --rounds 1' || '--after --rounds 5') || '--rounds 12' }} || echo "ended with $?"
+        run: timeout 2460 ./lagcam.exe squeeze ${{ inputs.what == 'squeeze-parts' && '--parts --rounds 10' || inputs.what == 'squeeze-after' && (inputs.trial && '--after --rounds 1' || '--after --ends --rounds 11') || '--rounds 12' }} || echo "ended with $?"
 
   cost:
     if: inputs.what == 'all'
