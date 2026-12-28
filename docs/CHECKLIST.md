@@ -38,10 +38,10 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 ## 3. Nobody feels it
 | Detail | State |
 | --- | --- |
-| Under 0.1% of one core | ✅ 0.0000% at rest, 0.038% to 0.090% while watching a fully busy computer, in five runs with 5 questions a second; why it is more than at first is being measured |
+| Under 0.1% of one core | ✅ 0.0000% at rest, 0.044% and 0.045% with everything always on, in the last two runs; up to 0.090% before, [why](WINDOWS.md#4-what-it-costs) |
 | At most 10 MB, plus at most 32 MB of buffers | ✅ 1.9 MB + 24 MB (same run), and 1.3 MB for the guard after the first freeze ([how](ETL.md)) |
 | No wake-ups when nobody uses the computer | ✅ 0 in 60 s, 6.5 minutes after the last input (same run); once 2, reason not found, since then the test says it |
-| Slows the computer by less than 1% | ❌ not proven: seven of ten planned runs gave -0.1%, 0.3%, 0.4%, 1.4%, 0.9%, 0.4% and 0.3%, together about 0.5%. A job that only hands over between threads loses 6% to 15% ([how](WINDOWS.md#4-what-it-costs)) |
+| Slows the computer by less than 1% | ✅ on average: 0.56%, 2 x standard error 0.28, over ten runs agreed beforehand, all counted; one of the ten was over the line (1.4%). A job that only hands over between threads loses 6% to 15% ([how](WINDOWS.md#4-what-it-costs)) |
 | Writes nothing to the disk | ✅ while all is well; ❌ a look into a freeze writes a temporary file of up to 24 MB and deletes it; Windows offers no way without a file ([why](WINDOWS.md#1-the-recorder)). For about 0.1 s others wait for the disk because of it, 0.5 s before ([numbers](WINDOWS.md#what-a-look-does-to-the-disk)) |
 | The same cost after an hour and after a day | ✅ flat after an hour on six machines ([run](https://github.com/mxuende/hitchhound/actions/runs/52170294041)); one version before it grew; ⬜ after a day |
 | Battery use on laptops | 👤 |
