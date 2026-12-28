@@ -545,7 +545,9 @@ fn world(seed: u64, cause: &str) -> Case {
         // a third of the work is a third of the time: that may well stay open
         c if times == 2 && c.contains("times as") => true,
         // pages of a library: thrown out before, or read for the first time?
-        "own files, nobody looked at the memory" => !s.trace.started.contains_key(&app),
+        "own files, nobody looked at the memory" if !s.trace.started.contains_key(&app) => true,
+        // It did without the disk for a second after its start: the same picture as pages that somebody took from it.
+        "own files, nobody looked at the memory" | "own files, plenty of memory" => s.trace.started.get(&app).is_some_and(|t| t.saturating_add(1_000 * MS) < t0),
         "memory thrown out before, without a swap file" => true,
         // orders that find the helper busy and want no answer leave no trace at all
         c if c.starts_with("others") && c.ends_with("without answers") => true,

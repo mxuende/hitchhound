@@ -1323,6 +1323,26 @@ fn asked_by_us(us: &str, wait: Off, work: f64) -> Verdict {
 }
 
 #[test]
+fn whatever_we_waited_for_did_not_freeze_the_window_we_asked() {
+    // app.exe waits for a window from 1000 on. At 1900 we ask it something, and its answer from elsewhere comes in the same moment, so
+    // that the recording shows only us. back.exe had woken us; it may be all that woke us since 1000, or we slept.
+    for by_back in [true, false] {
+        let mut d = Draw::new(4);
+        let (app, back, we) = (d.program("app.exe"), d.program("back.exe"), d.program("lagcam.exe"));
+        d.driver(3, 1.0, 1.1, "storport.sys").run(2, we, 900.0, 900.5, if by_back { WAIT } else { SLEEP }).run(3, back, 901.0, 902.0, SLEEP);
+        d.interrupt(999.9, app).run(0, app, 1000.0, 1000.5, Off::Wait(Why::Window));
+        if by_back {
+            d.woken_by(1899.6, back, Waker::Timer).run(3, back, 1899.7, 1899.9, SLEEP).wake(1899.8, we, back);
+        } else {
+            d.woken_by(1899.8, we, Waker::Timer);
+        }
+        d.run(2, we, 1899.9, 1900.2, WAIT).wake(1900.1, app, we).run(0, app, 1900.2, 1905.0, WAIT);
+        let v = d.ask(app, 1000.5, 1901.0);
+        assert!(v.sure == Unsure && !matches!(v.culprit, Culprit::Program { .. }), "{by_back} {v:#?}");
+    }
+}
+
+#[test]
 fn our_own_question_ends_no_wait() {
     for wait in [WAIT, REPLY, Off::Wait(Why::Window)] {
         let v = asked_by_us("lagcam.exe", wait, 0.06);
@@ -1541,6 +1561,65 @@ fn a_ration_of_processor_time_is_not_blamed_on_the_neighbour() {
     }
 }
 
+/// Two processors, `n` threads of busy.exe on each, all as important as app.exe, which is ready from 101 on. They take turns of
+/// `slice` ms, and app.exe comes after `turns` turns. `interrupted`: something more important takes the processor for a moment, twice
+/// in every turn.
+fn takes_turns(n: usize, slice: f64, turns: usize, interrupted: bool) -> Verdict {
+    let mut d = Draw::new(2);
+    let (app, busy, urgent) = (d.program("app.exe"), d.program("busy.exe"), d.program("urgent.exe"));
+    d.driver(1, 1.0, 1.1, "storport.sys");
+    for i in 0..8 {
+        d.run(i % 2, app, 10.0 * i as f64, 10.0 * i as f64 + 1.0, SLEEP);
+    }
+    d.interrupt(100.0, app).run(0, app, 100.0, 101.0, READY);
+    let end = 101.0 + slice * turns as f64;
+    for cpu in 0..2 {
+        let threads: Vec<Tid> = (0..n).map(|_| d.thread(busy)).collect();
+        for th in &threads {
+            d.interrupt(100.5, *th);
+        }
+        for i in 0..turns + 1 {
+            let (t, th) = (101.0 + slice * i as f64 + if cpu == 0 && i == turns { 5.0 } else { 0.0 }, threads[i % n]);
+            if interrupted {
+                let part = slice / 3.0;
+                for k in 0..3 {
+                    let x = t + part * k as f64;
+                    d.run(cpu, th, if k == 0 { x } else { x + 0.2 }, x + part, READY);
+                    if k < 2 {
+                        d.interrupt(x + part - 0.05, urgent);
+                        d.prio = 15;
+                        d.run(cpu, urgent, x + part, x + part + 0.2, SLEEP);
+                        d.prio = 8;
+                    }
+                }
+            } else {
+                d.run(cpu, th, t, t + slice, READY);
+            }
+        }
+    }
+    d.run(0, app, end, end + 5.0, WAIT);
+    d.ask(app, 100.0, end + 2.0)
+}
+
+#[test]
+fn whoever_is_overtaken_by_equals_was_held_back_by_the_system() {
+    // The computer is full, and the system does not let app.exe run although its turn has come: a ration that is used up. (Seven
+    // wrong answers of the fourth exam: a compiler that happened to run at the same time was named.)
+    for (n, slice, turns) in [(2, 4.0, 25), (2, 20.0, 9), (3, 10.0, 10), (1, 30.0, 6), (5, 3.0, 33)] {
+        for interrupted in [false, true] {
+            let v = takes_turns(n, slice, turns, interrupted);
+            // (a single thread that goes on and on: nobody can tell that from one very long turn)
+            assert!(v.sure == Unsure || n == 1, "{n} {slice} {turns} {interrupted} {v:#?}");
+        }
+    }
+    // everybody had one turn, then came app.exe: they did it, all together
+    for (n, slice, turns) in [(6, 30.0, 6), (10, 15.0, 10), (4, 100.0, 4)] {
+        for interrupted in [false, true] {
+            expect(&takes_turns(n, slice, turns, interrupted), "busy.exe", How::TookProcessor, Certain);
+        }
+    }
+}
+
 #[test]
 fn an_old_program_that_fetches_its_pages_again_is_never_itself_to_blame() {
     // It sat idle since before the recording, or was started 20 s ago; now somebody uses it, and its pages are gone. Memory was
@@ -1603,6 +1682,33 @@ fn a_start_is_no_excuse_when_memory_is_proven_short() {
     assert_eq!(start("C:\\app\\app.exe", 60).sure, Unsure);
     // with plenty of memory a start is a start
     expect(&start("C:\\Windows\\System32\\shell32.dll", 9000), "itself", How::OwnWait, Likely);
+}
+
+#[test]
+fn a_start_reads_without_a_break() {
+    // started at 1000, read its files for a while, then nothing for `quiet` ms; then its pages come from the disk (again?)
+    let start = |quiet: f64, free: Option<u64>| {
+        let mut d = Draw::new(4);
+        let (app, old) = (d.program("app.exe"), d.program("old.exe"));
+        let pid = d.trace.threads[&app].pid;
+        d.trace.started.insert(pid, ms(1000.0));
+        d.driver(3, 1.0, 1.1, "storport.sys").run(3, old, 0.0, 1.0, SLEEP).loads(0, app, 1001.0, 100, 5.0, "C:\\app\\app.exe").run(0, app, 1601.0, 1602.0, SLEEP);
+        let t = 1602.0 + quiet;
+        d.interrupt(t - 0.1, app).loads(0, app, t, 30, 5.0, "C:\\app\\app.exe").run(0, app, t + 180.0, t + 181.0, WAIT);
+        if let Some(f) = free {
+            d.free(f, 16_384);
+        }
+        d.ask(app, t, t + 181.0)
+    };
+    for free in [None, Some(9000)] {
+        for quiet in [2.0, 300.0] {
+            expect(&start(quiet, free), "itself", How::OwnWait, Likely);
+        }
+        // it had been running well for a while: somebody may have taken its pages (six wrong answers of the fourth exam)
+        for quiet in [1500.0, 3000.0] {
+            assert_eq!(start(quiet, free).sure, Unsure, "{quiet} {free:?}");
+        }
+    }
 }
 
 /// helper.exe has a doorman for each customer and a single worker with a queue. It needs 4 ms for each job. app.exe asks six
@@ -1840,6 +1946,138 @@ fn the_mouse_answers_no_question_wherever_it_comes_from() {
     println!("hung.exe named in {named} of 108");
     // (the rest is "not sure": it may have waited for its own timer first and for hung.exe only then)
     assert!(named >= 24, "{named} of 108");
+}
+
+/// app.exe waits from 1000 for the window of hung.exe, which hangs until 2100. Another program comes at `first` and sends app.exe
+/// something every 40 to 120 ms, the last time `rest` ms before the end. What it sends costs app.exe `work` ms now and then.
+/// `extra`: 1: dwm.exe wakes it once as well, and app.exe had told it something; 2: the recording misses one of the wake-ups;
+/// 3: app.exe loses its processor once; 4: the answer comes a moment after the last visit, when app.exe is already woken. (Three wrong answers of the first gate run looked like this.)
+fn somebody_comes_back(seed: u64, first: f64, rest: f64, work: f64, extra: u32) -> Verdict {
+    let window = Off::Wait(Why::Window);
+    let mut d = Draw::new(4);
+    let (app, hung, back, dwm) = (d.program("app.exe"), d.program("hung.exe"), d.program("back.exe"), d.program("dwm.exe"));
+    d.driver(3, 1.0, 1.1, "storport.sys").run(1, hung, 0.0, 990.0, SLEEP);
+    d.interrupt(999.9, app).run(0, app, 1000.0, 1000.5, window);
+    let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut random = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 32) as f64 / 4_294_967_296.0
+    };
+    let mut times = vec![first];
+    let last = 2100.0 - rest;
+    while times[times.len() - 1] + 120.0 < last {
+        times.push(times[times.len() - 1] + 40.0 + 80.0 * random());
+    }
+    if last > first + 5.0 {
+        times.push(last);
+    }
+    let odd = (random() * times.len() as f64) as usize;
+    for (n, t) in times.iter().copied().enumerate() {
+        d.woken_by(t, back, Waker::Timer).run(2, back, t + 0.05, t + 0.2, SLEEP);
+        if !(n == odd && extra == 2) {
+            d.wake(t + 0.1, app, back);
+        }
+        let busy = if random() < 0.4 { work } else { 0.1 };
+        if n == odd && extra == 3 {
+            d.run(0, app, t + 0.25, t + 0.3, Off::Runnable).run(0, dwm, t + 0.3, t + 0.4, SLEEP).run(0, app, t + 0.4, t + 0.5 + busy.min(rest / 4.0), window);
+        } else {
+            d.run(0, app, t + 0.25, t + 0.25 + busy.min(rest / 4.0), window);
+        }
+        if n == odd && extra == 1 && rest > 8.0 {
+            d.wake(t + 0.3, dwm, app).run(3, dwm, t + 0.4, t + 5.5, WAIT).wake(t + 5.4, app, dwm).run(0, app, t + 5.6, t + 5.8, window);
+        }
+    }
+    d.woken_by(2100.0, hung, Waker::Timer).run(1, hung, 2100.1, 2100.5, SLEEP);
+    if extra == 4 {
+        d.woken_by(2100.05, back, Waker::Timer).run(2, back, 2100.1, 2100.35, SLEEP).wake(2100.25, app, back);
+    } else {
+        d.wake(2100.3, app, hung);
+    }
+    d.run(0, app, 2100.6, 2106.0, WAIT);
+    d.ask(app, 1000.5, 2101.0)
+}
+
+#[test]
+fn whoever_comes_back_in_the_middle_is_not_to_blame() {
+    let (mut wrong, mut named, mut all) = (vec![], 0, 0);
+    for seed in 0..12 {
+        for first in [1070.0, 1300.0, 1750.0, 1940.0, 2075.0] {
+            for rest in [0.6, 5.0, 13.0, 18.0, 78.0, 1015.0] {
+                for work in [0.1, 2.5, 4.0] {
+                    for extra in 0..5 {
+                        let v = somebody_comes_back(seed, first, rest, work, extra);
+                        all += 1;
+                        named += (v.sure > Unsure) as u32;
+                        if v.sure > Unsure && name(&v.culprit) != "hung.exe" {
+                            wrong.push(format!("{seed} {first} {rest} {work} {extra} {:?} {:?}", v.culprit, v.sure));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("hung.exe named in {} of {all}, wrong {}", named - wrong.len() as u32, wrong.len());
+    assert!(wrong.is_empty(), "{} of {all} wrong, such as {:#?}", wrong.len(), &wrong[..wrong.len().min(8)]);
+}
+
+#[test]
+fn the_next_windows_it_asks_do_not_excuse_the_one_that_hung() {
+    // app.exe tells every window something, one after the other. hung.exe was at work, so the question left no trace; the others
+    // answer at once.
+    let window = Off::Wait(Why::Window);
+    for others in [0, 1, 6] {
+        let mut d = Draw::new(4);
+        let (app, hung) = (d.program("app.exe"), d.program("hung.exe"));
+        let more: Vec<Tid> = (0..others).map(|i| d.program(&format!("window{i}.exe"))).collect();
+        d.driver(3, 1.0, 1.1, "storport.sys").run(1, hung, 0.0, 1700.0, SLEEP).interrupt(999.9, app).run(0, app, 1000.0, 1000.5, window).wake(1699.9, app, hung);
+        let mut t = 1700.0;
+        for w in more {
+            d.run(0, app, t, t + 0.3, window).wake(t + 0.2, w, app).run(2, w, t + 0.4, t + 6.4, WAIT).wake(t + 6.3, app, w);
+            t += 6.5;
+        }
+        d.run(0, app, t, t + 5.0, WAIT);
+        expect(&d.ask(app, 1000.5, t + 1.0), "hung.exe", How::SlowAnswer, Certain);
+    }
+}
+
+/// An old program is used again and fetches `pages` pages; each costs `disk` ms of waiting and `work` ms of computing. After that it
+/// computes `alone` ms for itself. `started`: when it was started.
+fn fetches_and_computes(pages: usize, disk: f64, work: f64, alone: f64, started: Option<f64>) -> Verdict {
+    let mut d = Draw::new(4);
+    let (app, old) = (d.program("app.exe"), d.program("old.exe"));
+    let pid = d.trace.threads[&app].pid;
+    if let Some(t) = started {
+        d.trace.started.insert(pid, ms(t));
+    }
+    d.driver(3, 1.0, 1.1, "storport.sys").run(3, old, 0.0, 1.0, SLEEP).interrupt(20_999.9, app);
+    let mut t = 21_000.0;
+    for _ in 0..pages {
+        d.run(0, app, t, t + work, Off::Wait(Why::PageIn)).disk(app, t + work, t + work + disk, 4);
+        d.fault(app, t + work, t + work + disk, None).interrupt(t + work + disk, app);
+        t += work + disk;
+    }
+    d.run(0, app, t, t + 1.0 + alone, WAIT).run(3, old, t + 5.0 + alone, t + 6.0 + alone, SLEEP).free(14_212, 16_374);
+    d.ask(app, 21_000.0, t + 1.0 + alone)
+}
+
+#[test]
+fn computing_with_pages_that_had_to_be_fetched_back_is_not_its_own_doing() {
+    // (two wrong answers of the first gate run: more than half of the time went into computing, the rest into waiting for 1,949 pages)
+    for (disk, work) in [(0.2, 0.23), (0.19, 0.17), (0.1, 0.3), (0.05, 0.3), (0.3, 0.1)] {
+        for alone in [0.0, 100.0, 400.0] {
+            for started in [None, Some(0.0)] {
+                let v = fetches_and_computes(1949, disk, work, alone, started);
+                assert!(v.sure == Unsure || memory(&v), "{disk} {work} {alone} {started:?} {v:#?}");
+            }
+        }
+    }
+    // a few pages explain nothing, and a program that has just started reads its own for the first time
+    for (pages, started) in [(0, None), (35, None), (150, None), (1949, Some(20_900.0))] {
+        let v = fetches_and_computes(pages, 0.2, 0.2, 900.0, started);
+        assert!(v.culprit == Culprit::Itself && v.sure >= Likely, "{pages} {v:#?}");
+    }
 }
 
 /// For 300 ms app.exe reads `mine` KB in every request, and other.exe `theirs`; `n` and `m` requests of them are open all the time.

@@ -168,6 +168,8 @@ enum Held {
     No,
     /// one did nothing
     Idle,
+    /// its own one was given to equals who had just had their turn, or came later
+    Overtaken,
     /// all of them worked for somebody less important at the same time
     Everywhere,
     /// somebody less important was given one meanwhile, or had it for longer than any slice
@@ -201,6 +203,8 @@ pub struct Blame<'a> {
     /// Who clearly took most of the memory lately.
     grower: Option<Prog>,
     swapping: Map<Prog, bool>,
+    /// Which of the programs that were started a moment ago have been reading their files ever since?
+    starting: std::cell::RefCell<Map<Pid, bool>>,
     pub steps: Vec<Step>,
     child: Map<(usize, Actor, How), usize>,
     /// Thread that did the most in a step, to name a process.
@@ -254,7 +258,7 @@ impl<'a> Blame<'a> {
             to,
             paging_programs: None,
             grower: crate::biggest(ix.trace, 0).and_then(|n| ix.programs.iter().position(|p| p.name.eq_ignore_ascii_case(&n))).map(|p| p as Prog),
-            swapping: Map::default(),
+            swapping: Map::default(), starting: Default::default(),
             steps: vec![Step { up: 0, who: Actor::Prog(me), how: How::Unknown, own: 0.0, guess: 0.0, soft: 0.0 }],
             child: Map::default(),
             hands: Map::default(),
@@ -565,11 +569,16 @@ impl<'a> Blame<'a> {
         Some(if passed_on || self.poke(th, k) == Some(true) { Real { by: end.by, from, to: end.t, sure: false } } else { Real { by: here.by, from, to: here.t, sure: false } })
     }
 
+    /// Is `by` a part of Hitchhound, and `th` is not?
+    fn only_we(&self, th: Th, by: Th) -> bool {
+        by < SPECIAL && self.ours.contains(&self.ix.prog(by)) && self.ix.prog(by) != self.ix.prog(th)
+    }
+
     /// The window `th` waited for another one from `from` on, and at `tw` we asked it whether it still answers. That ends no wait,
     /// even if it had more to do then than to answer us (it works off whatever has come in). Who ended it later?
     fn goes_on_after_ours(&self, th: Th, by: Th, from: Ns, tw: Ns) -> Option<Real> {
         let ix = self.ix;
-        if by >= SPECIAL || !self.ours.contains(&ix.prog(by)) || ix.prog(by) == ix.prog(th) {
+        if !self.only_we(th, by) {
             return None;
         }
         let me = &ix.threads[th as usize];
@@ -706,7 +715,8 @@ impl<'a> Blame<'a> {
     #[allow(clippy::too_many_arguments)]
     fn waiting(&mut self, th: Th, why: Why, by: Th, g0: Ns, tw: Ns, a: Ns, b: Ns, at: usize, q: Quest) {
         let was = self.guessing;
-        self.guessing |= why == Why::Window && self.still_waits_for_another(th, by, tw);
+        let usual = why == Why::Window && by < SPECIAL && self.usually_asks(th, by);
+        self.guessing |= why == Why::Window && self.may_not_be_the_answer(th, by, usual, g0, tw);
         self.waited(th, why, by, g0, tw, a, b, at, q);
         self.guessing = was;
     }
@@ -723,6 +733,10 @@ impl<'a> Blame<'a> {
         if why == Why::Quota || why == Why::Lock && by >= SPECIAL {
             // The system rations its processor time: nobody else robbed it. And only a thread hands over a lock: here the clock
             // let it look again, and it is not known who has it.
+            return self.lost_track(at, len(a, b));
+        }
+        // Our own question ends no wait, and whatever we waited for has nothing to do with it. For whom it waited is not known then.
+        if why == Why::Window && self.only_we(th, by) {
             return self.lost_track(at, len(a, b));
         }
         // the closer look saw it wait inside the part of Windows that fetches files from other computers
@@ -1101,7 +1115,7 @@ impl<'a> Blame<'a> {
         let asked = last.and_then(|r| {
             let n = w.partition_point(|w| ix.wakes[*w as usize].t <= r.b);
             let x = ix.wakes[w[n.checked_sub(1)?] as usize];
-            (x.t >= r.a && r.b.saturating_sub(x.t) < 5 * MS && x.target != q.asker && x.target != th).then_some(x.target)
+            (x.t >= r.a && r.b.saturating_sub(x.t) < 5 * MS && x.target != q.asker && x.target != th && !self.only_we(th, x.target)).then_some(x.target)
         });
         let was = std::mem::replace(&mut self.guessing, Doubt::here());
         match asked {
@@ -1130,45 +1144,72 @@ impl<'a> Blame<'a> {
     }
 
     /// `by` ended a wait of the window thread `th` for another window at `tw`. Every message that is sent to `th` ends it too, and
-    /// then `th` waits on for the answer. So if it went on waiting for a window during the stall, and somebody else ended that,
-    /// was `by` the one that was asked, or did it only send something? It was asked if `th` visibly asked the other one only
-    /// afterwards. (That `th` had turned to `by` before proves nothing: that may have been a note, or an answer.)
-    fn still_waits_for_another(&self, th: Th, by: Th, tw: Ns) -> bool {
+    /// then `th` waits on for the answer. Was `by` the one that was asked, or did it only send something? Either `th` visibly
+    /// asked it, or often does (then somebody else must have ended a noticeable part of the waiting afterwards to cast a doubt), or it is the
+    /// only one that woke `th` from there on, and did so once: an answer comes once, whoever comes again is on a visit.
+    /// (That `th` had turned to `by` earlier proves nothing: that may have been a note, or an answer.)
+    fn may_not_be_the_answer(&self, th: Th, by: Th, usual: bool, g0: Ns, tw: Ns) -> bool {
         let ix = self.ix;
         let me = &ix.threads[th as usize];
         let run = |k: usize| me.runs.get(k).map(|r| ix.runs[*r as usize]);
-        // whom did it wake in this run, and who had woken it for that?
-        let told = |r: Run, p: Prog| {
-            let n = me.wakes.partition_point(|w| ix.wakes[*w as usize].t < r.a);
-            me.wakes[n..].iter().map(|w| ix.wakes[*w as usize]).take_while(|w| w.t <= r.b).any(|w| ix.prog(w.target) == p)
-        };
         let woken = |k: usize| run(k).and_then(|r| { let p = run(k.checked_sub(1)?)?; self.woken(th, p.b, r.a, p.a) });
         let of = |w: Option<Wake>| w.filter(|w| w.by < SPECIAL).map(|w| ix.prog(w.by));
-        let first = me.runs.partition_point(|r| ix.runs[*r as usize].b <= tw);
+        // Whom did it turn to of its own accord in run `k`, and then wait? (What it tells the one that has just woken it is an answer.)
+        let told = |k: usize, since: Ns| {
+            let (r, guest) = (run(k), of(woken(k)));
+            let n = r.map_or(me.wakes.len(), |r| me.wakes.partition_point(|w| ix.wakes[*w as usize].t < r.a.max(since)));
+            me.wakes[n..].iter().map(|w| ix.wakes[*w as usize]).take_while(move |w| r.is_some_and(|r| w.t <= r.b)).map(|w| ix.prog(w.target)).filter(move |p| Some(*p) != guest)
+        };
         let p = if by < SPECIAL { Some(ix.prog(by)) } else { None };
-        let much = (2e6f64).max(0.02 * len(self.from, self.to));
+        let first = me.runs.partition_point(|r| ix.runs[*r as usize].b <= tw);
+        let began = me.runs.partition_point(|r| ix.runs[*r as usize].b < g0);
+        // from the run in which the waiting began to the one that `by` started
+        let (mut asked, mut visits) = (usual, 0);
+        for k in (began..first).rev().take(2_000) {
+            let Some(r) = run(k) else { break };
+            asked |= p.is_some() && told(k, r.b.saturating_sub(MS / 2)).any(|x| Some(x) == p);
+            visits += (k > began && p.is_some() && of(woken(k)) == p) as u32;
+        }
+        // (and before that, as long as it did nothing but wait for a window)
+        for k in (0..=began).rev().take(2_000) {
+            let (Some(r), Some(before)) = (run(k), k.checked_sub(1).and_then(run)) else { break };
+            asked |= p.is_some() && told(k, r.b.saturating_sub(MS / 2)).any(|x| Some(x) == p);
+            if r.b <= self.from.saturating_add(MS / 5) || !matches!(before.end, End::Ready | End::Wait(Why::Window)) {
+                break;
+            }
+            visits += (before.end != End::Ready && p.is_some() && of(woken(k)) == p) as u32;
+        }
+        if !asked && visits > 0 {
+            return true;
+        }
+        let much = if asked { (2e6f64).max(0.02 * len(self.from, self.to)) } else { 0.0 };
+        let mut open: Vec<Prog> = vec![];
         let mut more = 0.0;
         for k in (first..me.runs.len()).take(2_000) {
             let (Some(r), Some(next)) = (run(k), run(k + 1)) else { break };
             if r.b >= self.to {
                 break;
             }
+            open.extend(told(k, 0));
             let waited = len(r.b, next.a.min(self.to));
             match r.end {
                 End::Wait(Why::Window) => {}
                 End::Wait(_) if waited > 2e6 => break,
                 _ => continue,
             }
-            let Some(end) = woken(k + 1) else { break };
-            let other = of(Some(end)).filter(|x| Some(*x) != p && !self.ours.contains(x));
-            if other.is_some_and(|x| told(r, x) && of(woken(k)) != Some(x)) {
-                return false; // a new question
+            let end = woken(k + 1);
+            let other = of(end);
+            if other.is_some_and(|x| self.ours.contains(&x)) || asked && other.is_some() && other == p {
+                continue;
             }
-            if end.by >= SPECIAL || other.is_some() {
-                more += waited;
-                if more >= much {
-                    return true;
-                }
+            // the answer to a new question
+            if let Some(n) = other.and_then(|x| open.iter().position(|o| *o == x)) {
+                open.swap_remove(n);
+                continue;
+            }
+            more += waited;
+            if more > 0.0 && more >= much {
+                return true;
             }
         }
         false
@@ -1253,6 +1294,7 @@ impl<'a> Blame<'a> {
         match self.held_back(th, before, after, home, a, b) {
             Held::No => {}
             Held::Idle => self.guessing |= true,
+            Held::Overtaken => self.guessing |= true,
             Held::Everywhere => self.guessing |= true,
             Held::Chosen => self.guessing |= true,
             Held::GoesOn => self.guessing |= true,
@@ -1333,6 +1375,8 @@ impl<'a> Blame<'a> {
             Held::Idle
         } else if sum(gaps(cpus.clone().flat_map(|c| taken(c, &|_| true)).collect())) > much {
             Held::Everywhere
+        } else if len(a, b) >= 10e6 && self.overtaken(th, prio, home, a, b) > 0.5 * len(a, b) {
+            Held::Overtaken
         } else if any(&|r| r.a > a || r.b.min(b).saturating_sub(a) > SLICE) {
             Held::Chosen
         } else if any(&|_| true) {
@@ -1340,6 +1384,29 @@ impl<'a> Blame<'a> {
         } else {
             Held::No
         }
+    }
+
+    /// How long did `home` work from `a` to `b` for threads that should have come after `th`? Equals take turns: `th` stood in the
+    /// queue since `a`, so everybody else gets one turn before it. Whoever comes again, or joined the queue only later, has
+    /// overtaken it, and then it was no longer in the queue.
+    fn overtaken(&self, th: Th, prio: i16, home: usize, a: Ns, b: Ns) -> f64 {
+        let ix = self.ix;
+        let (mut seen, mut last, mut late, mut all) = (vec![], NOBODY, false, 0.0);
+        for r in ix.on_cpu(home, a, b).filter(|r| ix.sort(r.th) != Sort::Idle && r.th != th && !ix.less_important(prio, r.prio)) {
+            let (x, me) = (len(r.a.max(a), r.b.min(b)), &ix.threads[r.th as usize]);
+            // (somebody more important only interrupted this turn)
+            if r.th == last {
+                all += if late { x } else { 0.0 };
+                continue;
+            }
+            let k = me.runs.partition_point(|q| ix.runs[*q as usize].a < r.a);
+            let since = k.checked_sub(1).map(|k| ix.runs[me.runs[k] as usize]).map_or(0, |p| if p.end == End::Ready { p.b } else { self.woken(r.th, p.b, r.a, p.a).map_or(0, |w| w.t) });
+            late = seen.contains(&r.th) || r.a > a && since > a;
+            all += if late { x } else { 0.0 };
+            seen.push(r.th);
+            last = r.th;
+        }
+        all
     }
 
     /// Has `th` always run on this one processor, although it changed places often enough to notice?
@@ -2731,9 +2798,41 @@ impl<'a> Blame<'a> {
         self.ix.trace.started.get(&self.ix.threads[th as usize].pid).is_some_and(|t| *t > 0 && *t < self.to && t.saturating_add(5_000 * MS) > self.from)
     }
 
+    /// Did the frozen program have to fetch many pages from the disk that it may have had in memory before? Then waiting for them is
+    /// only a part of it: every page costs it work as well, and none of that is proof against it.
+    pub fn fetches_back(&self) -> bool {
+        let ix = self.ix;
+        let mut lost = 0.0;
+        for t in ix.programs[self.me as usize].threads.iter().filter(|t| !self.first_time(**t)) {
+            lost += ix.threads[*t as usize].faults.iter().filter(|f| f.1 > self.from && f.0 < self.to).map(|f| len(f.0.max(self.from), f.1.min(self.to)) + 0.25e6).sum::<f64>();
+        }
+        lost > 0.1 * len(self.from, self.to)
+    }
+
     /// Do the pages that `th` reads come from the disk because its program needs them for the first time?
+    /// A start reads without a break. Whoever did without the disk for a while after it was started already had what it needs.
     fn first_time(&self, th: Th) -> bool {
-        self.just_started(th) && self.grower.is_none() && self.short() != Some(true)
+        const BREAK: Ns = 1_000 * MS;
+        if !self.just_started(th) || self.grower.is_some() || self.short() == Some(true) {
+            return false;
+        }
+        let ix = self.ix;
+        let pid = ix.threads[th as usize].pid;
+        if let Some(known) = self.starting.borrow().get(&pid) {
+            return *known;
+        }
+        let all = &ix.programs[ix.prog(th) as usize].threads;
+        let mut reads: Vec<(Ns, Ns)> = all.iter().map(|t| &ix.threads[*t as usize]).filter(|t| t.pid == pid).flat_map(|t| &t.faults).filter(|f| f.0 < self.from).map(|f| (f.0, f.1)).collect();
+        reads.sort_unstable();
+        reads.push((self.from, self.from));
+        let mut at = ix.trace.started.get(&pid).copied().unwrap_or(0).max(ix.start);
+        let known = reads.iter().all(|(x, y)| {
+            let near = *x <= at.saturating_add(BREAK);
+            at = at.max(*y);
+            near
+        });
+        self.starting.borrow_mut().insert(pid, known);
+        known
     }
 
     /// Were most of the pages that `p` waited for during the stall read back from swap space?

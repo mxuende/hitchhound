@@ -506,6 +506,23 @@ fn who_took_the_memory_is_told_only_if_it_is_clear() {
     assert_eq!(eater(&[("one.exe", 1, u64::MAX >> 28, Some(0)), ("two.exe", 3, u64::MAX >> 28, Some(0))]), None);
 }
 
+#[test]
+fn a_little_growth_took_nobodys_memory() {
+    // app.exe gets its pages back out of the page file. scan.exe took 246 MB, or 5 GB, of 16 GB; plenty is free again, or a sixth, or hardly any
+    let gb = 1u64 << 30;
+    for free in [14_900, 2_700, 60] {
+        for (took, named) in [(gb * 246 / 1024, None), (gb, None), (5 * gb, Some("scan.exe".to_string()))] {
+            let mut d = Draw::new(4);
+            let (app, scan) = (d.program("app.exe"), d.program("scan.exe"));
+            d.driver(3, 1.0, 1.1, "storport.sys").run(3, scan, 0.0, 1.0, SLEEP).loads(0, app, 1000.0, 45, 5.0, "C:\\pagefile.sys").run(0, app, 1270.0, 1271.0, WAIT).free(free, 16_384);
+            let mut t = d.trace();
+            t.memory = vec![MemoryUse { pid: 1, name: "scan.exe".into(), now: took + gb / 20, before: Some(gb / 20) }, MemoryUse { pid: 2, name: "app.exe".into(), now: gb, before: Some(gb) }];
+            let v = lagcam_core::explain(&t, &Stall { victim: app, from: ms(1000.0), to: ms(1270.5) });
+            assert_eq!(v.culprit, Culprit::Memory { biggest: named }, "{free} {took} {v:#?}");
+        }
+    }
+}
+
 /// Memory is short. The one who took it is thrown out itself and keeps the disk busy, Windows writes pages away, and app.exe
 /// waits for its pages behind them. Nothing in a Windows recording names the swap file.
 fn shortage(free: u64, eater: &str, grew: bool, eater_pages: bool) -> Verdict {

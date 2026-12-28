@@ -71,7 +71,8 @@ fn is_ours(name: &str) -> bool {
 }
 
 /// Memory was short: who took most of it lately? Only if one program clearly did, all its processes together: more than half
-/// of all growth, and at least a tenth of what all programs use. One that has always been large is not the reason.
+/// of all growth, and at least a tenth of what all programs use and of what the computer has. One that has always been large is not
+/// the reason, and a virus scanner that took 250 MB of 16 GB is none either.
 fn biggest(trace: &Trace, us: Pid) -> Option<String> {
     if trace.memory.iter().all(|m| m.before.is_none()) {
         return None; // nobody took a note before
@@ -86,7 +87,8 @@ fn biggest(trace: &Trace, us: Pid) -> Option<String> {
     let grew = |e: &(&str, u64, u64, bool)| u128::from(e.1.saturating_sub(e.2));
     let growth: u128 = all.values().map(grew).sum();
     let used: u128 = all.values().map(|e| u128::from(e.1)).sum();
-    all.values().find(|e| !e.3 && !e.0.is_empty() && 2 * grew(e) > growth && 10 * grew(e) >= used && used > 0).map(|e| e.0.to_string())
+    let has = trace.free.map_or(0, |f| u128::from(f.1));
+    all.values().find(|e| !e.3 && 10 * grew(e) >= has && !e.0.is_empty() && 2 * grew(e) > growth && 10 * grew(e) >= used && used > 0).map(|e| e.0.to_string())
 }
 
 fn with_biggest(mut v: Verdict, trace: &Trace, us: Pid) -> Verdict {
@@ -218,6 +220,11 @@ fn judge(ix: &Index, b: &Blame, victim: Th, nobody: Verdict, stall: &Stall, note
     }
     if ix.trace.lost > 0 || torn >= 2 || !covered || ix.sort(victim) != Sort::User || chain.is_empty() {
         sure = Sure::Unsure;
+    }
+    // pages that somebody may have taken from it: whatever it computed besides, that is no proof against the frozen program
+    if who == Actor::Prog(me) && b.fetches_back() {
+        sure = Sure::Unsure;
+        let _ = write!(notes, "; fetches pages back");
     }
     Verdict { culprit: culprit(ix, b, who, me), how: b.steps[best].how, sure, chain, shares: listed, took: nobody.took }
 }
