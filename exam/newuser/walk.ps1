@@ -79,6 +79,12 @@ function Click($h, $button) {
   [U]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); [U]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
   $script:clicks++; return $true
 }
+# Puts the window of the program that freezes in front, as somebody who works in it does: a click on its title.
+function UseIt {
+  Start-Sleep 2; [void][U]::SetCursorPos(250, 64); Start-Sleep -Milliseconds 150
+  [U]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); [U]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 500
+  Say "in front: $([U]::All() | Where-Object { ($_ -split '\|')[0] -eq [string][U]::GetForegroundWindow() })"
+}
 function Ours { [U]::FindWindowW($script:class, [NullString]::Value) }
 function Quit { [void][U]::PostMessageW((Ours), 16, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 4 } # as Quit in the menu does
 function Pending { @((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').PendingFileRenameOperations | Where-Object { $_ -match 'hitchhound' }) }
@@ -113,7 +119,8 @@ function Walk($name, $file, $expect) {
   $script:clicks = 1; $script:warned = 0; $box = $null; $hidden = 0
   $script:was = @(); if ($file -is [scriptblock]) { & $file } else { DoubleClick $file }; $before = @($script:was); $t = Get-Date
   while (((Get-Date) - $t).TotalSeconds -lt 60) {
-    $w = News $before | Where-Object { $_ -notmatch '\|System Properties' -and $_ -match '\|#32770\||SmartScreen|Windows protected|Security Warning|\|Shell_Dialog' -and ($_ -notmatch 'SmartScreen|Windows protected' -or (Words ([IntPtr][int64]($_ -split '\|')[0])) -match 'More info|Run anyway') } | Select-Object -First 1
+    # Windows may have made the window of its warning long before, unseen: then it is not a new one.
+    $w = @(News $before) + @([U]::All() | Where-Object { $_ -match 'SmartScreen|Windows protected' }) | Where-Object { $_ -notmatch '\|System Properties' -and $_ -match '\|#32770\||SmartScreen|Windows protected|Security Warning|\|Shell_Dialog' -and ($_ -notmatch 'SmartScreen|Windows protected' -or (Words ([IntPtr][int64]($_ -split '\|')[0])) -match 'More info|Run anyway') } | Select-Object -First 1
     if ($w) {
       Start-Sleep -Milliseconds 700
       $h = [IntPtr][int64]($w -split '\|')[0]; $words = Words $h
@@ -175,7 +182,7 @@ Check 'start-menu' ($to -eq $installed) "target=$to"
 
 Say 'STEP a program freezes for 3 s'
 $before = [U]::All()
-$f = Start-Process $Freeze -ArgumentList '--ms', '3000', '--every', '15000', '--count', '1', '--input' -PassThru
+$f = Start-Process $Freeze -ArgumentList '--ms', '3000', '--every', '15000', '--count', '1', '--input' -PassThru; UseIt
 $t = Get-Date; $note = $null
 while (((Get-Date) - $t).TotalSeconds -lt 60 -and !$note) { $note = News $before | Where-Object { $_ -match '\|Hitchhound[^|\\]*\|' -or ($_ -match '\|[^|]*Note[^|]*\|') } | Select-Object -First 1; Start-Sleep -Milliseconds 200 }
 $quiet = 0; [void][U]::SHQueryUserNotificationState([ref]$quiet) # 6: Windows keeps the first hour of a new account quiet, and so do we; 5: notes are welcome
@@ -190,7 +197,7 @@ if (!$note -and $quiet -eq 6) {
   # Windows keeps the first hour of a new account quiet, and so do we. Three hours later by its clock:
   Stop-Service w32time -Force -ErrorAction SilentlyContinue; Set-Date (Get-Date).AddHours(3) | Out-Null; Start-Sleep 5
   [void][U]::SHQueryUserNotificationState([ref]$quiet); $before = [U]::All()
-  $f = Start-Process $Freeze -ArgumentList '--ms', '3000', '--every', '15000', '--count', '1', '--input' -PassThru
+  $f = Start-Process $Freeze -ArgumentList '--ms', '3000', '--every', '15000', '--count', '1', '--input' -PassThru; UseIt
   $note = Await $before 'HitchhoundNote' 60
   Start-Sleep 1; Picture 'note-by-itself'
   if ($note) { Say "STEP the note by itself: $(Words $note.h)" }
@@ -298,7 +305,7 @@ $one = Start-Process $Exe -ArgumentList 'watch', '--log', 'C:\walk\one.jsonl', '
 Start-Sleep 6
 As-System 'walk two' 'C:\walk\Hitchhound.exe' 'watch --log C:\walk\two.jsonl --seconds 40 --always'
 Start-Sleep 14
-$f = Start-Process $Freeze -ArgumentList '--ms', '1500', '--count', '3', '--every', '5000', '--input' -PassThru
+$f = Start-Process $Freeze -ArgumentList '--ms', '1500', '--count', '3', '--every', '5000', '--input' -PassThru; UseIt
 [void]$one.WaitForExit(60000); Start-Sleep 2; Stop-Process $f -Force -ErrorAction SilentlyContinue
 $heard = @(Get-Content C:\walk\one.jsonl | Where-Object { $_ -match '"by":"win32k"' }).Count
 $right = @(Get-Content C:\walk\one.jsonl | Where-Object { $_ -match '"by":"win32k"' -and $_ -match '"culprit":"itself"' }).Count

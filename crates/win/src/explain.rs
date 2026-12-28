@@ -254,14 +254,16 @@ pub fn everybody_stopped(l: &Look, a: &Asked) -> bool {
 }
 
 /// What is in a recording, for `check` and for people.
-/// Pages that had to come from the disk during a freeze: from Windows' page file, from other files, from we do not know where.
-pub fn page_reads(t: &Trace, from: Ns, to: Ns) -> [u64; 3] {
-    let mut n = [0; 3];
+/// Pages that had to come from the disk during a freeze: from Windows' page file, from other files, from we do not know where, and
+/// from swapfile.sys, where Windows keeps its own apps that are asleep: that alone is no sign of too little memory.
+pub fn page_reads(t: &Trace, from: Ns, to: Ns) -> [u64; 4] {
+    let mut n = [0; 4];
     for e in t.events.iter().filter(|e| (from..=to).contains(&e.t)) {
         if let Kind::HardFault { file, .. } = e.kind {
             let name = file.and_then(|f| t.strings.get(f as usize)).map(|f| f.rsplit('\\').next().unwrap_or(f).to_lowercase());
             n[match name.as_deref() {
-                Some("pagefile.sys" | "swapfile.sys") => 0,
+                Some("pagefile.sys") => 0,
+                Some("swapfile.sys") => 3,
                 Some(_) => 1,
                 None => 2,
             }] += 1;
@@ -334,9 +336,9 @@ mod tests {
     #[test]
     fn page_reads_are_sorted_by_where_they_came_from() {
         let read = |ms: u64, file| Event { t: ms * 1_000_000, kind: Kind::HardFault { tid: 1, took: 5, file } };
-        let mut t = trace(vec![read(1, Some(0)), read(5, Some(0)), read(6, Some(1)), read(7, None), read(8, Some(9)), read(30, Some(1))]);
-        t.strings = vec!["C:\\PageFile.sys".into(), "C:\\a\\pagefile.sys.dll".into()];
-        assert_eq!(page_reads(&t, 4_000_000, 10_000_000), [1, 1, 2]);
+        let mut t = trace(vec![read(1, Some(0)), read(5, Some(0)), read(6, Some(1)), read(7, None), read(8, Some(9)), read(9, Some(2)), read(30, Some(1))]);
+        t.strings = vec!["C:\\PageFile.sys".into(), "C:\\a\\pagefile.sys.dll".into(), "C:\\swapfile.sys".into()];
+        assert_eq!(page_reads(&t, 4_000_000, 10_000_000), [1, 1, 2, 1]);
     }
 
     /// Processor 1 is quiet and still has its old events, processor 0 lost everything before 5 s.

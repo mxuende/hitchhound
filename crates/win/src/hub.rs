@@ -21,6 +21,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::Input::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -275,6 +276,10 @@ impl Hub {
     fn push(&self, f: Found) {
         QUEUE.lock().unwrap_or_else(|e| e.into_inner()).push(f);
     }
+    /// Paused, or the screen belongs to somebody else.
+    fn resting(&self) -> bool {
+        self.paused() || self.s.switched.load(Relaxed)
+    }
     pub fn paused(&self) -> bool {
         self.s.paused.load(Relaxed)
     }
@@ -282,13 +287,19 @@ impl Hub {
     /// Messages of the hidden window that belong to us. Some(result) = handled.
     pub fn message(&self, hwnd: HWND, msg: u32, w: WPARAM) -> Option<LRESULT> {
         match msg {
-            // We never look at what was typed or moved: the message itself is the news. One is enough.
+            // We never look at what was typed or moved: the message itself is the news, and when it was written. One is enough.
             WM_INPUT => {
+                let late = late_ms(unsafe { GetMessageTime() } as u32, unsafe { GetTickCount() });
+                urgent(false);
                 arm(hwnd, false);
+                if let Some(late) = late.filter(|_| self.cfg.heartbeat && !self.resting()) {
+                    self.push(late_heartbeat(late));
+                }
                 unsafe { SetEvent(self.s.wake.0) };
                 None // DefWindowProc must clean up
             }
             WM_ARM => {
+                urgent(true);
                 arm(hwnd, true);
                 if input_ago_ms() < 500 {
                     unsafe { SetEvent(self.s.wake.0) }; // somebody came back while we were arming
@@ -302,6 +313,30 @@ impl Hub {
             }
             _ => None,
         }
+    }
+}
+
+/// While this thread waits for somebody to come back it stands as far in front as the heartbeat does otherwise.
+fn urgent(on: bool) {
+    unsafe { SetThreadPriority(GetCurrentThread(), if on { THREAD_PRIORITY_HIGHEST } else { THREAD_PRIORITY_NORMAL }) };
+}
+
+/// This thread wanted to run and could not for so long, until now.
+fn late_heartbeat(late: u64) -> Found {
+    let to = qpc();
+    Found {
+        pid: unsafe { GetCurrentProcessId() },
+        tid: unsafe { GetCurrentThreadId() },
+        from: to.saturating_sub(ms_qpc(late, freq())),
+        to,
+        by: By::Heartbeat,
+        front: true,
+        name: String::new(),
+        raw: String::new(),
+        asker: 0,
+        starting: false,
+        again: false,
+        own_ms: 0,
     }
 }
 
@@ -431,6 +466,7 @@ impl Watch {
                 self.enter(timer.0);
             }
         }
+        self.give_up_all("stopped before we could look");
     }
 
     fn enter(&mut self, timer: HANDLE) {
@@ -456,9 +492,9 @@ impl Watch {
     }
 
     fn follow_pause(&mut self) {
-        match (self.hub.paused() || self.hub.s.switched.load(Relaxed), self.sessions.is_some()) {
+        match (self.hub.resting(), self.sessions.is_some()) {
             (true, true) => {
-                self.give_up_held();
+                self.give_up_all("paused before we could look");
                 (self.closer, self.looking) = (None, 0);
                 self.sessions = None;
             }
@@ -560,21 +596,7 @@ impl Watch {
             self.flush();
         }
         if late >= MIN_MS && self.hub.cfg.heartbeat {
-            let to = qpc();
-            self.hub.push(Found {
-                pid: unsafe { GetCurrentProcessId() },
-                tid: unsafe { GetCurrentThreadId() },
-                from: to - ms_qpc(late, freq()),
-                to,
-                by: By::Heartbeat,
-                front: true,
-                name: String::new(),
-                raw: String::new(),
-                asker: 0,
-                starting: false,
-                again: false,
-                own_ms: 0,
-            });
+            self.hub.push(late_heartbeat(late));
         }
         self.beats += 1;
         if self.beats % 2 == 0 {
@@ -686,6 +708,9 @@ impl Watch {
     fn consider(&mut self) {
         self.asked = 0;
         let all = std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|e| e.into_inner()));
+        if self.hub.resting() {
+            return; // a question from before the pause was answered now, or an old message came
+        }
         let keep = self.felt_ones(all);
         self.wait(keep);
         self.proceed();
@@ -744,7 +769,11 @@ impl Watch {
             // What ended before is in the recording that waits, though it was reported only now.
             let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting).into_iter().partition(|f| f.to <= h.at && f.by != By::Heartbeat);
             self.waiting = rest;
-            self.waiting.extend(queue(&mut h.found, mine));
+            if !mine.is_empty() {
+                let mine = promised(self.hwnd, mine);
+                self.hub.cfg.log(&format!("{{\"t\":\"held too\",\"found\":[{}]}}", found_list(&mine)));
+                self.waiting.extend(queue(&mut h.found, mine));
+            }
         }
         let Some(longest) = self.waiting.iter().map(|f| f.ms(freq())).max() else { return };
         let first = self.waiting.iter().map(|f| f.to).min().unwrap_or(0);
@@ -797,7 +826,9 @@ impl Watch {
         if short && !self.limits.off && self.hub.cfg.fake.is_none() && self.sessions.as_ref().is_some_and(|s| s.rec.set_events(&[0; 8]).is_ok()) {
             let (at, since) = (qpc(), awake_clock_ms());
             let names = known_text(&tables::known(until)); // later some of them may be gone
-            self.hub.cfg.log(&format!("{{\"t\":\"held\",\"qpc\":{at},\"took_us\":{}}}", (qpc() - started) * 1_000_000 / freq()));
+            let took = (qpc() - started) * 1_000_000 / freq();
+            let found = promised(self.hwnd, found);
+            self.hub.cfg.log(&format!("{{\"t\":\"held\",\"qpc\":{at},\"took_us\":{took},\"found\":[{}]}}", found_list(&found)));
             self.limits.burden(since, 0, true);
             if let Some(c) = &self.closer {
                 c.over();
@@ -828,10 +859,21 @@ impl Watch {
         }
     }
 
-    /// The recording that waits is gone or will not be saved any more. The history says that there was a freeze.
+    /// We stop here. Nothing that was seen may disappear without a word.
+    fn give_up_all(&mut self, why: &str) {
+        self.give_up_held();
+        let new = std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|e| e.into_inner()));
+        let new = self.felt_ones(new);
+        self.wait(new);
+        self.asked = 0;
+        self.second = None;
+        std::mem::take(&mut self.waiting).iter().for_each(|f| self.skip(f, why));
+    }
+
+    /// The recording that waits is gone or will not be saved any more. The history says so already.
     fn give_up_held(&mut self) {
         if let Some(h) = self.held.take() {
-            self.spare(&h.found, NO_MEMORY);
+            h.found.iter().for_each(|f| self.skip(f, NO_MEMORY));
         }
     }
 
@@ -890,7 +932,7 @@ impl Watch {
             let before = hub.cfg.log.is_some().then(own_memory_kb);
             give_back();
             if let Some(b) = before {
-                hub.cfg.log(&format!("{{\"t\":\"own memory\",\"kb\":{b:?},\"after\":{:?}}}", own_memory_kb()));
+                hub.cfg.log(&format!("{{\"t\":\"own memory\",\"kb\":{b:?},\"after\":{:?},\"handles\":{}}}", own_memory_kb(), own_handles()));
             }
             trim();
         });
@@ -1044,6 +1086,18 @@ fn spared(f: &Found, why: &str) -> Option<Fresh> {
     (!f.desktop() && hiccup.unrecorded.spared()).then_some(Fresh { hiccup, starting: f.starting, again: f.again })
 }
 
+/// These have to wait for their answer. The history says at once that they were seen and not looked into, and why: whatever happens
+/// until then, they do not disappear. The answer takes the place of that.
+fn promised(hwnd: isize, mut found: Vec<Found>) -> Vec<Found> {
+    tell(hwnd, found.iter().filter_map(|f| spared(f, NO_MEMORY)).collect());
+    found.iter_mut().filter(|f| !f.desktop()).for_each(|f| f.again = true);
+    found
+}
+
+fn found_list(found: &[Found]) -> String {
+    found.iter().map(|f| format!("{{{}}}", found_json(f))).collect::<Vec<_>>().join(",")
+}
+
 fn tell(hwnd: isize, fresh: Vec<Fresh>) {
     if !fresh.is_empty() {
         FRESH.lock().unwrap_or_else(|e| e.into_inner()).extend(fresh);
@@ -1065,7 +1119,7 @@ fn ask(hub: Hub) {
         let mut pid = 0;
         let w = unsafe { GetForegroundWindow() };
         let tid = unsafe { GetWindowThreadProcessId(w, &mut pid) };
-        if tid == 0 {
+        if tid == 0 || hub.resting() {
             continue;
         }
         if timed.as_ref().is_none_or(|t| t.0 != tid) {

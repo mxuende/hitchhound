@@ -35,7 +35,7 @@ fn main() {
         let class = wide("FreezeOnPurpose");
         let c = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: GetModuleHandleW(null()), lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
         RegisterClassW(&c);
-        let w = CreateWindowExW(0, class.as_ptr(), class.as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 50, 50, 400, 300, null_mut(), null_mut(), c.hInstance, null());
+        let w = CreateWindowExW(WS_EX_TOPMOST, class.as_ptr(), class.as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 50, 50, 400, 300, null_mut(), null_mut(), c.hInstance, null());
         SetForegroundWindow(w);
         SetTimer(w, 1, 16, None);
         let mut next = Instant::now() + Duration::from_millis(every);

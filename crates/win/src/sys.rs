@@ -297,6 +297,13 @@ pub fn open_process(pid: u32, access: u32) -> Option<Handle> {
     (!h.is_null()).then_some(Handle(h))
 }
 
+/// How many handles we hold.
+pub fn own_handles() -> u32 {
+    let mut n = 0;
+    unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut n) };
+    n
+}
+
 /// KB of our own memory: all of it, what the heap holds, and what of that is in use.
 pub fn own_memory_kb() -> [u64; 3] {
     unsafe {

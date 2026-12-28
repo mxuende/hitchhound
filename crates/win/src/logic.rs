@@ -2,7 +2,7 @@
 //! and the text formats of the command line. Tested on any system.
 use lagcam_core::model::{Culprit, How, Link, MemoryUse, Process, Sure, Verdict};
 use lagcam_etl::{Driver, Known};
-use lagcam_face::{Hiccup, NO_MEMORY, SLOW_DISK, TOO_OFTEN, WOKE_UP};
+use lagcam_face::{Hiccup, Unrecorded, NO_MEMORY, SLOW_DISK, TOO_OFTEN, WOKE_UP};
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write;
 
@@ -231,8 +231,17 @@ pub fn without_recording(f: &Found, freq: u64) -> Verdict {
 }
 
 /// A freeze that was looked at while it still went on is looked at again at its end. The new answer takes the place
-/// of the old one. False = nothing to replace.
+/// of the old one. So does the answer to a freeze that had to wait for it: until then the history says that it was seen, not looked
+/// into. False = nothing to replace.
 pub fn replace(history: &mut [Hiccup], new: &Hiccup) -> bool {
+    // Several freezes of one program may wait for their answers, within one second: each answer belongs to the one of its length.
+    let waits = |h: &&mut Hiccup| h.unrecorded == Unrecorded::Memory && h.victim == new.victim && h.at.abs_diff(new.at) <= 1;
+    if new.unrecorded != Unrecorded::Memory {
+        if let Some(h) = history.iter_mut().rev().take(64).filter(waits).min_by_key(|h| h.verdict.took.abs_diff(new.verdict.took)) {
+            *h = new.clone();
+            return true;
+        }
+    }
     let from = new.at - (new.verdict.took / 1_000_000_000) as i64 - 1;
     match history.iter_mut().rev().find(|h| h.victim == new.victim && (from..=new.at).contains(&h.at)) {
         Some(h) if new.verdict.took >= h.verdict.took => {
@@ -296,6 +305,14 @@ pub fn patience(found: &[Found]) -> u32 {
     } else {
         1
     }
+}
+
+/// While nobody is there we only wait for the first message about the mouse or the keyboard. Windows writes on it when that
+/// happened. If it reaches us much later, no processor was free for us until then, though we asked to be served first: a freeze
+/// in which somebody came back. `written`, `now`: Windows' clock in ms, which starts again after 49 days.
+pub fn late_ms(written: u32, now: u32) -> Option<u64> {
+    let late = now.wrapping_sub(written) as u64;
+    (500..60_000).contains(&late).then_some(late) // more, or "in the future": a message from before a sleep
 }
 
 /// Why there is no look now.
@@ -378,13 +395,15 @@ pub struct Shortage {
 /// 2 MB a second.
 const WRITTEN_A_SECOND: u64 = 500;
 const SHORTAGE_SPAN_MS: u64 = 10_000;
+/// The pages of the last 10 s are counted together, which already bridges the gaps between them.
+const AFTER_WRITING_MS: u64 = 2_000;
 
 impl Shortage {
     /// Is it time to count again?
     pub fn due(&self, now_ms: u64) -> bool {
         self.seen.back().is_none_or(|s| now_ms >= s.0 + 1_000)
     }
-    /// Is memory short, or was it within the last 10 s?
+    /// Is memory short, or was it just now?
     pub fn add(&mut self, now_ms: u64, written: u32, free: u64, total: u64) -> bool {
         self.seen.retain(|s| s.0 + SHORTAGE_SPAN_MS > now_ms);
         self.seen.push_back((now_ms, written));
@@ -392,8 +411,13 @@ impl Shortage {
         let much = written.wrapping_sub(before) as u64 * 1_000 > WRITTEN_A_SECOND * (now_ms - at).max(1_000);
         // Without a paging file nothing can be written out. Then there is only the amount, and it must be nearly nothing: on real
         // computers with 0.5 to 2 GB left most freezes had other causes.
-        if much || free < (total / 64).max(128 << 20) && total > 0 {
-            self.until = now_ms + SHORTAGE_SPAN_MS;
+        let little = free < (total / 64).max(128 << 20) && total > 0;
+        // Whoever took it all has just ended: Windows was still writing a moment ago, but there is plenty now.
+        if free > total / 4 && total > 0 {
+            self.seen.drain(..self.seen.len() - 1);
+            self.until = 0;
+        } else if little || much {
+            self.until = self.until.max(now_ms + if little { SHORTAGE_SPAN_MS } else { AFTER_WRITING_MS });
         }
         self.short(now_ms)
     }
@@ -882,6 +906,12 @@ mod tests {
     }
 
     #[test]
+    fn a_message_that_comes_late_shows_a_freeze() {
+        assert_eq!([late_ms(1_000, 1_016), late_ms(1_000, 1_499), late_ms(1_000, 1_500), late_ms(u32::MAX - 999, 1_000)], [None, None, Some(500), Some(2_000)]);
+        assert_eq!([late_ms(1_000, 990), late_ms(1_000, 61_000)], [None, None], "nonsense, or the computer slept");
+    }
+
+    #[test]
     fn memory_is_short_when_pages_are_written_out() {
         const GB: u64 = 1 << 30;
         let mut m = Shortage::default();
@@ -891,15 +921,20 @@ mod tests {
         // 100,000 a second, past the end of 32 bits.
         let written = |s: u32| 4_294_000_090u32.wrapping_add(100_000 * s);
         assert!((1..=20).all(|s| m.add(2_000 + 1_000 * s as u64, written(s), 2 * GB, 16 * GB)));
-        // It stops: short for as long as some of it lies within 10 s, and for 10 s more.
+        // It stops: short for as long as some of it lies within 10 s, and for 2 s more.
         let still = (21..60).take_while(|s| m.add(2_000 + 1_000 * s, written(20), 2 * GB, 16 * GB)).count();
-        assert!((15..=20).contains(&still), "{still}");
+        assert!((9..=12).contains(&still), "{still}");
         assert!(m.add(90_000, written(20), GB / 4 - 1, 16 * GB) && !m.add(101_000, written(20), GB / 4, 16 * GB));
         assert!(!m.add(200_000, written(20), 130 << 20, 4 * GB) && m.add(201_000, written(20), 120 << 20, 4 * GB));
         assert!(!Shortage::default().add(1, 0, 0, 0), "Windows does not say it");
         // A burst within less than a second counts as one second's worth.
         let mut m = Shortage::default();
-        assert!(!m.add(0, 0, 9 * GB, 16 * GB) && !m.add(100, 500, 9 * GB, 16 * GB) && m.add(200, 501, 9 * GB, 16 * GB));
+        assert!(!m.add(0, 0, 3 * GB, 16 * GB) && !m.add(100, 500, 3 * GB, 16 * GB) && m.add(200, 501, 3 * GB, 16 * GB));
+        // Whoever took it ends: a quarter is free again, so nobody waits any longer.
+        let mut m = Shortage::default();
+        assert!(!m.add(0, 0, 2 * GB, 16 * GB) && m.add(1_000, 100_000, 2 * GB, 16 * GB) && m.add(2_000, 100_000, 4 * GB, 16 * GB));
+        assert!(!m.add(3_000, 200_000, 4 * GB + 1, 16 * GB) && !m.add(4_000, 200_000, 2 * GB, 16 * GB), "what was written before does not count again");
+        assert!(m.add(5_000, 300_000, 2 * GB, 16 * GB));
     }
 
     #[test]
@@ -1045,6 +1080,20 @@ mod tests {
         assert!(replace(&mut all, &h(1_023, "a.exe", 53_000, Sure::Unsure)));
         assert_eq!(second(&all), (Sure::Unsure, 53_000));
         assert!(!replace(&mut all, &h(1_006, "c.exe", 9_000, Sure::Likely)), "another program");
+    }
+
+    #[test]
+    fn an_answer_that_had_to_wait_takes_its_own_place() {
+        let h = |at, victim: &str, ms, unrecorded: Unrecorded| Hiccup { at, victim: victim.into(), verdict: verdict(ms, Sure::Unsure), complete: false, unrecorded };
+        let (wait, answer) = (Unrecorded::Memory, Unrecorded::Recorded);
+        let mut all = vec![h(100, "a.exe", 900, wait), h(100, "a.exe", 300, wait), h(101, "a.exe", 1_400, wait), h(101, "b.exe", 1_400, wait)];
+        // The clock of the answer may be a second off, its length a little shorter.
+        for new in [h(101, "a.exe", 298, answer), h(101, "a.exe", 1_390, answer), h(99, "a.exe", 905, answer)] {
+            assert!(replace(&mut all, &new));
+        }
+        let now: Vec<_> = all.iter().map(|h| (h.verdict.took / 1_000_000, h.unrecorded == wait)).collect();
+        assert_eq!(now, [(905, false), (298, false), (1_390, false), (1_400, true)]);
+        assert!(replace(&mut all, &h(101, "b.exe", 1_400, Unrecorded::TooLate)) && all[3].unrecorded == Unrecorded::TooLate, "the last word");
     }
 
     #[test]
