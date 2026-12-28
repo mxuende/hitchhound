@@ -247,6 +247,14 @@ fn play(o: &Orders, start: i64, mut act: Action, w: HWND, screen: &mut Screen) {
             note(&format!("in front from {:.0} ms on: {who}", ms(now - start)));
             told += 1;
         }
+        // Whoever works with the victim clicks on it again when something of Windows pushes itself in
+        // front. Not if it is one of the contestants: that would be its fault, and has to be seen.
+        if has != had && has != w && !has.is_null() && !moments.iter().zip(&windows).any(|(m, c)| now > c.0 - ticks(300.0) && now < m.1) {
+            let who = describe(has);
+            if !who.starts_with("Arena") && !["lagcam", "wtfis", "stutto"].iter().any(|c| who.contains(c)) {
+                to_front(w);
+            }
+        }
         had = has;
         // The culprit may already strike before the victim gets to its own part, so every long
         // silence while the culprit is at it belongs to that planned stall.
