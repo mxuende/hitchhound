@@ -3,7 +3,7 @@ use crate::file::{u32_at, u64_at, Event, File, NO_TID};
 use crate::{Driver, Known, Recording};
 use lagcam_core::model::{self as m, Kind, Ns, Off, Pid, Process, Str, Thread, Tid, Trace, Waker, Why};
 use std::borrow::Cow;
-use std::collections::{hash_map::Entry, BTreeMap, HashMap};
+use std::collections::{hash_map::Entry, BTreeMap, HashMap, HashSet};
 
 /// `dev` of a disk request that had not finished when the recording ended: Windows tells
 /// the disk and the size only at the end of a request.
@@ -320,6 +320,10 @@ struct Builder<'a> {
     /// of `out` they had it, and the number they have in the trace instead.
     earlier: HashMap<Tid, Vec<(Ns, usize, Tid)>>,
     earlier_processes: HashMap<Pid, Vec<(Ns, Pid)>>,
+    /// When programs were started. The list at the beginning of the recording says 0.
+    started: HashMap<Pid, Ns>,
+    /// Programs that ended, and nobody got their number since.
+    ended: HashSet<Pid>,
     /// Next number for an earlier owner.
     spare: u32,
     /// Switches away from a thread that was not running: something is missing before them.
@@ -513,7 +517,15 @@ impl<'a> Builder<'a> {
                 let (pid, tid) = (d.u32(0)?, d.u32(4)?);
                 self.thread(tid, pid, wide_text(d.rest(8)));
             }
-            PROCESS_START | PROCESS_END | PROCESS_DC_START | PROCESS_DC_END => self.process(d, e.version, (e.hook == PROCESS_START).then_some(e.ts))?,
+            PROCESS_START | PROCESS_END | PROCESS_DC_START | PROCESS_DC_END => {
+                let pid = self.process(d, e.version, (e.hook == PROCESS_START).then_some(e.ts))?;
+                match e.hook {
+                    PROCESS_START => drop((self.started.insert(pid, self.ns(e.ts)), self.ended.remove(&pid))),
+                    PROCESS_DC_START => drop(self.started.entry(pid).or_insert(0)),
+                    PROCESS_END => drop(self.ended.insert(pid)),
+                    _ => {}
+                }
+            }
             IMAGE_LOAD | IMAGE_LOAD_OLD | IMAGE_DC_START | IMAGE_DC_END | IMAGE_UNLOAD => {
                 let base = d.ptr(0)?;
                 let (size, pid, name) = match e.version {
@@ -747,6 +759,9 @@ impl<'a> Builder<'a> {
     fn new_process(&mut self, pid: Pid, t: Ns) {
         let other = self.spare();
         self.earlier_processes.entry(pid).or_default().push((t, other));
+        if let Some(t) = self.started.remove(&pid) {
+            self.started.insert(other, t);
+        }
         let Some(old) = self.processes.remove(&pid) else { return };
         self.processes.insert(other, old);
         self.threads.values_mut().filter(|t| t.pid == pid).for_each(|t| t.pid = other);
@@ -784,7 +799,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn process(&mut self, d: Data<'_>, version: u8, new: Option<u64>) -> Option<()> {
+    fn process(&mut self, d: Data<'_>, version: u8, new: Option<u64>) -> Option<Pid> {
         let p = d.p;
         let (pid, parent, sid) = match version {
             0 => (d.ptr(0)? as u32, d.ptr(p)? as u32, 2 * p),
@@ -836,7 +851,7 @@ impl<'a> Builder<'a> {
             p.name = better(p.name, old.name);
         }
         self.processes.insert(pid, p);
-        Some(())
+        Some(pid)
     }
 
     fn image(&mut self, base: u64, size: u64, pid: Pid, name: &[u8]) {
@@ -916,8 +931,9 @@ fn intern(strings: &mut Vec<String>, map: &mut HashMap<String, Str>, s: String) 
     }
 }
 
-/// Address ranges of drivers, for looking up interrupt routines.
-struct Drivers(Vec<(u64, u64, String)>);
+/// Address ranges of drivers, for looking up interrupt routines and what a thread waited in.
+#[derive(Clone, Debug, Default)]
+pub struct Drivers(Vec<(u64, u64, String)>);
 
 impl Drivers {
     fn new(images: BTreeMap<u64, (u64, String)>, known: &[Driver]) -> Drivers {
@@ -931,7 +947,8 @@ impl Drivers {
         Drivers(list.collect())
     }
 
-    fn find(&self, at: u64) -> &str {
+    /// "" = not known.
+    pub fn find(&self, at: u64) -> &str {
         let i = self.0.partition_point(|d| d.0 <= at);
         self.0[..i].last().filter(|d| at < d.1).map_or("", |d| &d.2)
     }
@@ -966,7 +983,7 @@ fn missing(buffers: &[crate::file::Buffer]) -> (u64, u64) {
     (n, begins.max().unwrap_or(0))
 }
 
-fn is_core(module: &str) -> bool {
+pub fn is_core(module: &str) -> bool {
     ["ntoskrnl.exe", "ntkrnlmp.exe", "ntkrnlpa.exe", "ntkrpamp.exe", "hal.dll"].iter().any(|k| k.eq_ignore_ascii_case(module))
 }
 
@@ -1004,6 +1021,8 @@ pub fn build(file: &mut File<'_>, known: &Known) -> Recording {
         routine_ids: HashMap::new(),
         earlier: HashMap::new(),
         earlier_processes: HashMap::new(),
+        started: HashMap::new(),
+        ended: HashSet::new(),
         spare: SPARE,
         broken: 0,
         malformed: 0,
@@ -1080,13 +1099,24 @@ pub fn build(file: &mut File<'_>, known: &Known) -> Recording {
             }
         }
     }
+    // Nothing is missing, so whoever has no start was there before. In a ring that has gone round a start may have been
+    // written over. What an old piece of it says is no help: the number may have a new owner since.
+    if whole > 0 {
+        b.started.retain(|_, t| *t >= whole_from);
+    } else if lost == 0 {
+        for pid in b.processes.keys() {
+            b.started.entry(*pid).or_insert(0);
+        }
+    }
     // Better no name than a wrong one.
     b.processes.values_mut().filter(|p| is_garbled(&p.name)).for_each(|p| p.name.clear());
     Recording {
+        drivers,
         trace: Trace {
             events: b.out,
             threads: b.threads,
             processes: b.processes,
+            started: b.started,
             strings: b.strings,
             cpus: info.cpus.max(seen).min(u16::MAX as u32) as u16,
             lost,

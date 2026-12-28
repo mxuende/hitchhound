@@ -74,6 +74,8 @@ pub struct Recording {
     earlier: HashMap<Tid, Vec<(Ns, Tid)>>,
     /// Programs likewise.
     earlier_processes: HashMap<Pid, Vec<(Ns, Pid)>>,
+    /// Where the drivers are in memory.
+    drivers: kernel::Drivers,
 }
 
 impl Recording {

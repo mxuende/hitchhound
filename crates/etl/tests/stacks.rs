@@ -91,6 +91,42 @@ fn a_wait_and_a_sample() {
     assert_eq!(r.trace.strings[r.trace.stacks[0].modules[2].file as usize], HOOK);
 }
 
+/// The drivers a thread waited in come first. That is how a folder on a computer that does not answer is recognised.
+#[test]
+fn the_drivers_of_a_wait() {
+    let [core, filter, mup, smb] = [0, 1, 2, 3].map(|i| CORE + i * 0x10_0000);
+    let (r, n) = recording(&inside(), |b| {
+        for (at, name) in [(core, "ntoskrnl.exe"), (filter, "FLTMGR.SYS"), (mup, "mup.sys"), (smb, "mrxsmb.sys")] {
+            b.image(1100, 0x1403, 0, at, 0x1_0000, &format!(r"\SystemRoot\System32\drivers\{name}"));
+        }
+        let ask = [core, core + 8, smb, smb + 9, mup, filter, core];
+        b.switch(5000, 0, TID, 0, 0);
+        b.stack(5003, 5000, PID, TID, &ask);
+        b.stack(5020, 5000, PID, TID, &[SLEEP, KB, EXE, START]);
+        // It waits again before it is back in its own code.
+        b.switch(5400, TID, 0, 5, 0);
+        b.switch(8000, 0, TID, 0, 0);
+        b.stack(8003, 8000, PID, TID, &ask);
+        b.switch(8900, TID, 0, 5, 0);
+        // The same, but on a disk of this computer.
+        b.switch(9000, 0, TID, 0, 0);
+        b.stack(9003, 9000, PID, TID, &[core, filter, core]);
+        b.switch(9900, TID, 0, 5, 0);
+        // Computing: what the drivers do is no wait.
+        b.switch(11000, 0, TID, 0, 0);
+        b.sample(12000, EXE, TID);
+        b.stack(12001, 12000, PID, TID, &ask);
+        b.stack(12002, 12000, PID, TID, &[EXE, START]);
+    });
+    assert_eq!(n, 3);
+    let drivers = files(&[("mrxsmb.sys", Windows), ("mup.sys", Windows), ("FLTMGR.SYS", Windows)]);
+    let own = files(&[("ntdll.dll", Windows), ("KernelBase.dll", Windows), ("editor.exe", TheProgram), ("ntdll.dll", Windows)]);
+    let all = seen(&r);
+    assert_eq!((all[0].2.clone(), all[0].3), ([drivers.clone(), own].concat(), true));
+    assert_eq!((all[1].1.as_str(), all[1].2.clone(), all[1].3), ("", drivers, false));
+    assert_eq!(all[2].2, files(&[("editor.exe", TheProgram), ("ntdll.dll", Windows)]));
+}
+
 #[test]
 fn a_stack_ends_where_something_is_not_clear() {
     let cases: [(&[u64], &[(&str, PartOf)], bool); 7] = [

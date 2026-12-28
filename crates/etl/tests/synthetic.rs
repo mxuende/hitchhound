@@ -484,6 +484,9 @@ fn reused_numbers() {
         };
         who.push(((e.t / 100 + 1000), program(tid)));
     }
+    // The number belongs to the last one, but the one before was there from the beginning.
+    let old = t.processes[&44].parent;
+    assert_eq!([40, old, 44].map(|p| t.started.get(&p).copied()), [Some(r.ns(2030)), Some(0), Some(0)]);
     let (old, new) = ("old.exe", "new.exe");
     assert_eq!(who, [(2010, old), (2011, old), (2012, old), (2022, old), (2032, new), (2041, new), (2051, "child.exe")]);
     assert_eq!((program(400), program(404)), ("child.exe", "child.exe"));
@@ -495,6 +498,46 @@ fn reused_numbers() {
     // The child was started by the old program, not by the new one with its number.
     assert_eq!(t.processes[&t.processes[&44].parent].name, old);
     assert_eq!(t.processes[&40].name, new);
+}
+
+/// 0 means that a program was there before the recording. Where that is not certain, nothing is said.
+#[test]
+fn when_programs_were_started() {
+    // Numbers: 40 in the list at the beginning, 41 seen working only, 42 and 43 started (43 twice), 44 in the list at the end.
+    let file = |gone: &[usize], lost: u32| {
+        let mut e = etl(true);
+        e.events_lost = lost;
+        e.buf(0, |b| {
+            b.process(2000, 3, 40, 4, "listed.exe", "");
+            b.process(2050, 1, 42, 40, "early.exe", "");
+        });
+        e.buf(1, |b| b.ready(2100, 50, 1));
+        e.buf(0, |b| {
+            b.process(3000, 1, 43, 40, "first.exe", "");
+            b.process(3010, 2, 43, 40, "first.exe", "");
+            b.thread(3020, 3, 41, 410, "");
+        });
+        e.buf(1, |b| b.ready(3100, 50, 1));
+        e.buf(0, |b| {
+            b.process(4000, 1, 43, 40, "second.exe", "");
+            b.process(4010, 4, 44, 40, "end.exe", "");
+        });
+        e.bufs = std::mem::take(&mut e.bufs).into_iter().enumerate().filter(|(i, _)| !gone.contains(i)).map(|b| b.1).collect();
+        let r = open(&e);
+        let zero = r.qpc_zero;
+        let all = [40, 41, 42, 43, 44].map(|p| r.trace.started.get(&p).map(|t| if *t == 0 { 0 } else { t / 100 + zero }));
+        (all, r)
+    };
+    let known = Some;
+    // A program without any name is not in the trace, so nothing is said about it.
+    assert_eq!(file(&[], 0).0, [known(0), None, known(2050), known(4000), known(0)]);
+    // Events are missing somewhere: the start of number 44 may be among them.
+    assert_eq!(file(&[], 3).0, [known(0), None, known(2050), known(4000), None]);
+    // A ring that has gone round (pieces 1 and 2 are gone): an old piece is left with the list and an old start. Both
+    // numbers may have new owners since.
+    let (all, r) = file(&[1, 2], 0);
+    assert!(r.trace.lost == 0 && r.whole_from > 0, "{} {}", r.trace.lost, r.whole_from);
+    assert_eq!(all, [None, None, None, known(4000), None]);
 }
 
 /// The end of the old owner was not recorded: then nobody knows whose the old events are.

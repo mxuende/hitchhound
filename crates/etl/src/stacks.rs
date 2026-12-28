@@ -1,5 +1,6 @@
 //! Whose code was a frozen program in? From the addresses Windows records with switches and samples
 //! while somebody looks closer, to files. How it was checked: docs/ETL.md.
+use crate::kernel::is_core;
 use crate::{raw, Error, Recording};
 use lagcam_core::model::{Module, PartOf, Pid, Stack, Str, Tid};
 use std::collections::{HashMap, HashSet};
@@ -7,6 +8,8 @@ use std::collections::{HashMap, HashSet};
 const SWITCH: u16 = 0x0524;
 const SAMPLE: u16 = 0x0f2e;
 const STACK: u16 = 0x1820;
+/// Windows' drivers for files on other computers.
+const REMOTE: [&str; 7] = ["mup.sys", "rdbss.sys", "mrxsmb.sys", "mrxsmb20.sys", "mrxsmb10.sys", "mrxdav.sys", "nfsrdr.sys"];
 /// Programs live below, Windows' core above.
 const PROGRAMS_END: u64 = 1 << 47;
 const CORE_BEGINS: u64 = 0xffff_8000_0000_0000;
@@ -42,7 +45,7 @@ pub struct Loaded {
 /// The stack of one switch or sample as it arrives: the core's part and the program's part come separately.
 #[derive(Default)]
 struct Parts {
-    core: bool,
+    core: Vec<u64>,
     /// Twice the same moment would mean that something is mixed up.
     times: u32,
     program: Vec<u64>,
@@ -167,7 +170,7 @@ impl Recording {
                         p.times += 1;
                         p.program = addresses;
                     } else {
-                        p.core = true;
+                        p.core = addresses;
                     }
                 }
                 _ => {}
@@ -176,41 +179,54 @@ impl Recording {
 
         let whole = |p: &&Parts| p.times == 1;
         let moment = (self.qpc_freq / 1_000_000 * MOMENT_US).max(1);
-        // time, thread, addresses, does the innermost one say what was called?
-        let mut found: Vec<(u64, Tid, &[u64], bool)> = vec![];
+        // time, thread, the program's addresses, those of the core if it was a wait: then the innermost one says what was called
+        let mut found: Vec<(u64, Tid, &[u64], Option<&[u64]>)> = vec![];
         for (tid, all) in &switches {
             for (i, (ts, _)) in all.iter().enumerate().filter(|s| s.1 .1) {
                 // Windows writes the program's part when the thread returns to its own code. If it only came back for a
                 // moment inside the core and waited again, that part is missing here, and the next one is the same.
+                let core = parts.get(&(*ts, *tid)).map_or(&[][..], |p| &p.core);
+                let before = found.len();
                 for k in (i..all.len()).step_by(2).take(MOMENTS) {
                     let Some(p) = parts.get(&(all[k].0, *tid)).filter(|_| all[k].1) else { break };
                     if p.times > 0 {
-                        found.extend(whole(&p).then_some((*ts, *tid, &p.program[..], true)));
+                        found.extend(whole(&p).then_some((*ts, *tid, &p.program[..], Some(core))));
                         break;
                     }
-                    if !p.core || all.get(k + 1).is_none_or(|n| n.1 || n.0 - all[k].0 > moment) {
+                    if p.core.is_empty() || all.get(k + 1).is_none_or(|n| n.1 || n.0 - all[k].0 > moment) {
                         break;
                     }
+                }
+                // Who asks for a file on another computer may wait many times before he is back in his own code.
+                if found.len() == before && core.iter().any(|a| REMOTE.iter().any(|r| r.eq_ignore_ascii_case(self.drivers.find(*a)))) {
+                    found.push((*ts, *tid, &[], Some(core)));
                 }
             }
         }
         samples.sort_unstable();
         samples.dedup();
-        found.extend(samples.iter().filter_map(|s| parts.get(s).filter(whole).map(|p| (s.0, s.1, &p.program[..], false))));
+        found.extend(samples.iter().filter_map(|s| parts.get(s).filter(whole).map(|p| (s.0, s.1, &p.program[..], None))));
 
         let mut names = Names::new(inside, part_of);
         let before = self.trace.stacks.len();
-        for (ts, tid, addresses, waited) in found {
+        for (ts, tid, addresses, core) in found {
             if owner(self, tid, ts) != Some(program) {
                 continue;
             }
             let (files, complete) = names.files(addresses);
-            if files.is_empty() {
+            let mut drivers: Vec<Str> = vec![];
+            for d in core.unwrap_or_default().iter().map(|a| self.drivers.find(*a)).filter(|d| !d.is_empty() && !is_core(d)) {
+                let d = names.string(&mut self.trace.strings, d);
+                if drivers.last() != Some(&d) {
+                    drivers.push(d);
+                }
+            }
+            if files.is_empty() && (drivers.is_empty() || !addresses.is_empty()) {
                 continue;
             }
-            let call = if waited { names.call(addresses[0]) } else { "" };
+            let call = addresses.first().filter(|_| core.is_some()).map_or("", |a| names.call(*a));
             let call = names.string(&mut self.trace.strings, call);
-            let modules = files.into_iter().map(|(f, part_of)| Module { file: names.string(&mut self.trace.strings, f), part_of }).collect();
+            let modules = drivers.into_iter().map(|file| Module { file, part_of: PartOf::Windows }).chain(files.into_iter().map(|(f, part_of)| Module { file: names.string(&mut self.trace.strings, f), part_of })).collect();
             let t = self.ns(ts);
             self.trace.stacks.push(Stack { t, tid: self.thread_at(tid, t), call, modules, complete });
         }

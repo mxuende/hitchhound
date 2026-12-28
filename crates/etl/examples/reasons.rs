@@ -1,5 +1,6 @@
 //! Which reason does Windows give for a wait, in which situation, and who ends it? Workflow `waits`, job `reasons`.
 //! reasons [seconds]
+//! reasons --born: does Windows' own number for the start of a program fit the start in the recording?
 #[cfg(not(windows))]
 fn main() {
     println!("Windows only");
@@ -34,6 +35,19 @@ mod real {
         fn AssignProcessToJobObject(job: isize, process: *mut std::ffi::c_void) -> i32;
         fn GlobalMemoryStatusEx(to: *mut [u64; 8]) -> i32;
         fn VirtualAlloc(at: usize, len: usize, how: u32, protect: u32) -> *mut u8;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+        fn CloseHandle(h: isize) -> i32;
+        fn K32EnumProcesses(to: *mut u32, bytes: u32, got: *mut u32) -> i32;
+        fn QueryPerformanceCounter(t: *mut i64) -> i32;
+        fn QueryPerformanceFrequency(t: *mut i64) -> i32;
+    }
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationProcess(h: isize, class: i32, to: *mut u64, bytes: u32, got: *mut u32) -> i32;
+    }
+    #[link(name = "api-ms-win-core-realtime-l1-1-1", kind = "raw-dylib")]
+    extern "system" {
+        fn QueryInterruptTimePrecise(t: *mut u64);
     }
     #[link(name = "advapi32")]
     extern "system" {
@@ -289,6 +303,96 @@ mod real {
         }
     }
 
+    // ---- when was a program started?
+
+    /// Interrupt time and counter of now. The first does not change when somebody sets the clock.
+    fn both() -> (u64, i64) {
+        let (mut a, mut q, mut b) = (0, 0, 0);
+        unsafe {
+            QueryInterruptTimePrecise(&mut a);
+            QueryPerformanceCounter(&mut q);
+            QueryInterruptTimePrecise(&mut b);
+        }
+        (a / 2 + b / 2, q)
+    }
+    /// The start of a program as a value of the counter; or why not.
+    fn started(pid: u32) -> Result<(i64, [u64; 7]), String> {
+        unsafe {
+            let h = OpenProcess(0x1000, 0, pid);
+            if h == 0 {
+                return Err(format!("cannot be opened: {}", std::io::Error::last_os_error().raw_os_error().unwrap_or(0)));
+            }
+            let (mut b, mut got, mut f) = ([0u64; 128], 0, 0);
+            let rc = NtQueryInformationProcess(h, 64, b.as_mut_ptr(), 1024, &mut got);
+            CloseHandle(h);
+            if rc < 0 {
+                return Err(format!("no answer: {rc:08x}, wants {got}"));
+            }
+            QueryPerformanceFrequency(&mut f);
+            let (i, q) = both();
+            let first = [b[0], b[1], b[2], b[3], b[4], b[5], i];
+            Ok((q - ((i as i64 - b[3] as i64) as i128 * f as i128 / 10_000_000) as i64, first))
+        }
+    }
+    fn born() {
+        let log = std::env::current_dir().unwrap().join("born.etl").display().to_string();
+        stop();
+        println!("the recording starts: {}", unsafe { StartTraceW(&mut 0, wide(SESSION).as_ptr(), &mut properties(&log)) });
+        let mut f = 0;
+        unsafe { QueryPerformanceFrequency(&mut f) };
+        let ms = |t: i64| t as f64 * 1e3 / f as f64;
+        let mut all: Vec<(u32, i64, i64, Child)> = vec![];
+        for i in 0..40 {
+            let before = both().1;
+            let c = start("clock", 60);
+            all.push((c.id(), before, both().1, c));
+            std::thread::sleep(Duration::from_millis(37 + i));
+        }
+        // Asked now and once more later: does it stay the same?
+        let ask = || all.iter().map(|a| started(a.0)).collect::<Vec<_>>();
+        let now = ask();
+        std::thread::sleep(Duration::from_secs(10));
+        let later = ask();
+        let mut pids = [0u32; 4096];
+        let mut got = 0;
+        unsafe { K32EnumProcesses(pids.as_mut_ptr(), 16384, &mut got) };
+        let everybody: Vec<_> = pids[..got as usize / 4].iter().map(|p| (*p, started(*p))).collect();
+        stop();
+        let bytes = std::fs::read(&log).unwrap_or_default();
+        let mut in_file = HashMap::new();
+        let _ = lagcam_etl::raw(&bytes, |e| {
+            if e.hook == 0x0301 && e.data.len() > 12 {
+                in_file.insert(u32::from_le_bytes([e.data[8], e.data[9], e.data[10], e.data[11]]), e.ts as i64);
+            }
+        });
+        let (mut errors, mut drift) = (vec![], 0f64);
+        for ((a, now), later) in all.iter().zip(&now).zip(&later) {
+            let Some(real) = in_file.get(&a.0) else {
+                println!("{} is not in the recording", a.0);
+                continue;
+            };
+            match (now, later) {
+                (Ok(n), Ok(l)) => {
+                    errors.push(ms(n.0 - real));
+                    drift = drift.max(ms(l.0 - n.0).abs());
+                    if errors.len() < 4 {
+                        println!("{}: started {:.2} to {:.2} ms around the event, Windows says {:+.2}; fields {:x?}", a.0, ms(a.1 - real), ms(a.2 - real), ms(n.0 - real), n.1);
+                    }
+                }
+                (n, _) => println!("{}: {n:?}", a.0),
+            }
+        }
+        errors.sort_by(f64::total_cmp);
+        println!("{} programs: Windows' number minus the event: {:.2} to {:.2} ms, middle {:.2}; asked 10 s later it differs by {drift:.3} ms", errors.len(), errors.first().unwrap_or(&0.0), errors.last().unwrap_or(&0.0), errors.get(errors.len() / 2).unwrap_or(&0.0));
+        let bad: Vec<_> = everybody.iter().filter_map(|(p, r)| r.as_ref().err().map(|e| format!("{p} {e}"))).collect();
+        println!("all {} programs: {} without an answer: {bad:?}", everybody.len(), bad.len());
+        let mut old: Vec<i64> = everybody.iter().filter_map(|(_, r)| r.as_ref().ok().map(|r| r.0)).collect();
+        old.sort();
+        println!("the oldest, in seconds after the counter began: {:?}", old.iter().take(6).map(|t| (ms(*t) / 10.0).round() / 100.0).collect::<Vec<_>>());
+        all.iter_mut().for_each(|a| drop((a.3.kill(), a.3.wait())));
+        let _ = std::fs::remove_file(&log);
+    }
+
     // ---- the recording
 
     fn start(what: &str, seconds: u64) -> Child {
@@ -384,6 +488,9 @@ mod real {
         let args: Vec<String> = std::env::args().skip(1).collect();
         if args.first().is_some_and(|a| a == "--child") {
             return child(&args[1], args[2].parse().unwrap());
+        }
+        if args.first().is_some_and(|a| a == "--born") {
+            return born();
         }
         let seconds: u64 = args.first().and_then(|a| a.parse().ok()).unwrap_or(4);
         let log = std::env::current_dir().unwrap().join("reasons.etl").display().to_string();
