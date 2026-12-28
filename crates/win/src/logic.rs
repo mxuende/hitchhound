@@ -551,6 +551,9 @@ pub fn known_text(k: &Known) -> String {
     for (tid, pid) in &k.threads {
         let _ = writeln!(o, "t\t{tid}\t{pid}");
     }
+    for (pid, at) in &k.born {
+        let _ = writeln!(o, "b\t{pid}\t{at}");
+    }
     for d in &k.drivers {
         let _ = writeln!(o, "d\t{}\t{}\t{}", d.base, d.size, d.name);
     }
@@ -569,6 +572,7 @@ pub fn known_read(text: &str) -> Known {
                 k.processes.push((pid as u32, Process { name: f[3].into(), path, parent: parent as u32 }));
             }
             ("t", Some(tid), Some(pid)) => k.threads.push((tid as u32, pid as u32)),
+            ("b", Some(pid), Some(at)) => k.born.push((pid as u32, at)),
             ("d", Some(base), Some(size)) if f.len() >= 4 => k.drivers.push(Driver { base, size, name: f[3].into() }),
             _ => {}
         }
@@ -638,6 +642,13 @@ pub fn alive(b: &[u8], base: u64, until: u64, now: u64) -> Alive {
         }
     }
     a
+}
+
+/// From the time since boot (in 0.1 microseconds) at which programs were started to the clock of the events; `now` and `qpc` are the
+/// same moment on both. The idle process was always there. Measured by etl on three systems: 0.3 to 14.8 ms too early, never too late.
+pub fn born(started: &[(u32, u64)], now: u64, qpc: u64, freq: u64) -> Vec<(u32, u64)> {
+    let ago = |at: u64| (now.saturating_sub(at) as u128 * freq as u128 / 10_000_000) as u64;
+    std::iter::once((0, 0)).chain(started.iter().map(|(pid, at)| (*pid, qpc.saturating_sub(ago(*at))))).collect()
 }
 
 /// What one program had to itself: process id, when it was born, private bytes.
@@ -800,6 +811,18 @@ mod tests {
     }
     fn verdict(ms: u64, sure: Sure) -> Verdict {
         Verdict { culprit: Culprit::Program { name: "A \"b\".exe".into(), pid: 7 }, how: How::HeldLock, sure, chain: vec![], shares: vec![], took: ms * 1_000_000 }
+    }
+
+    #[test]
+    fn when_a_program_was_started_on_the_clock_of_the_events() {
+        // The computer runs for a year; 0.1 microseconds times ticks do not fit into 64 bits any more.
+        let (year, f) = (365 * 86_400 * 10_000_000u64, 10_000_000);
+        let b = born(&[(4, 6_000_000), (7, year - 25_000_000), (8, year + 5)], year, year, f);
+        assert_eq!(b, [(0, 0), (4, 6_000_000), (7, year - 25_000_000), (8, year)]);
+        // The counter was started later than the other clock: nobody is born before it.
+        assert_eq!(born(&[(4, 10)], 50_000_000, 3_000, 1_000)[1], (4, 0));
+        let k = Known { born: b, ..Known::default() };
+        assert_eq!(known_read(&known_text(&k)), k);
     }
 
     #[test]

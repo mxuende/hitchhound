@@ -1,15 +1,18 @@
 //! Who is who right now. The ring has long overwritten Windows' own start-up list, so we ask when we need it.
-use crate::logic::{alive, file_name, held, Note};
-use crate::sys::{last_error, now_file_time, open_process, privilege, process_path, qpc, why};
+use crate::logic::{alive, born, file_name, held, Note};
+use crate::sys::{freq, last_error, now_file_time, open_process, privilege, process_path, qpc, why};
 use lagcam_core::model::Process;
 use lagcam_etl::{Driver, Known};
 use std::ffi::c_void;
 use windows_sys::Win32::System::ProcessStatus::{K32GetPerformanceInfo, PERFORMANCE_INFORMATION};
+use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION;
+use windows_sys::Win32::System::WindowsProgramming::QueryInterruptTimePrecise;
 
 #[link(name = "ntdll")]
 extern "system" {
     fn NtQuerySystemInformation(class: i32, buffer: *mut c_void, size: u32, needed: *mut u32) -> i32;
+    fn NtQueryInformationProcess(process: HANDLE, class: i32, buffer: *mut c_void, size: u32, needed: *mut u32) -> i32;
 }
 
 /// The raw answer of NtQuerySystemInformation, in a buffer that is large enough.
@@ -63,9 +66,24 @@ fn drivers() -> Vec<Driver> {
 pub fn known(until: u64) -> Known {
     let b = system_info(5);
     let a = alive(&b, b.as_ptr() as u64, until, now_file_time());
-    let path = |pid| open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).and_then(|h| process_path(&h));
-    let processes = a.processes.into_iter().map(|(pid, name, parent)| (pid, Process { name, path: path(pid), parent })).collect();
-    Known { processes, threads: a.threads, drivers: drivers(), ..Known::default() }
+    // When each was started, on the clock that counts since boot: nobody can set it. ProcessTelemetryIdInformation, at 24. The answer
+    // also holds the command line. Whoever does not say it is left out.
+    let mut room = vec![0u8; 70 * 1024];
+    let mut started = Vec::new();
+    let mut processes = Vec::new();
+    for (pid, name, parent) in a.processes {
+        let h = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION);
+        if let Some(h) = &h {
+            let mut n = 0;
+            let rc = unsafe { NtQueryInformationProcess(h.0, 64, room.as_mut_ptr().cast(), room.len() as u32, &mut n) };
+            started.extend(Some(u64_at(&room, 24)).filter(|at| rc >= 0 && n >= 32 && *at != 0).map(|at| (pid, at)));
+        }
+        processes.push((pid, Process { name, path: h.and_then(|h| process_path(&h)), parent }));
+    }
+    let mut now = 0;
+    unsafe { QueryInterruptTimePrecise(&mut now) };
+    let born = born(&started, now, qpc(), freq());
+    Known { processes, threads: a.threads, drivers: drivers(), born, ..Known::default() }
 }
 
 /// The memory of all programs now. With names it takes a little longer; they are only needed when we look.

@@ -138,6 +138,12 @@ Check 'file-says-who-it-is' ($v.FileDescription -eq 'Hitchhound' -and $v.Product
 $icon = [Drawing.Icon]::ExtractAssociatedIcon($Exe).ToBitmap()
 $colours = @(0..31 | ForEach-Object { $x = $_; 0..31 | ForEach-Object { $icon.GetPixel($x, $_).ToArgb() } } | Select-Object -Unique).Count
 Check 'file-has-an-icon' ($colours -gt 8) "colours=$colours"
+# When the running programs were started: Windows says it for every program we may ask. All but a few, and none in the future.
+$r = & $Exe record --seconds 2 --out C:\walk\r.etl | Where-Object { $_ -match '^\{' } | Select-Object -First 1 | ConvertFrom-Json
+$born = @(Get-Content C:\walk\r.etl.names -ErrorAction SilentlyContinue | Where-Object { $_ -match "^b`t" } | ForEach-Object { [int64]($_ -split "`t")[2] })
+$late = @($born | Where-Object { $_ -gt $r.to_qpc + $r.qpc_per_second }).Count; $new = @($born | Where-Object { $_ -gt $r.from_qpc - 60 * $r.qpc_per_second }).Count
+Check 'start-of-every-program' ($r.started -ge 0.9 * $r.processes -and $late -eq 0 -and $new -ge 1) "programs=$($r.processes) started=$($r.started) in_the_last_minute=$new in_the_future=$late"
+Remove-Item C:\walk\r.etl* -ErrorAction SilentlyContinue
 
 # Nobody has ever used the browser on these computers, and its own welcome would cover everything.
 foreach ($k in 'Microsoft\Edge', 'Google\Chrome') {

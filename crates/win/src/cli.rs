@@ -209,7 +209,7 @@ fn record(args: &[String]) -> Result<Vec<String>, String> {
     }
     let st = saved.stats;
     Ok(vec![format!(
-        "{{\"file\":{},\"bytes\":{},\"bytes_after_stop\":{},\"saved_by\":\"{}\",\"save_code\":{},\"stop_code\":{stopped},\"save_ms\":{took:.1},\"buffers\":{},\"buffer_kb\":{},\"buffers_written\":{},\"lost\":{},\"from_qpc\":{started},\"to_qpc\":{at},\"qpc_per_second\":{},\"processes\":{},\"threads\":{},\"drivers\":{}}}",
+        "{{\"file\":{},\"bytes\":{},\"bytes_after_stop\":{},\"saved_by\":\"{}\",\"save_code\":{},\"stop_code\":{stopped},\"save_ms\":{took:.1},\"buffers\":{},\"buffer_kb\":{},\"buffers_written\":{},\"lost\":{},\"from_qpc\":{started},\"to_qpc\":{at},\"qpc_per_second\":{},\"processes\":{},\"started\":{},\"threads\":{},\"drivers\":{}}}",
         quote(file_name(&out)),
         saved.bytes,
         std::fs::metadata(&out).map_or(0, |m| m.len()),
@@ -221,6 +221,7 @@ fn record(args: &[String]) -> Result<Vec<String>, String> {
         st.lost,
         freq(),
         known.processes.len(),
+        known.born.len(),
         known.threads.len(),
         known.drivers.len()
     )])
