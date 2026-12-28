@@ -8,10 +8,10 @@ use crate::rng::Rng;
 pub const LEAD_MS: u32 = 40;
 /// The memory culprit needs this long before the stall to drive the victim's memory to the disk.
 pub const PRESSURE_MS: u32 = 4_000;
-/// How long before the freeze the one starts who eats the memory and then ends, and how long before
-/// it has to end. More than 10 s, because LagCam looks at one freeze in ten seconds at most, and the
+/// How long before the freeze the one starts who eats the memory and then ends, how long before it
+/// takes more than there is, and how long before it has to end. The last is more than 10 s, because LagCam looks at one freeze in ten seconds at most, and the
 /// whole computer may already stand still while the memory is being eaten.
-pub const EATEN_MS: (u32, u32) = (30_000, 13_000);
+pub const EATEN_MS: (u32, u32, u32) = (36_000, 20_000, 13_000);
 /// A silence of the victim this long is written down, and voids the round if the culprit was silent.
 pub const STALL_MS: f64 = 100.0;
 /// A planted stall counts from here on. None is planned shorter; one that is did not work.

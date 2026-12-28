@@ -349,6 +349,15 @@ pub fn run_program(exe: &str, argument: &str, class: PROCESS_CREATION_FLAGS, at_
     }
 }
 
+/// What programs may still ask for: memory and swap file together.
+pub fn promised_mb() -> u64 {
+    use windows_sys::Win32::System::SystemInformation::*;
+    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    unsafe { GlobalMemoryStatusEx(&mut m) };
+    m.ullAvailPageFile >> 20
+}
+
 /// (all, free) physical memory.
 pub fn memory_mb() -> (u64, u64) {
     use windows_sys::Win32::System::SystemInformation::*;

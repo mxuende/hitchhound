@@ -394,20 +394,21 @@ fn culprit(o: Orders) -> Result<Play, String> {
             from_start(move |start| {
                 for (i, s) in o.plan.stalls.iter().enumerate().filter(|_| !o.silent) {
                     let used = start + ticks(f64::from(s.at_ms + 2 * LEAD_MS));
-                    let (from, to) = (used - ticks(f64::from(EATEN_MS.0)), used - ticks(f64::from(EATEN_MS.1)));
+                    let [from, more, to] = [EATEN_MS.0, EATEN_MS.1, EATEN_MS.2].map(|t| used - ticks(f64::from(t)));
                     sleep_until(from);
-                    let (exe, words) = (exe.clone(), format!("eat {} {} {to}", o.memory_cap_mb, to - ticks(f64::from(PRESSURE_MS))));
+                    let (exe, words) = (exe.clone(), format!("eat {} {more} {to}", o.memory_cap_mb));
                     let eater = std::thread::spawn(move || run_program(&exe, &words, 0, 40_000));
-                    let mut least = u64::MAX;
+                    let (mut least, mut promised) = (u64::MAX, u64::MAX);
                     while !eater.is_finished() {
                         least = least.min(memory_mb().1);
+                        promised = promised.min(promised_mb());
                         sleep_ms(50);
                     }
                     let gone = ms(used - qpc());
                     let pid = eater.join().ok().flatten();
                     println!("{}", Json::obj([("children", Json::Arr(pid.iter().map(|p| i64::from(*p).into()).collect()))]));
                     let (all, free) = memory_mb();
-                    note(&format!("eater {} left {least} of {all} MB free and was gone {gone:.0} ms before the freeze, then {free} MB free", i + 1));
+                    note(&format!("eater {} left {least} of {all} MB free ({promised} MB with the swap file) and was gone {gone:.0} ms before the freeze, then {free} MB free", i + 1));
                 }
             })
         }
