@@ -123,16 +123,21 @@ The last full run: https://github.com/mxuende/hitchhound/actions/runs/5220279844
 | the user is switched away for more than 2 s and comes back | answered, right again | ✅ | ✅ | ✅ |
 
 ### Days
+A newer run of this group: https://github.com/mxuende/hitchhound/actions/runs/52240192272, version 49104dd.
+
 | What happens | What must hold | 2022 | 2025 | ARM |
 | --- | --- | --- | --- | --- |
-| sleeps and wakes up ten times (imitated), the clock an hour further or back | every morning right | ✅ | ⬜ | ⬜ |
-| a restart is announced and called off | it goes on recording | ✅ | ⬜ | ⬜ |
-| the screen goes dark, comes back in another size, ten times | right every time | ✅ | ⬜ | ⬜ |
-| energy saving, full power, balanced | right every time | ✅ | ⬜ | ⬜ |
-| the user is switched away and comes back, five times | right every time | ✅ | ⬜ | ⬜ |
-| all of this together | memory, handles and threads as before | ✅ | ⬜ | ⬜ |
-| installed; three restarts in the middle of a freeze (imitated: everything ends at once, files stay), then started by Windows' task | watching within 5 s, old files gone, next freeze right in the history | ❌ | ⬜ | ⬜ |
-| removed | no program, no recording, no task, no history | ❌ | ⬜ | ⬜ |
+| sleeps and wakes up ten times (imitated), the clock an hour further or back | every morning right | ✅ | ✅ | ✅ |
+| a restart is announced and called off | it goes on recording | ✅ | ✅ | ✅ |
+| the screen goes dark, comes back in another size, ten times | right every time | ✅ | ✅ | ✅ |
+| energy saving, full power, balanced | right every time | ✅ | ✅ | ✅ |
+| all of this together | memory, handles and threads as before | ✅ | ✅ | ✅ |
+| paused and resumed in the menu, twelve times | silent while paused, answers afterwards, never a wrong name, no handles lost | ✅ | ✅ | ✅ but 6 of 12 "not sure" |
+| the user is switched away and comes back, twenty times | nothing is recorded while away, right every time | ✅ | ✅ | ✅ |
+| the same | not one handle more in the second half | ✅ | ❌ 4 more, twice | ❌ 4 more, once |
+| installed; three restarts in the middle of a freeze (imitated: everything ends at once, files stay), then started by Windows' task | watching within 5 s, old files gone, next freeze right in the history | ✅ | ✅ | ✅ |
+| removed | no program, no recording, no task, no history | ✅ | ✅ | ✅ |
+| killed, then removed without another start | the same, and no files of the killed one | ✅ | ✅ | ✅ |
 
 After 97 orderly ends of the program nothing was left behind 97 times: no recording, no file, no process.
 
@@ -142,7 +147,7 @@ Load comes and goes (quiet, busy processors, 1,500 threads, many short programs,
 | | Machines | Freezes | Wrong | No answer | Memory of our own |
 | --- | --- | --- | --- | --- | --- |
 | [One hour](https://github.com/mxuende/hitchhound/actions/runs/52170294041), version da00f96 | 6 (2022, 2025, ARM) | 2,416 | 0 | 0 | flat |
-| [Five hours](https://github.com/mxuende/hitchhound/actions/runs/52203468915) | 2 (2025, ARM) | running | | | |
+| [Five hours](https://github.com/mxuende/hitchhound/actions/runs/52203468915) | 2 (2025, ARM) | 4,005 | 0 | 2, both shorter than a second | flat: 2.6 and 2.9 MB private in the last hour, 2.6 and 2.9 MB in the second |
 
 Before that the same test had failed on three of six machines: private memory grew from 3 to 4 MB. It was memory we had given back and Windows kept for us; since then we give it back to Windows after every look.
 
@@ -158,6 +163,7 @@ A check that cannot fail is worth nothing. `exam/rough/damage.sh` breaks the pro
 | names of 15 letters are cut | names, tray and watch |
 | a wrong name in every answer | right names, rows, two at once, frozen program ends, events lost, extreme load, numbers used again |
 | the check for holes is off | holes in a real recording (9 wrong) |
+| a handle is lost at every pause and every user switch | pausing costs no handles, switching costs no handles: 2 more each time ([run](https://github.com/mxuende/hitchhound/actions/runs/52237734561)) |
 | handles and memory leak | many in a row (213 to 273 handles), one-hour run |
 | every answer is late | many threads, many programs, clock |
 | it crashes on a full disk | disk full |
@@ -166,12 +172,15 @@ A check that cannot fail is worth nothing. `exam/rough/damage.sh` breaks the pro
 | the icon does not come back | Explorer restarts (same run) |
 | who cleans up also ends the recording of the next program | killed and started at once: 12 of 12 ([run](https://github.com/mxuende/hitchhound/actions/runs/52201384998)); two earlier versions of this check did not see it |
 
-Some checks showed it without help, because the program really failed them once: whoever ended a frozen program was blamed (ARM), names were cut or misspelt, answers stayed "not sure" for ever after one full disk, the recording of a killed program went on until the next start, its files stayed, the old second process ended a new recording (1 of 12).
+Some checks showed it without help, because the program really failed them once: whoever ended a frozen program was blamed (ARM), names were cut or misspelt, answers stayed "not sure" for ever after one full disk, the recording of a killed program went on until the next start, its files stayed, the old second process ended a new recording (1 of 12), the files of a killed program stayed when it was removed.
 Not broken on purpose yet: the dead network drive, screens, power plans, called-off restarts.
 
 ## Damaged and random recordings (Linux)
 * 131,087 damaged or random recordings with 252 million events: no crash, slowest 0.5 s.
-* Holes: the same recording is judged whole and with 13 kinds of holes. In real recordings from Windows: 15,600 holes, 0 wrong names. In made-up worlds a few cases still give a wrong name; in all of them events are missing and nothing in the recording says so. We have not seen Windows' ring lose events in that way.
+* Holes: the same recording is judged whole and with 13 kinds of holes. In real recordings from Windows: 15,600 holes, 0 wrong names. In made-up worlds none is wrong without a hole, and none if the recording says that something is missing. Wrong names are left where nothing says so, see [Open](#open).
+* The same worlds told differently: only the name of a network driver and no data that arrived (must be "not sure"), and old programs that fetch their memory back after a shortage (must never be called guilty themselves). An older version of the engine named them 127 times in 1,782 judgements, the present one never.
+* Real recordings cut off at every length: 8 recordings, 64 lengths, 0 wrong ([run](https://github.com/mxuende/hitchhound/actions/runs/52283280162)).
+* This test has been wrong itself: with some seeds a made-up world had no freeze at all, and that counted as passed. Now it fails.
 
 ## What cannot be tested here
 * **Real sleep.** Windows says itself that these machines cannot sleep. We hold the program still, move the clock and send the messages Windows sends. The clocks and drivers of a computer that really wakes up behave differently.
@@ -187,7 +196,13 @@ Not broken on purpose yet: the dead network drive, screens, power plans, called-
 ## Open
 * ❌ Ten freezes in a row: the later answers take up to 4.9 s, 2 s wanted. A limit on how often we look, on purpose.
 * ❌ After the clock jumps by an hour an answer took up to 3.7 s: Windows starts overdue jobs, and our recording waits for the disk. The same with 300 more programs, once (2.4 s).
-* 🔧 Whoever ended a frozen program was named once in 36 (ARM). Repaired in 033abf4, being repeated.
-* 🔧 After a full disk every later answer was "not sure". Repaired in 8d35962, being repeated.
-* 🔧 The second process of a killed program ended the recording of the next one once in 36. Repaired in 4ffd4a3, being repeated.
-* 🔧 Killed and then removed without another start: the folder of the last recording (about 5 MB) stays. Reported, being repeated.
+* ❌ Made-up worlds: if the ring has written over the beginning, "a system thread writes for somebody else" is called a slow disk (2 seeds). Reported.
+* ❌ Made-up worlds: a file whose last pieces are missing gave three wrong names. Real files know how many pieces they should have; the reader does not compare yet.
+* ❌ Made-up worlds: a few seeds are wrong if one kind of event is missing altogether without a word, for example everything about drivers. We have not seen Windows do that.
+* 🔧 Handles after user switches: now and then 4 more (2025, ARM), not at every switch. Nothing grew in five hours without switches.
+
+Repaired since the last full run, and repeated:
+* ✅ Whoever ended a frozen program was named once in 36: now 0 of 150 ([run](https://github.com/mxuende/hitchhound/actions/runs/52205725013), [run](https://github.com/mxuende/hitchhound/actions/runs/52283280162)).
+* ✅ After a full disk every later answer was "not sure": now 4 of 4 right ([run](https://github.com/mxuende/hitchhound/actions/runs/52205496015), 2022).
+* ✅ The second process of a killed program ended the recording of the next one: now 0 of 40 (same run, 2022).
+* ✅ Killed and then removed: nothing stays (three systems, "Days" above).

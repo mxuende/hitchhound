@@ -17,7 +17,7 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | "Not sure" in at most 20% | ❌ secret exam 28.1% in the first third of round 4 (31.6% in round 3, 34.6% in round 2, 17% in round 1); real Windows 96 of 425 = 22.6% in the third full run |
 | Right for random people with random habits, not only for causes we thought of ([how](TESTPLAN.md#random-people-line-10)) | ❌ 17 people counted of 28 ([run](https://github.com/mxuende/hitchhound/actions/runs/52128796053)): of 148 planted ones 44 right, 99 not sure, 2 wrong; on full disks no answer at all. Repairs under way; then the same people again, then 100 |
 | Tells apart: clock, network, disk, another program | ✅ 780 of 780 answers from the network found, none of 4,944 other waits called the network, on six machines ([run](https://github.com/mxuende/hitchhound/actions/runs/52242289117)); also right while the same program loads something ([numbers](ETL.md#who-ended-the-wait)) |
-| Gaps in a recording make it less sure, never wrong | 🔧 |
+| Gaps in a recording make it less sure, never wrong | ✅ real recordings: 15,600 holes, and cut off at every length ([run](https://github.com/mxuende/hitchhound/actions/runs/52283280162)), 0 wrong; 🔧 made-up worlds: a few seeds are still wrong when nothing says that something is missing ([list](ROUGH.md#open)) |
 | Names the plug-in, input method or right-click add-on inside a program | ✅ planted ones on real Windows: 12 of 24 freezes named, 10 not sure, 2 "inside the program", none wrong ([run](https://github.com/mxuende/hitchhound/actions/runs/52207258594)); ❌ add-ons written in .NET, hooks, and an add-on's own thread are not named ([limits](ETL.md#the-closer-look-as-it-is-built-in)); 👤 real add-ons not tried yet |
 | Names who keeps a file locked | ✅ opening, and saving with `ReplaceFile`: 8 of 8 on real Windows ([run](https://github.com/mxuende/hitchhound/actions/runs/52207258594)); ❌ saving with plain `MoveFileEx`: not sure, Windows does not say why it refuses; ❌ two programs at once: not sure |
 | Names the network drive, printer or disk | 🔧 network drive: a folder on a computer that does not answer shows itself in the stack, 2 of 2 on real Windows ([run](https://github.com/mxuende/hitchhound/actions/runs/52242098248)), the engine uses it; in the contest still not sure, because the closer look stopped too early ([repair](ETL.md#the-closer-look-as-it-is-built-in)); ❌ where Linux in Windows is installed: not sure; ⬜ printer |
@@ -44,7 +44,7 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | No wake-ups when nobody uses the computer | ✅ 0 in 60 s, 6.5 minutes after the last input (same run); once 2, reason not found, since then the test says it |
 | Slows the computer by less than 1% | ✅ on average: 0.56%, 2 x standard error 0.28, over ten runs agreed beforehand, all counted; one of the ten was over the line (1.4%). A job that only hands over between threads loses 6% to 15% ([how](WINDOWS.md#4-what-it-costs)) |
 | Writes nothing to the disk | ✅ while all is well; ❌ a look into a freeze writes a temporary file of up to 24 MB and deletes it; Windows offers no way without a file ([why](WINDOWS.md#1-the-recorder)). For about 0.1 s others wait for the disk because of it, 0.5 s before ([numbers](WINDOWS.md#what-a-look-does-to-the-disk)) |
-| The same cost after an hour and after a day | ✅ flat after an hour on six machines ([run](https://github.com/mxuende/hitchhound/actions/runs/52170294041)); one version before it grew; ⬜ after a day |
+| The same cost after an hour and after a day | ✅ flat after an hour on six machines ([run](https://github.com/mxuende/hitchhound/actions/runs/52170294041)); after five hours on two ([run](https://github.com/mxuende/hitchhound/actions/runs/52203468915)); one version before it grew; ⬜ after a day |
 | Battery use on laptops | 👤 |
 
 ## 4. Install, use, remove
@@ -52,12 +52,12 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | --- | --- |
 | Double-click to install, administrator rights asked once | 🔧 |
 | Starts on a fresh Windows, nothing else to install | ✅ it needs only libraries that are part of Windows, checked at every build ([run](https://github.com/mxuende/hitchhound/actions/runs/52166849129)) |
-| Nothing left after removing it | 🔧 |
+| Nothing left after removing it | ✅ also after it was killed, three systems ([run](https://github.com/mxuende/hitchhound/actions/runs/52240192272)) |
 | Updates keep history and settings | ⬜ |
-| Pause, resume, start with Windows | 🔧 |
-| Killed hard: nothing left behind, starts again | ✅ Windows Server 2025; 🔧 ARM |
-| Disk full, no rights, other recorders running | 🔧 |
-| Two users signed in, switching users | ⬜ |
+| Pause, resume, start with Windows | ✅ three systems, twelve pauses, three imitated restarts ([run](https://github.com/mxuende/hitchhound/actions/runs/52240192272)); on ARM half of the answers right after a pause are "not sure" |
+| Killed hard: nothing left behind, starts again | ✅ three systems ([run](https://github.com/mxuende/hitchhound/actions/runs/52202798443)), also when started again at once: 40 of 40 ([run](https://github.com/mxuende/hitchhound/actions/runs/52205496015), 2022) |
+| Disk full, no rights, other recorders running | ✅ three systems ([run](https://github.com/mxuende/hitchhound/actions/runs/52202798443)); after a full disk answers are right again ([run](https://github.com/mxuende/hitchhound/actions/runs/52205496015), 2022) |
+| Two users signed in, switching users | ✅ switched away and back twenty times, nothing recorded meanwhile, three systems ([run](https://github.com/mxuende/hitchhound/actions/runs/52240192272)); 🔧 now and then 4 handles more |
 
 ## 5. What people see
 | Detail | State |
@@ -92,7 +92,7 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | Detail | State |
 | --- | --- |
 | Windows Server 2022 and 2025 | 🔧 |
-| Windows 11 on ARM | 🔧 the rough groups "long" and "misc" pass ([run](https://github.com/mxuende/hitchhound/actions/runs/52065748664)), the others are to come |
+| Windows 11 on ARM | 🔧 all rough groups run there ([run](https://github.com/mxuende/hitchhound/actions/runs/52202798443)); open: ten freezes in a row, changing the clock ([list](ROUGH.md#open)) |
 | Windows 10 and ordinary Windows 11 at home | 👤 not available on the free test machines |
 | Graphics, sound and network drivers of different makers | 👤 |
 | WeChat, QQ, Chinese virus scanners and input methods | 👤 |
