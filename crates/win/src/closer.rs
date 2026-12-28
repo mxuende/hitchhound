@@ -219,11 +219,18 @@ pub fn guard(args: &[String]) -> Result<Vec<String>, String> {
     if n > 0 {
         return Ok(vec![]);
     }
-    // Is a new one running already? It has the same names, and it has cleaned up itself.
+    // A new one may start at any moment, with sessions of the same names. Only what is running now is ours to stop.
+    let old: Vec<_> = names.iter().filter_map(|n| running(n)).collect();
+    // Is a new one there already? It has cleaned up itself.
     for _ in 0..20 {
         let m = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(one).as_ptr()) };
         if m.is_null() {
-            names.iter().for_each(|n| { let _ = etw::stop(n); });
+            for (name, writer, session) in old {
+                if running(name).is_some_and(|r| r.1 == writer) {
+                    // By its number: another one with the same name that starts just now is not meant.
+                    unsafe { ControlTraceW(session, null(), &mut props().p, EVENT_TRACE_CONTROL_STOP) };
+                }
+            }
             // What it had saved names the files of the user. A helper of it may still have one open for a moment.
             for wait in [0, 300, 600] {
                 std::thread::sleep(Duration::from_millis(wait));
@@ -237,6 +244,13 @@ pub fn guard(args: &[String]) -> Result<Vec<String>, String> {
     Ok(vec![])
 }
 
+/// A session, the thread of Windows that writes for it, and its number. The number is used again, the thread is a new one.
+fn running(name: &str) -> Option<(&str, usize, CONTROLTRACE_HANDLE)> {
+    let mut x = props();
+    (control(name, &mut x, EVENT_TRACE_CONTROL_QUERY) == 0)
+        .then(|| (name, x.p.LoggerThreadId as usize, CONTROLTRACE_HANDLE { Value: unsafe { x.p.Wnode.Anonymous1.HistoricalContext } }))
+}
+
 // ---- whose code
 
 /// CLASSIC_EVENT_ID of "a thread comes to a processor" and "the clock asks who is running".
@@ -248,13 +262,7 @@ struct On(CONTROLTRACE_HANDLE, Option<[u32; 8]>);
 
 impl On {
     fn new(session: &str) -> Result<On, String> {
-        let mut x = props();
-        let rc = control(session, &mut x, EVENT_TRACE_CONTROL_QUERY);
-        if rc != 0 {
-            return Err(why(rc));
-        }
-        // Asked for by name, Windows answers with the number of the session here.
-        let mut on = On(CONTROLTRACE_HANDLE { Value: unsafe { x.p.Wnode.Anonymous1.HistoricalContext } }, None);
+        let mut on = On(running(session).ok_or("the recording is not running")?.2, None);
         let rc = on.stacks_with(&[SWITCH, SAMPLE]);
         if rc != 0 {
             return Err(why(rc));
