@@ -10,7 +10,9 @@ use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex};
-use windows_sys::Win32::System::Threading::{ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentThread, SetThreadPriority, ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS, THREAD_PRIORITY_HIGHEST,
+};
 
 /// What every member of the cast is told on its first input line.
 #[derive(Clone)]
@@ -220,11 +222,21 @@ fn culprit(o: Orders) -> Result<Play, String> {
             let high = o.plan.cause == Cause::HighBurst;
             // At normal priority Windows lets the window in front pass, and nothing freezes.
             process_class(if high { HIGH_PRIORITY_CLASS } else { ABOVE_NORMAL_PRIORITY_CLASS });
+            // Windows for people gives it more priority still, so there "just above" is not enough.
+            let more = !high && for_people();
             from_start(move |start| {
                 o.at_each_stall(start, 0, |end| {
                     if !o.silent {
                         let count = if high { n } else { 4 * n };
-                        together((0..count).map(|_| std::thread::spawn(move || spin_until(end))).collect());
+                        let busy = move |_| {
+                            std::thread::spawn(move || {
+                                if more {
+                                    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+                                }
+                                spin_until(end)
+                            })
+                        };
+                        together((0..count).map(busy).collect());
                     }
                 })
             })

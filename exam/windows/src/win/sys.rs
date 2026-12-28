@@ -361,3 +361,14 @@ pub fn memory_mb() -> (u64, u64) {
 pub fn process_class(c: PROCESS_CREATION_FLAGS) {
     unsafe { SetPriorityClass(GetCurrentProcess(), c) };
 }
+
+/// Windows for people, not a server: there the program in front runs longer and at a higher priority.
+pub fn for_people() -> bool {
+    use windows_sys::Win32::System::SystemInformation::*;
+    unsafe {
+        let mut v: OSVERSIONINFOEXW = std::mem::zeroed();
+        v.dwOSVersionInfoSize = std::mem::size_of::<OSVERSIONINFOEXW>() as u32;
+        v.wProductType = 1; // VER_NT_WORKSTATION
+        VerifyVersionInfoW(&mut v, VER_PRODUCT_TYPE, VerSetConditionMask(0, VER_PRODUCT_TYPE, 1)) != 0
+    }
+}
