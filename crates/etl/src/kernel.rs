@@ -1039,7 +1039,7 @@ pub fn build(file: &mut File<'_>, known: &Known) -> Recording {
         limits: Map::default(),
         slices: vec![],
         timers: HashMap::new(),
-        files: HashMap::new(),
+        files: known.files.iter().map(|f| (f.0, Cow::Owned(f.1.encode_utf16().flat_map(u16::to_le_bytes).collect()))).collect(),
         nameless: HashMap::new(),
         images: BTreeMap::new(),
         routines: vec![],

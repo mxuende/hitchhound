@@ -443,6 +443,33 @@ fn file_names() {
     }
 }
 
+/// The recording has no names, but somebody has asked before which file is the swap file.
+#[test]
+fn files_known_before() {
+    let swap = r"\Device\HarddiskVolume3\pagefile.sys";
+    let known = Known { files: vec![(0xf1, swap.into())], ..Default::default() };
+    let faults = |e: &Etl| {
+        let t = read_with(&e.bytes(), &known).unwrap().trace;
+        let name = |f: Option<Str>| f.map(|f| t.strings[f as usize].clone());
+        t.events.iter().filter_map(|e| if let Kind::HardFault { file, .. } = e.kind { Some(name(file)) } else { None }).collect::<Vec<_>>()
+    };
+    for wide in [true, false] {
+        let mut e = etl(wide);
+        e.buf(0, |b| {
+            b.hard_fault(2500, 2010, 0xf1, 6);
+            b.hard_fault(2600, 2510, 0xf2, 6);
+            b.hard_fault(2700, 2610, 0, 6);
+        });
+        assert_eq!(faults(&e), [Some(swap.to_string()), None, None]);
+        // The recording knows better: this key belongs to another file by now.
+        e.buf(0, |b| {
+            b.file(2800, 32, 0xf1, r"\new.txt");
+            b.hard_fault(2900, 2810, 0xf1, 6);
+        });
+        assert_eq!(faults(&e)[3].as_deref(), Some(r"\new.txt"));
+    }
+}
+
 #[test]
 fn drivers() {
     let mut e = etl(true);

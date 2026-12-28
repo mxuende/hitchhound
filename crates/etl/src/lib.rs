@@ -57,6 +57,9 @@ pub struct Known {
     /// When programs that still live were started, on the clock of the recording (QueryPerformanceCounter); 0 = before that
     /// clock began. It may be up to 20 ms too early: Windows notes it with a coarse clock.
     pub born: Vec<(Pid, u64)>,
+    /// Files that stay open as long as the computer runs, by the key they have in recordings: those Windows swaps memory to.
+    /// Without them nobody can tell whether a page was fetched because memory had been short.
+    pub files: Vec<(u64, String)>,
 }
 
 #[derive(Clone, Debug, Default)]
