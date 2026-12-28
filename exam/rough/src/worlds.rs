@@ -67,7 +67,11 @@ pub fn to_etl(t: &Trace, buffer: usize, extra: &dyn Fn(&mut builder::Buf)) -> (V
                     let pid = t.threads.get(&target).map_or(0, |x| x.pid);
                     all[c].push(Box::new(move |b| b.received(now, false, pid)));
                 }
-                all[c].push(Box::new(move |b| b.ready(now, target, cpu.is_none() as u8)));
+                // Windows raises whoever gets data from the network by two
+                all[c].push(Box::new(move |b| match by {
+                    Waker::Network => b.raised(now, target, 1, 2),
+                    _ => b.ready(now, target, cpu.is_none() as u8),
+                }));
                 let routine = match by {
                     _ if cpu.is_some() => None,
                     Waker::Timer => Some((69, CORE + 0x1000)),
@@ -382,6 +386,41 @@ pub fn told_less(worlds: u64, seed: u64) -> bool {
         good &= bad == 0 && stalls > 0;
         println!("CHECK told-less-{} {} {what}: stalls={stalls} right={right} unsure={unsure} WRONG={bad} wrong_after_holes_that_cannot_happen={unlikely}", i + 1, if bad == 0 && stalls > 0 { "PASS" } else { "FAIL" });
     }
+    good & odd_births(worlds, seed)
+}
+
+/// Windows is asked when every living program was started. A nonsense answer must not change the story of anybody else,
+/// and nobody can have been started after the end of the recording.
+fn odd_births(worlds: u64, seed: u64) -> bool {
+    let (mut tries, mut others, mut later, mut taken) = (0, 0, 0, 0);
+    for w in 0..worlds {
+        let id = seed + w * 7919;
+        let c = world(id, "hog");
+        let mut pids: Vec<Pid> = c.trace.processes.keys().copied().collect();
+        pids.sort();
+        let end = 10_000 + c.trace.events.last().map_or(0, |e| e.t) / TICK;
+        let files = [Some(to_etl(&c.trace, 4096, &|_| ())), gone(&c, c.stalls.first().map_or(0, |s| s.1), false), gone(&c, c.stalls.first().map_or(0, |s| s.1), true)];
+        for (f, known) in files.into_iter().flatten() {
+            // only a recording with gaps needs an answer from outside
+            let size = u32::from_le_bytes([f[0], f[1], f[2], f[3]]) as usize;
+            let f: Vec<u8> = f.chunks(size).enumerate().filter(|(n, _)| n % 7 != 3).flat_map(|(_, c)| c.to_vec()).collect();
+            let Ok(plain) = read_with(&f, &known) else { continue };
+            for pid in pids.iter().copied().chain([4_000_000]) {
+                for born in [u64::MAX, u64::MAX / 2, end + 10_000_000, end + 1, 0, 1, end / 2] {
+                    let mut k = known.clone();
+                    k.born = vec![(pid, born)];
+                    let Ok(r) = read_with(&f, &k) else { continue };
+                    tries += 1;
+                    let rest = |t: &Trace| -> std::collections::BTreeMap<Pid, Ns> { t.started.iter().filter(|x| *x.0 != pid).map(|x| (*x.0, *x.1)).collect() };
+                    others += (rest(&r.trace) != rest(&plain.trace)) as u32;
+                    later += r.trace.started.values().any(|t| *t > r.trace.events.last().map_or(0, |e| e.t)) as u32;
+                    taken += (r.trace.started.get(&pid) != plain.trace.started.get(&pid)) as u32; // or the test tests nothing
+                }
+            }
+        }
+    }
+    let good = taken > 0 && others == 0 && later == 0;
+    println!("CHECK odd-start-times {} tries={tries} changed_somebody_else={others} started_after_the_end={later} believed={taken}", if good { "PASS" } else { "FAIL" });
     good
 }
 
