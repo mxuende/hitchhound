@@ -32,13 +32,29 @@ struct Play {
     end: f64,
     stacks: Vec<(f64, &'static str, Vec<(&'static str, PartOf)>, bool)>,
     refused: Vec<(f64, f64, &'static str, Pid)>,
+    /// when the pauses ended
+    pauses: Vec<f64>,
+}
+
+thread_local! {
+    /// Does the recording tell a pause from other waits? Real Windows does (`DelayExecution`).
+    static KNOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The same with pauses that look like any other wait, and with pauses that the recording calls so.
+fn both(test: impl Fn(bool)) {
+    for known in [false, true] {
+        KNOWN.set(known);
+        println!("pauses are known: {known}");
+        test(known);
+    }
 }
 
 fn play() -> Play {
     let mut d = Draw::new(4);
     let app = d.program("app.exe");
     d.run(0, app, 999.0, 1000.2, WAIT).driver(3, 900.0, 900.05, "storport.sys");
-    Play { d, app, end: 0.0, stacks: vec![], refused: vec![] }
+    Play { d, app, end: 0.0, stacks: vec![], refused: vec![], pauses: vec![] }
 }
 
 impl Play {
@@ -53,6 +69,7 @@ impl Play {
             t += 0.2;
         }
         self.end = end;
+        self.pauses = ends.clone();
         (self, ends)
     }
     fn stack(mut self, t: f64, call: &'static str, modules: &[(&'static str, PartOf)]) -> Play {
@@ -75,6 +92,13 @@ impl Play {
         out.sort_by_key(|s| s.t);
         let refused = self.refused.iter().map(|r| Refused { tid: self.app, from: ms(r.0), to: ms(r.1), file: self.d.text(r.2), holder: r.3 }).collect();
         let mut trace = self.d.trace();
+        for t in self.pauses.iter().filter(|t| KNOWN.get() && !self.stacks.iter().any(|s| s.0 == **t && s.1 == WAIT_CALL)) {
+            let began = trace.events.iter_mut().rev().filter(|e| e.t < ms(*t)).find_map(|e| match &mut e.kind {
+                Kind::Switch { prev, off, .. } if *prev == self.app => Some(off),
+                _ => None,
+            });
+            *began.unwrap() = SLEEP;
+        }
         (trace.stacks, trace.refused) = (out, refused);
         trace
     }
@@ -97,32 +121,36 @@ fn add_on(v: &Verdict, file: &str, least: Sure) {
 
 #[test]
 fn an_add_on_that_sleeps_is_named() {
-    // called by the program itself: likely at most, for a file in between could look the same
-    let (p, _) = play().pauses(900.0, 1900.2);
-    let mut p = p.stack(1900.2, SLEEP_CALL, &[NTDLL, BASE, SLEEPER, P, USER, P, BASE, NTDLL]);
-    let v = p.ask();
-    add_on(&v, "sleeper.dll", Likely);
-    assert!(v.sure == Likely && v.how == How::OwnWait && v.chain.last().is_some_and(|l| l.on == "sleeper.dll"), "{v:#?}");
-    assert_eq!(p.blind().sure, Unsure);
-    // called by Windows, as an input method or an entry of the right-click menu is
-    for by in [MSCTF, SHELL, USER] {
+    both(|known| {
+        // called by the program itself: likely at most, for a file in between could look the same
         let (p, _) = play().pauses(900.0, 1900.2);
-        add_on(&p.stack(1900.2, SLEEP_CALL, &[NTDLL, BASE, SLEEPER, by, P, NTDLL]).ask(), "sleeper.dll", Certain);
-        // it waits for a server of its own that never answers
-        let (p, _) = play().pauses(900.0, 1900.2);
-        add_on(&p.stack(1900.2, WAIT_CALL, &[NTDLL, BASE, SLEEPER, by, P, NTDLL]).ask(), "sleeper.dll", Certain);
-    }
+        let mut p = p.stack(1900.2, SLEEP_CALL, &[NTDLL, BASE, SLEEPER, P, USER, P, BASE, NTDLL]);
+        let v = p.ask();
+        add_on(&v, "sleeper.dll", Likely);
+        assert!(v.sure == Likely && v.how == How::OwnWait && v.chain.last().is_some_and(|l| l.on == "sleeper.dll"), "{v:#?}");
+        assert!(p.blind().sure == Unsure || known && p.blind().culprit == Itself);
+        // called by Windows, as an input method or an entry of the right-click menu is
+        for by in [MSCTF, SHELL, USER] {
+            let (p, _) = play().pauses(900.0, 1900.2);
+            add_on(&p.stack(1900.2, SLEEP_CALL, &[NTDLL, BASE, SLEEPER, by, P, NTDLL]).ask(), "sleeper.dll", Certain);
+            // it waits for a server of its own that never answers
+            let (p, _) = play().pauses(900.0, 1900.2);
+            add_on(&p.stack(1900.2, WAIT_CALL, &[NTDLL, BASE, SLEEPER, by, P, NTDLL]).ask(), "sleeper.dll", Certain);
+        }
+    });
 }
 
 #[test]
 fn an_add_on_that_sleeps_in_short_pieces_is_named() {
-    // the closer look begins 350 ms after the freeze
-    for call in [SLEEP_CALL, WAIT_CALL] {
-        let (p, ends) = play().pauses(15.8, 2200.0);
-        let mut p = p.all(&ends, 1350.0, call, &[NTDLL, BASE, SLEEPER, P, USER, P, NTDLL]);
-        add_on(&p.ask(), "sleeper.dll", Likely);
-        assert_eq!(p.blind().sure, Unsure);
-    }
+    both(|_| {
+        // the closer look begins 350 ms after the freeze
+        for call in [SLEEP_CALL, WAIT_CALL] {
+            let (p, ends) = play().pauses(15.8, 2200.0);
+            let mut p = p.all(&ends, 1350.0, call, &[NTDLL, BASE, SLEEPER, P, USER, P, NTDLL]);
+            add_on(&p.ask(), "sleeper.dll", Likely);
+            assert_eq!(p.blind().sure, Unsure);
+        }
+    });
 }
 
 #[test]
@@ -171,47 +199,53 @@ fn a_wait_for_an_own_thread_is_never_the_add_ons() {
 
 #[test]
 fn a_long_sleep_of_its_own_is_its_own() {
-    for stack in [&[NTDLL, BASE, P, USER, P, NTDLL][..], &[NTDLL, BASE, P, SLEEPER, P, NTDLL], &[NTDLL, EVERY, BASE, P, USER, P, NTDLL]] {
-        let (p, _) = play().pauses(900.0, 1900.2);
-        let mut p = p.stack(1900.2, SLEEP_CALL, stack);
-        let v = p.ask();
-        assert!(v.culprit == Itself && v.sure == Likely, "{v:#?}");
-        assert_eq!(p.blind().sure, Unsure);
-        // a time limit that ran out is no sleep: who should have answered?
-        let (p, _) = play().pauses(900.0, 1900.2);
-        assert_eq!(p.stack(1900.2, WAIT_CALL, stack).ask().sure, Unsure);
-    }
+    both(|known| {
+        for stack in [&[NTDLL, BASE, P, USER, P, NTDLL][..], &[NTDLL, BASE, P, SLEEPER, P, NTDLL], &[NTDLL, EVERY, BASE, P, USER, P, NTDLL]] {
+            let (p, _) = play().pauses(900.0, 1900.2);
+            let mut p = p.stack(1900.2, SLEEP_CALL, stack);
+            let v = p.ask();
+            assert!(v.culprit == Itself && v.sure >= Likely, "{v:#?}");
+            // the recording may call it a sleep even if nobody looked closer
+            let v = p.blind();
+            assert!(if known { v.culprit == Itself } else { v.sure == Unsure }, "{v:#?}");
+            // a time limit that ran out is no sleep: who should have answered?
+            let (p, _) = play().pauses(900.0, 1900.2);
+            assert_eq!(p.stack(1900.2, WAIT_CALL, stack).ask().sure, Unsure);
+        }
+    });
 }
 
 #[test]
 fn a_file_that_only_passes_calls_on_is_not_named() {
-    let innocent = |v: &Verdict| assert!(!matches!(v.culprit, AddOn { .. }) || v.sure == Unsure, "{v:#?}");
-    let hook = ("C:\\Guard\\guard.dll", Others);
-    for call in [SLEEP_CALL, WAIT_CALL] {
-        for stack in [
-            &[NTDLL, BASE, EVERY, P, USER, P, NTDLL][..], // it hooks Sleep in the program
-            &[NTDLL, EVERY, BASE, P, USER, P, NTDLL],     // ... or one level deeper
-            &[NTDLL, hook, BASE, P, USER, P, NTDLL],
-            &[NTDLL, EVERY, P, NTDLL],
-            &[NTDLL, BASE, EVERY, SHELL, P, NTDLL], // Windows' own part waited there, or an entry of the menu: not to be told
-        ] {
+    both(|_| {
+        let innocent = |v: &Verdict| assert!(!matches!(v.culprit, AddOn { .. }) || v.sure == Unsure, "{v:#?}");
+        let hook = ("C:\\Guard\\guard.dll", Others);
+        for call in [SLEEP_CALL, WAIT_CALL] {
+            for stack in [
+                &[NTDLL, BASE, EVERY, P, USER, P, NTDLL][..], // it hooks Sleep in the program
+                &[NTDLL, EVERY, BASE, P, USER, P, NTDLL],     // ... or one level deeper
+                &[NTDLL, hook, BASE, P, USER, P, NTDLL],
+                &[NTDLL, EVERY, P, NTDLL],
+                &[NTDLL, BASE, EVERY, SHELL, P, NTDLL], // Windows' own part waited there, or an entry of the menu: not to be told
+            ] {
+                let (p, _) = play().pauses(900.0, 1900.2);
+                innocent(&p.stack(1900.2, call, stack).ask());
+                let (p, ends) = play().pauses(50.0, 2200.0);
+                innocent(&p.all(&ends, 1350.0, call, stack).ask());
+            }
+            // but an input method that Windows calls is named, although it is loaded everywhere
             let (p, _) = play().pauses(900.0, 1900.2);
-            innocent(&p.stack(1900.2, call, stack).ask());
-            let (p, ends) = play().pauses(50.0, 2200.0);
-            innocent(&p.all(&ends, 1350.0, call, stack).ask());
+            add_on(&p.stack(1900.2, call, &[NTDLL, BASE, ("C:\\Windows\\System32\\words.ime", Everywhere), MSCTF, USER, P, NTDLL]).ask(), "words.ime", Likely);
+            // and the guilty one is found behind the hook
+            let (p, _) = play().pauses(900.0, 1900.2);
+            add_on(&p.stack(1900.2, call, &[NTDLL, EVERY, BASE, SLEEPER, SHELL, P, NTDLL]).ask(), "sleeper.dll", Certain);
         }
-        // but an input method that Windows calls is named, although it is loaded everywhere
+        // the outer end is missing: whoever called is not known
         let (p, _) = play().pauses(900.0, 1900.2);
-        add_on(&p.stack(1900.2, call, &[NTDLL, BASE, ("C:\\Windows\\System32\\words.ime", Everywhere), MSCTF, USER, P, NTDLL]).ask(), "words.ime", Likely);
-        // and the guilty one is found behind the hook
-        let (p, _) = play().pauses(900.0, 1900.2);
-        add_on(&p.stack(1900.2, call, &[NTDLL, EVERY, BASE, SLEEPER, SHELL, P, NTDLL]).ask(), "sleeper.dll", Certain);
-    }
-    // the outer end is missing: whoever called is not known
-    let (p, _) = play().pauses(900.0, 1900.2);
-    let mut p = p.stack(1900.2, SLEEP_CALL, &[NTDLL, BASE, SLEEPER]);
-    p.stacks[0].3 = false;
-    assert_eq!(p.ask().sure, Unsure);
+        let mut p = p.stack(1900.2, SLEEP_CALL, &[NTDLL, BASE, SLEEPER]);
+        p.stacks[0].3 = false;
+        assert_eq!(p.ask().sure, Unsure);
+    });
 }
 
 #[test]
@@ -229,16 +263,18 @@ fn a_cause_of_its_own_goes_first() {
 
 #[test]
 fn stacks_of_another_moment_or_thread_change_nothing() {
-    let (p, _) = play().pauses(900.0, 1900.2);
-    let blamed = &[NTDLL, BASE, SLEEPER, SHELL, P, NTDLL];
-    let mut p = p.stack(999.0, SLEEP_CALL, blamed).stack(1500.0, SLEEP_CALL, blamed).stack(1900.1, SLEEP_CALL, blamed).stack(1903.0, "", blamed).stack(2500.0, SLEEP_CALL, blamed);
-    let v = p.ask();
-    assert!(v == p.blind() || v.sure == Unsure, "{v:#?}");
-    let mut t = p.trace();
-    t.stacks.retain(|s| s.t == ms(1900.1));
-    t.stacks.iter_mut().for_each(|s| (s.t, s.tid) = (ms(1900.2), 7777));
-    let v = look(&t, &Stall { victim: p.app, from: ms(1000.0), to: ms(1901.2) });
-    assert_eq!(v, p.blind());
+    both(|_| {
+        let (p, _) = play().pauses(900.0, 1900.2);
+        let blamed = &[NTDLL, BASE, SLEEPER, SHELL, P, NTDLL];
+        let mut p = p.stack(999.0, SLEEP_CALL, blamed).stack(1500.0, SLEEP_CALL, blamed).stack(1900.1, SLEEP_CALL, blamed).stack(1903.0, "", blamed).stack(2500.0, SLEEP_CALL, blamed);
+        let v = p.ask();
+        assert!(v == p.blind() || v.sure == Unsure, "{v:#?}");
+        let mut t = p.trace();
+        t.stacks.retain(|s| s.t == ms(1900.1));
+        t.stacks.iter_mut().for_each(|s| (s.t, s.tid) = (ms(1900.2), 7777));
+        let v = look(&t, &Stall { victim: p.app, from: ms(1000.0), to: ms(1901.2) });
+        assert_eq!(v, p.blind());
+    });
 }
 
 /// app.exe tries to open a file every 50 ms, and holder.exe has it open. The last try before the end is the last refusal
@@ -253,74 +289,86 @@ fn locked(end: f64, seen: (f64, f64), holder: impl Fn(&mut Play) -> Pid) -> Play
 
 #[test]
 fn the_holder_of_a_file_is_named() {
-    for (end, from) in [(2200.0, 1400.0), (1900.0, 1400.0), (3500.0, 1420.0)] {
-        // it sleeps, works, or does nothing at all with the file open
-        for what in 0..3 {
-            let mut p = locked(end, (from, LAST), |p| {
-                let h = p.d.program("holder.exe");
-                match what {
-                    0 => drop(p.d.run(1, h, 900.0, 900.5, WAIT).woken_by(end - 20.0, h, Waker::Timer).run(1, h, end - 20.0, end - 19.5, WAIT)),
-                    1 => drop(p.d.run(1, h, 900.0, end - 19.5, WAIT)),
-                    _ => {}
-                }
-                h
-            });
-            expect(&p.ask(), "holder.exe", How::HeldLock, Likely);
-            let v = p.blind();
-            assert_eq!(v.sure, Unsure, "{v:#?}");
+    both(|_| {
+        for (end, from) in [(2200.0, 1400.0), (1900.0, 1400.0), (3500.0, 1420.0)] {
+            // it sleeps, works, or does nothing at all with the file open
+            for what in 0..3 {
+                let mut p = locked(end, (from, LAST), |p| {
+                    let h = p.d.program("holder.exe");
+                    match what {
+                        0 => drop(p.d.run(1, h, 900.0, 900.5, WAIT).woken_by(end - 20.0, h, Waker::Timer).run(1, h, end - 20.0, end - 19.5, WAIT)),
+                        1 => drop(p.d.run(1, h, 900.0, end - 19.5, WAIT)),
+                        _ => {}
+                    }
+                    h
+                });
+                expect(&p.ask(), "holder.exe", How::HeldLock, Likely);
+                let v = p.blind();
+                assert_eq!(v.sure, Unsure, "{v:#?}");
+            }
         }
-    }
+    });
 }
 
 #[test]
 fn the_holder_that_waits_for_somebody_is_not_the_end() {
-    let mut p = locked(2200.0, (1400.0, LAST), |p| {
-        let (h, slow) = (p.d.program("holder.exe"), p.d.program("slow.exe"));
-        p.d.run(1, h, 900.0, 990.0, WAIT).wake(989.0, slow, h).run(2, slow, 989.1, 2180.0, WAIT).wake(2179.9, h, slow).run(1, h, 2180.0, 2180.5, WAIT);
-        h
+    both(|_| {
+        let mut p = locked(2200.0, (1400.0, LAST), |p| {
+            let (h, slow) = (p.d.program("holder.exe"), p.d.program("slow.exe"));
+            p.d.run(1, h, 900.0, 990.0, WAIT).wake(989.0, slow, h).run(2, slow, 989.1, 2180.0, WAIT).wake(2179.9, h, slow).run(1, h, 2180.0, 2180.5, WAIT);
+            h
+        });
+        let v = p.ask();
+        assert!(name(&v.culprit) == "slow.exe" || v.sure == Unsure, "{v:#?}");
+        assert!(v.chain.iter().any(|l| l.on == "holder.exe"), "{v:#?}");
     });
-    let v = p.ask();
-    assert!(name(&v.culprit) == "slow.exe" || v.sure == Unsure, "{v:#?}");
-    assert!(v.chain.iter().any(|l| l.on == "holder.exe"), "{v:#?}");
 }
 
 #[test]
 fn a_file_of_its_own_that_it_cannot_open_is_its_own_fault() {
-    let v = locked(2200.0, (1400.0, LAST), |p| p.app).ask();
-    assert!(v.culprit == Itself && v.sure >= Likely, "{v:#?}");
+    both(|_| {
+        let v = locked(2200.0, (1400.0, LAST), |p| p.app).ask();
+        assert!(v.culprit == Itself && v.sure >= Likely, "{v:#?}");
+    });
 }
 
 #[test]
 fn many_short_pauses_without_a_known_holder_are_not_sure() {
-    // two programs have the file, or it is replaced and not opened: nothing says so
-    let mut p = locked(2200.0, (1400.0, LAST), |_| 0);
-    p.refused.clear();
-    assert_eq!(p.ask().sure, Unsure);
+    both(|_| {
+        // two programs have the file, or it is replaced and not opened: nothing says so
+        let mut p = locked(2200.0, (1400.0, LAST), |_| 0);
+        p.refused.clear();
+        assert_eq!(p.ask().sure, Unsure);
+    });
 }
 
 #[test]
 fn a_holder_that_let_go_long_before_is_not_named() {
-    // the file was free after 1600, and the program went on pausing for some other reason; or it was refused before the freeze
-    for seen in [(1400.0, 1600.0), (500.0, 900.0), (2300.0, 2900.0)] {
-        let v = locked(2200.0, seen, |p| p.d.program("holder.exe")).ask();
-        assert!(v.sure == Unsure || name(&v.culprit) != "holder.exe", "{seen:?} {v:#?}");
-    }
-    // refused only while it slept for something else in between
-    let (mut p, _) = play().pauses(1200.0, 2200.0);
-    let h = p.d.program("holder.exe");
-    p.refused = vec![(1000.1, 2200.1, "C:\\Work\\report.docx", h)];
-    let v = p.ask();
-    assert!(v.sure == Unsure || name(&v.culprit) != "holder.exe", "{v:#?}");
+    both(|_| {
+        // the file was free after 1600, and the program went on pausing for some other reason; or it was refused before the freeze
+        for seen in [(1400.0, 1600.0), (500.0, 900.0), (2300.0, 2900.0)] {
+            let v = locked(2200.0, seen, |p| p.d.program("holder.exe")).ask();
+            assert!(v.sure == Unsure || name(&v.culprit) != "holder.exe", "{seen:?} {v:#?}");
+        }
+        // refused only while it slept for something else in between
+        let (mut p, _) = play().pauses(1200.0, 2200.0);
+        let h = p.d.program("holder.exe");
+        p.refused = vec![(1000.1, 2200.1, "C:\\Work\\report.docx", h)];
+        let v = p.ask();
+        assert!(v.sure == Unsure || name(&v.culprit) != "holder.exe", "{v:#?}");
+    });
 }
 
 #[test]
 fn a_refused_file_of_another_thread_changes_nothing() {
-    let mut p = locked(2200.0, (1400.0, LAST), |p| p.d.program("holder.exe"));
-    let mut t = p.trace();
-    t.refused[0].tid = 4242;
-    t.stacks.clear();
-    let v = look(&t, &Stall { victim: p.app, from: ms(1000.0), to: ms(2201.0) });
-    assert_eq!(v, p.blind());
+    both(|_| {
+        let mut p = locked(2200.0, (1400.0, LAST), |p| p.d.program("holder.exe"));
+        let mut t = p.trace();
+        t.refused[0].tid = 4242;
+        t.stacks.clear();
+        let v = look(&t, &Stall { victim: p.app, from: ms(1000.0), to: ms(2201.0) });
+        assert_eq!(v, p.blind());
+    });
 }
 
 /// Memory is short. `notes`: name, process number, GB now, GB before.

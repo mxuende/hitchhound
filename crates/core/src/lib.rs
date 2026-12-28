@@ -188,7 +188,6 @@ fn judge(ix: &Index, b: &Blame, victim: Th, nobody: Verdict, stall: &Stall, note
     let guess: f64 = b.steps.iter().filter(|s| party(s.who)).map(|s| s.guess).sum();
     let soft: f64 = b.steps.iter().filter(|s| party(s.who)).map(|s| s.soft).sum();
     let proven = first - guess;
-    let lost = ix.trace.lost as f64 / ix.trace.events.len() as f64;
     let mut sure = if proven - soft >= 0.75 * took && second <= 0.25 * first && unknown <= 0.1 * took {
         Sure::Certain
     } else if proven >= 0.6 * took && second <= 0.35 * first || proven >= 0.42 * took && second <= 0.25 * first && unknown <= 0.1 * took {
@@ -196,10 +195,7 @@ fn judge(ix: &Index, b: &Blame, victim: Th, nobody: Verdict, stall: &Stall, note
     } else {
         Sure::Unsure
     };
-    if lost > 0.0 {
-        sure = sure.min(Sure::Likely);
-    }
-    // Something is missing in the recording. If it is missing here, the deciding event may be among it.
+    // Something is missing in the recording: the deciding event may be among it. Nobody knows how much a lost buffer held, or when.
     let torn = ix.torn(stall.from, stall.to);
     let covered = stall.from >= ix.start && stall.to <= ix.trace.events.last().map_or(0, |e| e.t) && !ix.begins_late(stall.from);
     let whole = |ns: f64| (ns / 1e6).round();
@@ -217,7 +213,7 @@ fn judge(ix: &Index, b: &Blame, victim: Th, nobody: Verdict, stall: &Stall, note
     for s in steps.iter().take(6) {
         let _ = write!(notes, "; {} on {} {:?} {}, guess {} soft {}", label(ix, b.steps[s.up].who), label(ix, s.who), s.how, whole(s.own), whole(s.guess), whole(s.soft));
     }
-    if lost > 0.001 || lost > 0.0 && torn > 0 || torn >= 3 || !covered || ix.sort(victim) != Sort::User || chain.is_empty() {
+    if ix.trace.lost > 0 || torn >= 3 || !covered || ix.sort(victim) != Sort::User || chain.is_empty() {
         sure = Sure::Unsure;
     }
     Verdict { culprit: culprit(ix, b, who, me), how: b.steps[best].how, sure, chain, shares: listed, took: nobody.took }

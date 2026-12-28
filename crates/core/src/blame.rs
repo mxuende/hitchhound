@@ -728,12 +728,28 @@ impl<'a> Blame<'a> {
     /// `th` slept from `g0` to `tw`; we look at `a..b` of it.
     #[allow(clippy::too_many_arguments)]
     fn sleep(&mut self, th: Th, g0: Ns, tw: Ns, a: Ns, b: Ns, at: usize, q: Quest) {
+        // the frozen thread itself: a closer look may show what it paused for, and whose code did it
+        let first = q.depth == 0 && q.owner == NOBODY;
+        if first && self.refused(th, a, b, at) {
+            return;
+        }
+        let code = if first { self.stack_of_wait(th, tw).map(|s| self.code(s, true)) } else { None };
+        if let Some(Code::AddOn(file, clear)) = code {
+            return self.charge_add_on(at, file, clear, How::OwnWait, len(a, b));
+        }
         let was = self.guessing;
         // (a short sleep for each of our many questions is no search for something else)
-        self.guessing |= !matches!(q.many, Many::Ours(1..)) && self.again_and_again(th, g0, tw);
+        self.guessing |= !matches!(q.many, Many::Ours(1..)) && self.again_and_again(th, g0, tw) || code == Some(Code::Unclear);
         self.asleep = true;
         self.long_sleep = q.asker < SPECIAL && len(a, b) > 0.6 * len(q.since, q.until) && len(a, b) > 50e6;
-        self.own(th, a, b, len(a, b), How::OwnWait, at, q);
+        if first && code.is_none() {
+            self.own_unseen(th, a, b, len(a, b), How::OwnWait, at, q);
+        } else {
+            if first {
+                *self.inside.entry(None).or_default() += len(a, b);
+            }
+            self.own(th, a, b, len(a, b), How::OwnWait, at, q);
+        }
         (self.asleep, self.long_sleep) = (false, false);
         self.guessing = was;
     }
