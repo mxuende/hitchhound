@@ -151,6 +151,9 @@ pub struct Trace {
     pub events: Vec<Event>,
     pub threads: HashMap<Tid, Thread>,
     pub processes: HashMap<Pid, Process>,
+    /// When a program was started, on the clock of the events. 0: it was there before the recording began. Missing: nobody
+    /// knows. A number that was given to a second program belongs to the last one.
+    pub started: HashMap<Pid, Ns>,
     pub strings: Vec<String>,
     /// Sorted by time. Empty: nobody looked, which proves nothing.
     pub stacks: Vec<Stack>,

@@ -101,6 +101,11 @@ pub fn build(mut raw: Vec<Raw>, names: Names, lost: u64) -> Trace {
     let (mut tgid, mut comm, mut process) = (names.tgid, names.comm, names.process);
     // (sector start, end, sectors still to come, id, index of the start event)
     let mut open_io: Vec<(u64, u64, u64, u64, usize)> = vec![];
+    // Each processor has its own memory for events, and a busy one forgets sooner: from here on nobody has forgotten a start.
+    let mut first: HashMap<u16, Ns> = HashMap::new();
+    raw.iter().for_each(|r| _ = first.entry(r.cpu).or_insert(r.t));
+    let all_from = first.values().max().copied().unwrap_or(0).saturating_sub(first.values().min().copied().unwrap_or(0));
+    let sees_starts = lost == 0 && all_from < 50_000_000 && raw.iter().any(|r| matches!(r.ev, Ev::Fork { .. }));
     let mut io_id = 0u64;
     let mut cpus = 0u16;
     // per processor: last finished disk request, last local packet with its sender, open interrupts
@@ -169,7 +174,9 @@ pub fn build(mut raw: Vec<Raw>, names: Names, lost: u64) -> Trace {
                     (Ctx::Soft, _) => match soft_now.get(&r.cpu) {
                         Some(Some(1 | 8)) => Waker::Timer,
                         Some(Some(4 | 5)) => Waker::Driver(intern(&mut tr.strings, &mut strings, "disk")),
-                        Some(Some(v @ (2 | 3 | 6 | 0))) => Waker::Driver(intern(&mut tr.strings, &mut strings, &soft_name(*v))),
+                        // the kernel wakes whoever waits at the socket that the packet is for
+                        Some(Some(3)) => Waker::Network,
+                        Some(Some(v @ (2 | 6 | 0))) => Waker::Driver(intern(&mut tr.strings, &mut strings, &soft_name(*v))),
                         _ => Waker::Interrupt,
                     },
                     _ => Waker::Interrupt,
@@ -279,6 +286,7 @@ pub fn build(mut raw: Vec<Raw>, names: Names, lost: u64) -> Trace {
                 tgid.entry(child).or_insert(if thread { parent } else { child });
                 if !thread {
                     process.entry(child).or_default().parent = parent;
+                    tr.started.insert(child, r.t);
                 }
                 tr.events.push(Event { t: r.t, kind: Kind::Wake { target: child, by: Waker::Thread(r.tid) } });
             }
@@ -318,6 +326,11 @@ pub fn build(mut raw: Vec<Raw>, names: Names, lost: u64) -> Trace {
         }
     }
     tr.processes = process;
+    if sees_starts {
+        for pid in tr.processes.keys() {
+            tr.started.entry(*pid).or_insert(0);
+        }
+    }
     tr
 }
 
@@ -351,11 +364,33 @@ mod tests {
         assert_eq!(wake(vec![irq("eth0")], Ctx::Hard), (Off::Wait(Why::Object), "eth0".into()));
         assert_eq!(wake(vec![irq("eth0"), out], Ctx::Hard), (Off::Wait(Why::Sleep), "Timer".into()));
         assert_eq!(wake(vec![Ev::SoftIn { vec: 1 }], Ctx::Soft), (Off::Wait(Why::Sleep), "Timer".into()));
-        assert_eq!(wake(vec![Ev::SoftIn { vec: 3 }], Ctx::Soft), (Off::Wait(Why::Object), "softirq NET_RX".into()));
+        assert_eq!(wake(vec![Ev::SoftIn { vec: 3 }], Ctx::Soft), (Off::Wait(Why::Object), "Network".into()));
         assert_eq!(wake(vec![Ev::SoftIn { vec: 4 }], Ctx::Soft).1, "disk");
         assert_eq!(wake(vec![Ev::SoftIn { vec: 9 }], Ctx::Soft).1, "Interrupt");
         // a wait that ran out of time is not a sleep when the calls are recorded
         assert_eq!(wake(vec![Ev::SysIn { nr: 7 }, Ev::SoftIn { vec: 1 }], Ctx::Soft), (Off::Wait(Why::Object), "Timer".into()));
+    }
+
+    #[test]
+    fn when_a_program_was_started() {
+        let r = |t, cpu, tid, ev| Raw { t, cpu, tid, ctx: Ctx::Thread, ev };
+        let switch = |next| Ev::Switch { prev: 0, next, state: 0, next_prio: 0 };
+        let ms = 1_000_000;
+        // 5 starts the program 8 and a thread 9 of its own; the second processor's memory begins at `late`
+        let started = |late: u64, lost: u64, fork: bool| {
+            let mut v = vec![r(ms, 0, 0, switch(5)), r(late, 1, 0, switch(6))];
+            if fork {
+                v.extend([(8, false), (9, true)].map(|(child, thread)| r(300 * ms, 0, 5, Ev::Fork { child, thread })));
+            }
+            let t = build(v, Names::default(), lost).started;
+            [5, 6, 8, 9].map(|p| t.get(&p).copied())
+        };
+        assert_eq!(started(2 * ms, 0, true), [Some(0), Some(0), Some(300 * ms), None]);
+        // somebody else may have been started in what is missing
+        assert_eq!(started(200 * ms, 0, true), [None, None, Some(300 * ms), None]);
+        assert_eq!(started(2 * ms, 1, true), [None, None, Some(300 * ms), None]);
+        // a recording without a single start may be one that does not record them
+        assert_eq!(started(2 * ms, 0, false), [None; 4]);
     }
 
     #[test]
