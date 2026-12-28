@@ -265,9 +265,13 @@ pub fn holes(worlds: u64, seed: u64, only: Option<&str>) -> bool {
                         }
                     }
                     let size = u32::from_le_bytes([f[0], f[1], f[2], f[3]]) as usize;
+                    let mut gone = String::new();
                     if i == 1 {
                         let share = *r.pick(&[2.0, 10.0, 40.0]);
-                        f = file.chunks(size).enumerate().filter(|(n, _)| *n == 0 || !r.percent(share)).flat_map(|(_, c)| c.to_vec()).collect();
+                        let keep: Vec<bool> = (0..file.len().div_ceil(size)).map(|n| n == 0 || !r.percent(share)).collect();
+                        let missing: Vec<usize> = (0..keep.len()).filter(|n| !keep[*n]).collect();
+                        gone = format!(", missing {} of {} buffers of {size}: {:?}", missing.len(), keep.len(), &missing[..missing.len().min(12)]);
+                        f = file.chunks(size).zip(&keep).filter(|(_, k)| **k).flat_map(|(c, _)| c.to_vec()).collect();
                     } else if i == 2 {
                         for _ in 0..*r.pick(&[1, 20, 400]) {
                             let at = size + r.below(f.len() - size);
@@ -282,7 +286,7 @@ pub fn holes(worlds: u64, seed: u64, only: Option<&str>) -> bool {
                         v.sure = Sure::Unsure; // the reader says that something may be missing there
                     }
                     if etl[i].add(&truth, &full, &v) {
-                        tell(how.to_string(), format!("WRONG {how}: {cause}, seed {id}, stall {}..{} ms: wanted {}, got {} {:?} {:?} (full: {:?}), lost {}", s.0 / MS, s.1 / MS, c.truth, holes::name(&v.culprit), v.how, v.sure, full.sure, rec.trace.lost));
+                        tell(how.to_string(), format!("WRONG {how}: {cause}, seed {id}, stall {}..{} ms: wanted {}, got {} {:?} {:?} (full: {:?}), lost {}{gone}", s.0 / MS, s.1 / MS, c.truth, holes::name(&v.culprit), v.how, v.sure, full.sure, rec.trace.lost));
                     }
                 }
             }

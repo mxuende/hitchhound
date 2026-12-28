@@ -203,6 +203,9 @@ fn judge(ix: &Index, b: &Blame, victim: Th, nobody: Verdict, stall: &Stall, note
     if torn > 0 || !covered || ix.trace.lost > 0 {
         let _ = write!(notes, ", torn {torn} lost {} covered {covered}", ix.trace.lost);
     }
+    if let Some(text) = b.about_memory() {
+        let _ = write!(notes, ", {text}");
+    }
     let mut doubts: Vec<(f64, u32)> = b.doubts.iter().map(|d| (*d.1, *d.0)).filter(|d| d.0 >= 1e6).collect();
     doubts.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.cmp(&y.1)));
     for (ns, line) in doubts.iter().take(6) {
