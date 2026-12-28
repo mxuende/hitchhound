@@ -107,6 +107,7 @@ impl Tested {
     }
     /// Things that happen to it. `what` comes from the life of the person.
     fn event(&mut self, what: &str) {
+        step(&format!("our program: {what}"), 240);
         say(&format!("our program: {what}"));
         match what {
             "start" => {
@@ -132,7 +133,8 @@ impl Tested {
                 let (from, mut records) = (qpc(), what == "pause");
                 while records == (what == "pause") && ms(qpc() - from) < 25_000.0 {
                     sleep(700);
-                    records = !ps(&format!("logman query -ets | Select-String '{PRODUCT}.*Recorder'")).is_empty();
+                    let o = Command::new("logman.exe").args(["query", "-ets"]).creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null()).output();
+                    records = o.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).lines().any(|l| l.contains(PRODUCT) && l.contains("Recorder")));
                 }
                 say(&format!("{what}: seen after {:.1} s", ms(qpc() - from) / 1000.0));
                 if records == (what == "pause") {
@@ -504,6 +506,7 @@ impl Day {
         p.book();
         let mut lid = life.level("lid") > 0;
         while qpc() < end {
+            step("between two things", 300);
             let now = ms(qpc() - start);
             tested.weigh(start);
             if let Some((_, what)) = events.next_if(|e| now >= e.0 as f64) {

@@ -4,7 +4,7 @@ the fourth of them, and whoever left no file, or did not get to the end, is coun
 import collections, json, os, pathlib, re, sys
 
 HIGHEST = ("slowest_verdict_ms", "private_kb", "working_kb", "handles", "cpu_all_percent", "cpu_own_percent")
-SHORT = ("felt", "planted", "right", "unsure", "missed", "half", "wrong_kind", "innocent", "natural", "agrees", "n_unsure", "n_missed", "unexplained", "empty", "real_notes", "bad_moment", "broken")
+SHORT = ("felt", "planted", "right", "unsure", "missed", "half", "wrong_kind", "innocent", "natural", "agrees", "n_unsure", "n_missed", "unexplained", "empty", "short", "real_notes", "bad_moment", "broken")
 
 
 def plain(line):  # a job log puts its name and the time in front
@@ -25,7 +25,7 @@ def ending(lines):
 def main(folder, asked):
     total, people, broke = {}, [], {}
     seen = set()
-    parts = {"wrong answers": [], "rules broken": [], "notes": [], "answers without evidence": [], "how they ended": []}
+    parts = {"wrong answers": [], "rules broken": [], "notes": [], "answers without evidence": [], "only a part of the freeze told": [], "how they ended": []}
     kinds, doubts = collections.defaultdict(collections.Counter), collections.Counter()
     for f in sorted(pathlib.Path(folder).rglob("*.txt")):
         lines = [plain(l) for l in f.read_text("utf8", "replace").splitlines()]
@@ -37,6 +37,8 @@ def main(folder, asked):
         if not any(l.startswith("TOTAL {") for l in lines):
             broke[who] = ending(lines)
         for i, l in enumerate(lines):
+            if "% OF IT TOLD" in l and int(re.match(r"  \S+ +(\d+) ms", l)[1]) >= 1000:
+                parts["only a part of the freeze told"].append(f"{who}{l}")
             m = re.match(r"  \S+ +\d+ ms .* ([\w-]+)( \(starting\))?: (\w+); truth ", l)
             if m:
                 kinds[m[1]][m[3]] += 1
@@ -64,7 +66,7 @@ def main(folder, asked):
     for name, all_ in parts.items():
         print(f"\n== {name}: {len(all_)}")
         for x in all_:
-            print("\n".join(y[:640] for y in x.split("\n")))
+            print("\n".join(y[: 260 if name.startswith("only") else 640] for y in x.split("\n")))
     print("\n== freezes we caused, by cause")
     for k, c in sorted(kinds.items()):
         print(f"{k:<14}", ", ".join(f"{m} {n}" for m, n in c.most_common()))

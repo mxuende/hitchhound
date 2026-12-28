@@ -178,6 +178,7 @@ impl Day {
         for x in &self.silences {
             about(x, &self.said).iter().filter(|_| x.ms() >= 150.0).for_each(|(i, _)| used[*i] = true);
         }
+        let mut short = 0;
         for x in &felt {
             let (m, i) = worst(x, &self.said);
             let kind = x.truth.as_ref().map_or("natural", |t| t.kind.as_str());
@@ -190,9 +191,12 @@ impl Day {
             }
             let a = i.map(|i| &self.said[i]);
             let truth = x.truth.as_ref().map_or_else(|| format!("evidence says {:?}", guess(&x.evidence, &x.name)), |t| format!("truth {:?}", t.right));
+            let part = told(x, &self.said);
+            short += usize::from(x.ms() >= 1_000.0 && a.is_some() && part < 0.6);
             println!(
-                "  {} {:>6.0} ms {} [{}] {group}: {m:?}; {truth}; answer {}{}",
+                "  {} {:>6.0} ms {} [{}] {group}: {m:?}; {truth}; {}answer {}{}",
                 time(x.from), x.ms(), x.name, x.doing,
+                if a.is_some() && part < 0.6 { format!("ONLY {:.0}% OF IT TOLD; ", part * 100.0) } else { String::new() },
                 a.map_or(format!("none ({})", self.why_not(x)), |a| format!("{} {:?} {:?}, {:.0} ms, {:.0} ms after, {}{}", a.who(), a.hiccup.verdict.sure, a.hiccup.verdict.how, a.to - a.from, a.after_ms, a.by, a.doubt())),
                 if matches!(m, Mark::Right | Mark::Unsure | Mark::Agrees) && x.truth.is_some() { String::new() } else { format!("\n      chain {}\n      shares {}\n      evidence {}", a.map_or(String::new(), Said::chain), a.map_or(String::new(), Said::shares), x.evidence.text) }
             );
@@ -254,7 +258,7 @@ impl Day {
         whys.iter().for_each(|(w, n)| println!("EMPTY {n} answers: {}", w.chars().take(160).collect::<String>()));
         let after: Vec<f64> = self.said.iter().map(|s| s.after_ms).collect();
         let total = format!(
-            "TOTAL {{\"day\":\"{}\",\"minutes\":{:.1},\"felt\":{},\"starting\":{},\"planted\":{planted},\"right\":{},\"unsure\":{},\"missed\":{},\"half\":{},\"wrong_kind\":{},\"innocent\":{},\"natural\":{},\"agrees\":{},\"n_unsure\":{},\"n_missed\":{},\"unexplained\":{},\"false_alarms\":{false_alarms},\"verdicts\":{},\"notes\":{},\"notes_right\":{},\"notes_no_freeze\":{},\"real_notes\":{},\"bad_moment\":{},\"slowest_verdict_ms\":{:.0},\"cpu_own_percent\":{:.4},\"cpu_all_percent\":{:.4},\"looks\":{},\"private_kb\":{},\"working_kb\":{},\"written_mb\":{:.1},\"watcher_late\":{},\"handles\":{},\"unwatched\":{unwatched},\"broken\":{},\"empty\":{},\"empty_planted\":{}}}",
+            "TOTAL {{\"day\":\"{}\",\"minutes\":{:.1},\"felt\":{},\"starting\":{},\"planted\":{planted},\"right\":{},\"unsure\":{},\"missed\":{},\"half\":{},\"wrong_kind\":{},\"innocent\":{},\"natural\":{},\"agrees\":{},\"n_unsure\":{},\"n_missed\":{},\"unexplained\":{},\"false_alarms\":{false_alarms},\"verdicts\":{},\"notes\":{},\"notes_right\":{},\"notes_no_freeze\":{},\"real_notes\":{},\"bad_moment\":{},\"slowest_verdict_ms\":{:.0},\"cpu_own_percent\":{:.4},\"cpu_all_percent\":{:.4},\"looks\":{},\"private_kb\":{},\"working_kb\":{},\"written_mb\":{:.1},\"watcher_late\":{},\"handles\":{},\"unwatched\":{unwatched},\"broken\":{},\"empty\":{},\"empty_planted\":{},\"short\":{short}}}",
             self.title, self.minutes, felt.len(), felt.iter().filter(|x| x.starting).count(),
             count(&[Mark::Right], true), count(&[Mark::Unsure], true), count(&[Mark::Missed], true), count(&[Mark::Half], true), count(&[Mark::WrongKind], true), count(&[Mark::Innocent], true),
             felt.len() - planted, count(&[Mark::Agrees], false), count(&[Mark::Unsure], false), count(&[Mark::Missed], false), count(&[Mark::Unexplained], false),

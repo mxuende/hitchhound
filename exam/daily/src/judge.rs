@@ -278,6 +278,18 @@ pub fn about<'a>(x: &Silence, all: &'a [Said]) -> Vec<(usize, &'a Said)> {
     all.iter().enumerate().filter(|(_, s)| s.from < x.to + 20.0 && s.to > x.from - 20.0 && (s.pid == x.pid || s.desktop)).collect()
 }
 
+/// How much of a silence the answers talk about, 0 to 1. Whoever waited 11 s and reads "2.7 seconds" does not believe the rest.
+pub fn told(x: &Silence, all: &[Said]) -> f64 {
+    let mut parts: Vec<(f64, f64)> = about(x, all).iter().map(|(_, s)| (s.from.max(x.from), s.to.min(x.to))).filter(|p| p.1 > p.0).collect();
+    parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut sum, mut until) = (0.0, x.from);
+    for (a, b) in parts {
+        sum += (b - a.max(until)).max(0.0);
+        until = until.max(b);
+    }
+    sum / x.ms().max(1.0)
+}
+
 /// The verdict that counts: every one would be told, so a bad one counts even beside a good one.
 pub fn worst(x: &Silence, all: &[Said]) -> (Mark, Option<usize>) {
     let one = |s: &Said| match &x.truth {
@@ -329,6 +341,12 @@ mod tests {
     }
     fn silence(truth: Option<Truth>) -> Silence {
         Silence { pid: 7, name: "cashbook.exe".into(), from: 1000.0, to: 1600.0, present: true, truth, ..Silence::default() }
+    }
+    #[test]
+    fn how_much_of_a_freeze_is_told() {
+        let x = silence(None);
+        let part = |all: &[(i64, i64)]| (told(&x, &all.iter().map(|a| line("program", "a.exe", "Certain", a.0, a.1)).collect::<Vec<_>>()) * 100.0).round();
+        assert_eq!([part(&[]), part(&[(990, 1610)]), part(&[(1000, 1150)]), part(&[(1000, 1300), (1200, 1450)]), part(&[(1450, 1900), (900, 1150)])], [0.0, 100.0, 25.0, 75.0, 50.0]);
     }
     fn planted(right: &str, through: &str) -> Option<Truth> {
         Some(Truth { index: 0, kind: "lock".into(), right: vec![right.into()], through: vec![through.into()] })
