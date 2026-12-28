@@ -1,5 +1,7 @@
-"""Adds up the days in a folder of day.txt files: python3 -I sum.py FOLDER [expected people ...]"""
-import collections, json, pathlib, re, sys
+"""Adds up the days in a folder of day.txt files: python3 -I sum.py FOLDER
+With PEOPLE='["1000", "1001"]' in the environment, everybody who was asked for is accounted for: the file day-3.txt belongs to
+the fourth of them, and whoever left no file, or did not get to the end, is counted and named."""
+import collections, json, os, pathlib, re, sys
 
 HIGHEST = ("slowest_verdict_ms", "private_kb", "working_kb", "handles", "cpu_all_percent", "cpu_own_percent")
 SHORT = ("felt", "planted", "right", "unsure", "missed", "half", "wrong_kind", "innocent", "natural", "agrees", "n_unsure", "n_missed", "unexplained", "empty", "real_notes", "bad_moment", "broken")
@@ -10,26 +12,41 @@ def plain(line):  # a job log puts its name and the time in front
     return re.sub(r"^\ufeff?[0-9T:.\-]{20,}Z ", "", line)
 
 
-def main(folder):
-    total, people, last = {}, [], {}
+def ending(lines):
+    """Why somebody did not play to the end, from what his log says last."""
+    crash = next((l for l in lines if "the test itself crashed" in l), "")
+    stuck = next((l for l in lines if "stuck at:" in l), "")
+    code = next((l.rsplit(" ", 1)[1] for l in reversed(lines) if l.startswith("ENDED ")), "")
+    error = next((l for l in lines if l.startswith("::error::") or l.startswith("##[error]")), "")
+    why = {"139": "the test itself crashed", "3": "the test was stuck", "124": "out of time", "137": "out of time", "": "the log breaks off"}
+    return f"{crash or stuck or why.get(code, error or 'the test broke')[:300]} (exit code {code or 'unknown'})"
+
+
+def main(folder, asked):
+    total, people, broke = {}, [], {}
+    seen = set()
     parts = {"wrong answers": [], "rules broken": [], "notes": [], "answers without evidence": [], "how they ended": []}
     kinds, doubts = collections.defaultdict(collections.Counter), collections.Counter()
     for f in sorted(pathlib.Path(folder).rglob("*.txt")):
         lines = [plain(l) for l in f.read_text("utf8", "replace").splitlines()]
         who = f.stem
+        place = re.fullmatch(r"day-(\d+)", f.stem)
+        if place and int(place[1]) < len(asked):
+            who = asked[int(place[1])]
+            seen.add(int(place[1]))
+        if not any(l.startswith("TOTAL {") for l in lines):
+            broke[who] = ending(lines)
         for i, l in enumerate(lines):
             m = re.match(r"  \S+ +\d+ ms .* ([\w-]+)( \(starting\))?: (\w+); truth ", l)
             if m:
                 kinds[m[1]][m[3]] += 1
                 if m[3] == "Unsure":
                     doubts[(l.split("; doubt: ") + l.split("; EMPTY: ") + ["no reason given"])[1 if "; doubt: " in l else -2 if "; EMPTY: " in l else -1][:110]] += 1
-            if l.startswith("LIFE "):
-                who = l.split()[0 + 1].split("=")[1]
-                last[who] = "began"
+            if l.startswith("LIFE ") and not place:
+                who = l.split()[1].split("=")[1]
             elif l.startswith("TOTAL {"):
                 j = json.loads(l[6:])
                 people.append(who)
-                last[who] = "played"
                 for k, v in j.items():
                     if isinstance(v, (int, float)):
                         total[k] = max(total.get(k, 0), v) if k in HIGHEST else total.get(k, 0) + v
@@ -54,11 +71,12 @@ def main(folder):
     print("\n== why not sure about them")
     for d, n in doubts.most_common(14):
         print(n, d)
-    print(f"\n== {len(people)} people")
-    for w, s in last.items():
-        if s != "played":
-            print(f"NOT PLAYED TO THE END: {w}")
+    broke.update({w: "no log: the computer was lost, or the job never began" for i, w in enumerate(asked) if i not in seen})
+    print(f"\n== {len(asked) or len(people) + len(broke)} people asked for, {len(people)} played to the end, {len(broke)} not")
+    for w, why in broke.items():
+        print(f"NOT PLAYED TO THE END: {w}: {why}")
     print("ALL", json.dumps({k: round(v, 3) for k, v in total.items()}))
+    return bool(broke)
 
 
-main(sys.argv[1])
+sys.exit(main(sys.argv[1], json.loads(os.environ.get("PEOPLE") or "[]")))

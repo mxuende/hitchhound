@@ -52,9 +52,13 @@ impl Drop for Handle {
     }
 }
 
+static STEP: Mutex<(String, i64)> = Mutex::new((String::new(), i64::MAX));
+/// The step we are in, for the report of a crash.
+pub fn step_now() -> String {
+    STEP.try_lock().map(|s| s.0.clone()).unwrap_or_default()
+}
 /// Says where we are. Whoever stays longer than `seconds` is ended, with a line that says where.
 pub fn step(words: &str, seconds: u32) {
-    static STEP: Mutex<(String, i64)> = Mutex::new((String::new(), i64::MAX));
     static WATCHDOG: OnceLock<()> = OnceLock::new();
     *STEP.lock().unwrap_or_else(|e| e.into_inner()) = (words.to_string(), qpc() + i64::from(seconds) * freq());
     WATCHDOG.get_or_init(|| {

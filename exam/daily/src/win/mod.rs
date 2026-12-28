@@ -1,6 +1,7 @@
 mod act;
 mod crew;
 mod evidence;
+mod fault;
 mod game;
 mod play;
 mod stage;
@@ -16,7 +17,9 @@ pub fn run(args: &[String]) -> i32 {
     let option = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)).cloned();
     let number = |n: &str, or: u64| option(n).and_then(|v| v.parse().ok()).unwrap_or(or);
     let word = |i: usize| args.get(i).cloned().unwrap_or_default();
+    fault::guard();
     match args.first().map(String::as_str) {
+        Some("chains") => return fault::chains(word(1).parse().ok(), word(2).parse().unwrap_or(10)),
         Some("act") => act::run(&args[1..]),
         Some("view") => view::run(&args[1..]),
         Some("web") => web::run(),

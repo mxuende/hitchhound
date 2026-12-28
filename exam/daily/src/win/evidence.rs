@@ -55,11 +55,11 @@ impl Watch {
     pub fn new() -> Watch {
         let s = Arc::new(Shared { open: 0.into(), asked: 0.into(), gaps: Mutex::new(vec![]), seen: Mutex::new(HashMap::new()), late: Mutex::new(vec![]), alive: Mutex::default(), fronts: Mutex::default(), stop: false.into() });
         let t = s.clone();
-        std::thread::spawn(move || watcher(&t));
+        std::thread::Builder::new().name("watcher".into()).spawn(move || watcher(&t)).expect("a thread");
         let t = s.clone();
-        std::thread::spawn(move || sampler(&t));
+        std::thread::Builder::new().name("sampler".into()).spawn(move || sampler(&t)).expect("a thread");
         let t = s.clone();
-        std::thread::spawn(move || asker(&t));
+        std::thread::Builder::new().name("asker".into()).spawn(move || asker(&t)).expect("a thread");
         Watch(s)
     }
     /// Milliseconds the window in front has been silent now.
@@ -217,11 +217,11 @@ const REASONS: &[&str] = &[
 const EVERYTHING: u32 = 15;
 
 /// Windows' own answer to "who has what this thread waits for": text, and the program at the end.
-fn wait_chain(session: *const core::ffi::c_void, tid: u32) -> (String, Option<String>) {
+pub fn wait_chain(session: *const core::ffi::c_void, tid: u32, flags: u32) -> (String, Option<String>) {
     let mut n = WCT_MAX_NODE_COUNT;
     let mut nodes: [WAITCHAIN_NODE_INFO; WCT_MAX_NODE_COUNT as usize] = unsafe { std::mem::zeroed() };
     let mut cycle = 0;
-    let ok = unsafe { GetThreadWaitChain(session, 0, EVERYTHING, tid, &mut n, nodes.as_mut_ptr(), &mut cycle) };
+    let ok = unsafe { GetThreadWaitChain(session, 0, flags, tid, &mut n, nodes.as_mut_ptr(), &mut cycle) };
     if ok == 0 {
         return (format!("no chain ({})", unsafe { GetLastError() }), None);
     }
@@ -267,7 +267,7 @@ fn asker(s: &Shared) {
     while !s.stop.load(Relaxed) {
         sleep(50);
         let w = front();
-        let c = if w.tid == 0 || s.open.load(Relaxed) != 0 { Default::default() } else { wait_chain(session, w.tid) };
+        let c = if w.tid == 0 || s.open.load(Relaxed) != 0 { Default::default() } else { wait_chain(session, w.tid, EVERYTHING) };
         let waits = c.0.split(" > ").nth(1) == Some("sendmessage") && !c.0.contains("daily.exe");
         match &since {
             Some(x) if waits && x.1.hwnd == w.hwnd => continue,
@@ -326,7 +326,7 @@ fn sampler(s: &Shared) {
                 }
             }
             if chain.1.is_none() {
-                let c = wait_chain(session, w.tid);
+                let c = wait_chain(session, w.tid, EVERYTHING);
                 if c.1.is_some() || chain.0.is_empty() {
                     chain = c;
                 }
