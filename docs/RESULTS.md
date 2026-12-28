@@ -242,3 +242,20 @@ Runs https://github.com/mxuende/hitchhound/actions/runs/52167007782 and https://
 
 ## 2026-12-27/28: a full disk no longer makes us silent
 Run: https://github.com/mxuende/hitchhound/actions/runs/52170254999, version 741bee0, Windows Server 2022, 2025 and Windows 11 on ARM. With 40, 20 and 0 MB left on the system disk: 36 of 36 freezes answered rightly. If Hitchhound is started for the first time when the disk is already full (20 or 0 MB), all 24 are "not sure", and it says why. Nothing is left on the disk. Once an answer took 63 s while something filled the disk at the same moment.
+
+## 2026-12-28: secret exam, round 4, first third: clearly failed
+Engine c948398, new recordings (Linux) with 20 causes never used before. 19 of 58 worlds were chosen by lot beforehand and judged once: 572 freezes from 427 separate incidents. The other two thirds stay closed until the next version is final.
+
+| | Goal | Result, by the rules as written |
+| --- | --- | --- |
+| A1 right when it names a cause | at least 99% | **failed**: 249 of 304 = 81.9% (77 to 86) |
+| A2 innocent programs blamed | 0 | **failed**: 54 of 572 (9.4%) |
+| A3 "not sure" although it could be known | at most 20% | **failed**: 161 = 28.1% |
+| A4 own fault: never blamed on others, and said so | 0 blamed, at least 95% said | 0 of 48 blamed: passed; said 47 of 60: **failed** |
+
+* 33 of the 54: memory had been short, and we blamed the frozen program, because it was reading its own pages back. That is a mistake we made ourselves with the last repair: we had taught the engine that a program which reads its own files is only starting.
+* 16: the system rationed the processor time, and we named a compiler that was running at the same time.
+* All other causes together: 255 of 256 right, 1 innocent in 462. (This split was made after seeing the results.)
+* The examiner found two errors in their own rules afterwards. Without them: 255 of 304 right, 49 innocents, 50 of 60 own faults said.
+* 45 recordings with a hole, a late beginning or without the freeze itself: nobody was named, which is right. The same worlds without the planted culprits: 429 incidents, no false alarm.
+* While it was being recorded, other work took more than half of the machine in most worlds: "not sure" was 31% there and 15% elsewhere.
