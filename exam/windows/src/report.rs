@@ -92,6 +92,8 @@ fn lines_of_design(rows: &[&Row], out: &mut String) {
     let named = count(&|r| r.top != Some(Outcome::Nothing));
     let wrong = count(&|r| r.result() == "WRONG");
     let innocent = count(&|r| r.top == Some(Outcome::Innocent));
+    // Void excuses a freeze that did not work, never a false accusation.
+    let in_void = rows.iter().filter(|r| r.top.is_none() && !r.accused.is_empty()).count();
     let unsure = count(&|r| r.top == Some(Outcome::Nothing) && !r.alone);
     let unsure_total = count(&|r| r.top == Some(Outcome::Nothing));
     let missed = count(&|r| r.result() == "not noticed" && !r.alone);
@@ -110,7 +112,7 @@ fn lines_of_design(rows: &[&Row], out: &mut String) {
     let _ = writeln!(out, "## LagCam against the lines of docs/DESIGN.md\n");
     let _ = writeln!(out, "| line | result | |\n|---|---|---|");
     let _ = writeln!(out, "| A1 a named cause is right: at least 99% | {} of {named} right or right in kind, {wrong} wrong | {} |", named - wrong, says(named > 0 && wrong * 100 <= named));
-    let _ = writeln!(out, "| A2 innocent programs named: 0 | {innocent} | {} |", says(innocent == 0));
+    let _ = writeln!(out, "| A2 innocent programs named: 0 | {innocent}, and in {in_void} void freezes | {} |", says(innocent + in_void == 0));
     let _ = writeln!(out, "| A3 no answer: at most 20% | {unsure} of {all} ({}), of these not even noticed: {missed}, seen but not looked into: {left}; with nobody there as well: {unsure_total} of {total} ({}), not noticed {missed_total} | {} |", share(unsure, all), share(unsure_total, total), says(unsure * 5 <= all));
     let _ = writeln!(out, "| A4 own fault said so: at least 95%, never somebody else | {own_right} of {own} ({}), {own_wrong} wrong | {} |", share(own_right, own), says(own > 0 && own_wrong == 0 && own_right * 100 >= own * 95));
     if let Some(last) = after.last() {
@@ -230,6 +232,14 @@ pub fn contest(rounds: &[Round]) -> String {
     };
     let _ = writeln!(out, "\n## What was left out\n\n* {void}");
     let _ = writeln!(out, "* {short} of {} planted stalls not counted (void round, or shorter than {PLANTED_MS:.0} ms)", rows.len());
+    for (void, title) in [(true, "Innocent programs named in void freezes (they count against A2)"), (false, "Innocent programs named for another piece of a counted freeze (to be looked at, not counted)")] {
+        let mut all = rows.iter().filter(|r| r.top.is_none() == void).flat_map(|r| r.accused.iter().map(move |a| (r, a))).peekable();
+        let none = if all.peek().is_none() { " none" } else { "" };
+        let _ = writeln!(out, "* {title}:{none}");
+        for (r, a) in all {
+            let _ = writeln!(out, "  * {} {} {} freeze {}, {:.0} ms: {}", r.contestant, r.seed, r.cause.key(), r.stall + 1, r.ms, a.replace(['\n', '\r', '|'], " "));
+        }
+    }
     let medians: Vec<String> = names.iter().map(|n| format!("{n} {:.0} ms", lengths(n))).collect();
     let _ = writeln!(out, "* Middle length of the counted stalls: {}", medians.join(", "));
     let troubles: BTreeSet<String> = rounds
@@ -315,7 +325,7 @@ mod tests {
     use super::*;
 
     fn row(seed: i64, contestant: &str, cause: Cause, top: Outcome) -> Row {
-        Row { seed, cause, contestant: contestant.into(), stall: 0, ms: 500.0, top: Some(top), anywhere: false, said: String::new(), hand: true, noticed: true, left_alone: false, after_ms: None, alone: false, ours_ms: 0.0 }
+        Row { seed, cause, contestant: contestant.into(), stall: 0, ms: 500.0, top: Some(top), anywhere: false, said: String::new(), hand: true, noticed: true, left_alone: false, after_ms: None, alone: false, ours_ms: 0.0, accused: vec![] }
     }
 
     #[test]
@@ -348,7 +358,12 @@ mod tests {
         let t = table(alone.clone());
         assert!(!t.contains("FAILS") && t.contains("| 0 / 0 / 0 / 30 / 0 | 40 | 10 | 0 |") && t.contains("not noticed 30 |"), "{t}");
         alone.last_mut().unwrap().top = Some(Outcome::Innocent);
-        assert!(table(alone).contains("innocent programs named: 0 | 1 | **FAILS**"));
+        assert!(table(alone).contains("innocent programs named: 0 | 1, and in 0 void freezes | **FAILS**"));
+        // A void freeze is no excuse for a false accusation.
+        let mut void = all.clone();
+        void.push(Row { top: None, accused: vec!["decoy".into()], ..row(99, "lagcam", Cause::Hog, Outcome::Nothing) });
+        let t = table(void);
+        assert!(t.contains("named: 0 | 0, and in 1 void freezes | **FAILS**") && t.matches("FAILS").count() == 1, "{t}");
         let mut booked = all.clone();
         booked[3].ours_ms = 32.0;
         assert!(table(booked).contains(&format!("our own program | 1 of {}, the most 32 ms | **FAILS**", all.len())));

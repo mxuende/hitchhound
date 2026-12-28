@@ -66,6 +66,9 @@ pub struct Row {
     pub left_alone: bool,
     /// From the end of the stall to the verdict, if the contestant says so.
     pub after_ms: Option<f64>,
+    /// Innocent programs it named for any piece of this stall, without the answer that is scored. In a
+    /// void stall nothing is scored, so there they are all here.
+    pub accused: Vec<String>,
 }
 
 impl Row {
@@ -91,13 +94,15 @@ struct Answer {
     left_alone: bool,
     after_ms: Option<f64>,
     ours_ms: f64,
+    /// Every verdict on any piece of the stall that names an innocent program, the scored one included.
+    accused: Vec<String>,
 }
 
 /// How LagCam's reasons for this begin.
 const LEFT_ALONE: &str = "seen, not looked into:";
 
 fn silent() -> Answer {
-    Answer { top: Nothing, anywhere: false, said: String::new(), noticed: false, left_alone: false, after_ms: None, ours_ms: 0.0 }
+    Answer { top: Nothing, anywhere: false, said: String::new(), noticed: false, left_alone: false, after_ms: None, ours_ms: 0.0, accused: Vec::new() }
 }
 
 fn short(s: &str) -> String {
@@ -271,7 +276,7 @@ fn lagcam(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
         let mut all = String::new();
         ["name", "chain", "shares"].iter().for_each(|k| j.get(k).all_text(&mut all));
         // In its own fault the victim is the start of every chain; being listed there is no answer.
-        Answer { top, anywhere: top == Right || !s.cause.own_fault() && s.names_culprit(&all), said: short(&s.explained(&in_words(j))), noticed: true, left_alone: false, after_ms: Some(j.get("verdict_after_ms").num()), ours_ms: ours(j) }
+        Answer { top, anywhere: top == Right || !s.cause.own_fault() && s.names_culprit(&all), said: short(&s.explained(&in_words(j))), noticed: true, left_alone: false, after_ms: Some(j.get("verdict_after_ms").num()), ours_ms: ours(j), accused: Vec::new() }
     };
     let answer = |i: usize| {
         let Some(gap) = of(i) else { return silent() };
@@ -288,7 +293,11 @@ fn lagcam(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
         // reader sees that verdict, so it counts. "Itself" then blames that other program.
         let another = |j: &&Json| times(j).0 < gap.to && times(j).1 > gap.from;
         let left_alone = others.iter().filter(mine).any(|j| j.get("why").str().starts_with(LEFT_ALONE));
-        lines.iter().find(mine).or_else(|| lines.iter().find(another)).map_or_else(|| Answer { said: short(&passed_over()), left_alone, ..silent() }, judge)
+        // A stall can come in pieces, and each may have got its own verdict.
+        let any_piece = |j: &&Json| s.silences.iter().any(|p| p.planned == Some(i) && times(j).0 < p.to && times(j).1 > p.from);
+        let accused = lines.iter().filter(any_piece).map(judge).filter(|a| a.top == Innocent).map(|a| a.said).collect();
+        let top = lines.iter().find(mine).or_else(|| lines.iter().find(another)).map_or_else(|| Answer { said: short(&passed_over()), left_alone, ..silent() }, judge);
+        Answer { accused, ..top }
     };
     let alarms = lines.iter().filter(|j| s.quiet(times(j).0, times(j).1) && judge(j).top == Innocent).count();
     ((0..planned).map(answer).collect(), alarms)
@@ -357,7 +366,7 @@ fn stuttometer(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answe
             _ => Other,
         };
         let said = format!("{} pid {}: {guess}, {}", a.get("process").str(), a.get("pid").int(), first.get("summary").str());
-        Answer { top, anywhere: top == Right || in_evidence(j.get("diagnoses")), said: short(&said), noticed: true, left_alone: false, after_ms: None, ours_ms: 0.0 }
+        Answer { top, anywhere: top == Right || in_evidence(j.get("diagnoses")), said: short(&said), noticed: true, left_alone: false, after_ms: None, ours_ms: 0.0, accused: Vec::new() }
     };
     let answer = |i: usize| {
         let Some(gap) = of(i) else { return silent() };
@@ -493,7 +502,7 @@ fn wtfis(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
             noticed: !title.is_empty() || !said.is_empty(),
             left_alone: false,
             after_ms: None,
-            ours_ms: 0.0,
+            ours_ms: 0.0, accused: Vec::new(),
         }
     };
     // Its own stall entries outside every silence of the victim that blame an innocent program.
@@ -535,13 +544,27 @@ impl Round {
 
     /// `proven`: the same round without the culprit's doing went smoothly.
     pub fn rows(&self, proven: bool) -> Vec<Row> {
+        let counts = |i: usize| proven && self.froze(i, PLANTED_MS) && self.own_doing(i) && !self.behind(i);
+        // The scored answer is not said twice. The other contestants have only that one.
+        let accused = |i: usize| -> Vec<String> {
+            let a = &self.answers[i];
+            let mut all = a.accused.clone();
+            let scored = a.top == Innocent;
+            match all.iter().position(|x| scored && *x == a.said) {
+                Some(n) if counts(i) => drop(all.remove(n)),
+                None if scored && !counts(i) => all.push(a.said.clone()),
+                _ => (),
+            }
+            all
+        };
         let row = |i: usize| Row {
             seed: self.seed,
             cause: self.cause,
             contestant: self.contestant.clone(),
             stall: i,
             ms: longest(&self.silences, i).map_or(0.0, |s| s.ms),
-            top: (proven && self.froze(i, PLANTED_MS) && self.own_doing(i) && !self.behind(i)).then_some(self.answers[i].top),
+            top: counts(i).then_some(self.answers[i].top),
+            accused: accused(i),
             anywhere: self.answers[i].anywhere,
             said: self.answers[i].said.clone(),
             hand: self.hand,
@@ -746,6 +769,31 @@ mod tests {
         let j = round("mutex", "lagcam").to_string().replace("\"ms\":999.5", "\"ms\":999.5,\"behind\":true").replacen("{\"planned\":0,", two, 1);
         assert!(j.contains("90000"));
         assert_ne!(score(&Json::parse(&j).unwrap(), &[]).unwrap().rows(true)[0].result(), "void");
+    }
+
+    #[test]
+    fn an_innocent_named_in_a_void_freeze_or_for_another_piece_is_never_lost() {
+        let line = |culprit: &str, name: &str| format!(r#"{{"t":"stall","victim":{{"pid":10}},"from_qpc":100000,"to_qpc":110000,"culprit":"{culprit}","name":"{name}","sure":"Certain"}}"#);
+        let rows = |more: &str, proven: bool, said: &[String]| {
+            let j = round("mutex", "lagcam").to_string().replace("\"ms\":999.5", &format!("\"ms\":999.5{more}"));
+            score(&Json::parse(&j).unwrap(), said).unwrap().rows(proven).remove(0)
+        };
+        let (bad, good) = ([line("program", "decoyabc.exe")], [line("program", "culpriba.exe")]);
+        for (more, proven) in [(",\"behind\":true", true), ("", false)] {
+            let r = rows(more, proven, &bad);
+            assert_eq!((r.result(), r.accused.len()), ("void", 1));
+            assert!(rows(more, proven, &good).accused.is_empty());
+        }
+        // Counted: the scored answer is not said twice.
+        let r = rows("", true, &bad);
+        assert_eq!((r.result(), r.accused.len()), ("WRONG", 0));
+        // A shorter piece before the longest one has a verdict of its own.
+        let first = bad[0].replace("\"from_qpc\":100000,\"to_qpc\":110000", "\"from_qpc\":90000,\"to_qpc\":95000");
+        assert!(first.contains("95000"));
+        let two = "{\"planned\":0,\"from_qpc\":90000,\"to_qpc\":95000,\"ms\":500},{\"planned\":0,";
+        let j = round("mutex", "lagcam").to_string().replacen("{\"planned\":0,", two, 1);
+        let r = score(&Json::parse(&j).unwrap(), &[first, good[0].clone()]).unwrap().rows(true).remove(0);
+        assert_eq!((r.result(), r.accused.len()), ("right", 1));
     }
 
     #[test]

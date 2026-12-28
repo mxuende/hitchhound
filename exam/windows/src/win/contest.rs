@@ -142,6 +142,7 @@ fn case(plan: &Plan, dir: &Path) {
                 ("anywhere", w.anywhere.into()),
                 ("after_ms", w.after_ms.map_or(Json::Null, |x| x.into())),
                 ("said", w.said.as_str().into()),
+                ("innocents_named_besides", Json::Arr(w.accused.iter().map(|a| a.as_str().into()).collect())),
             ]);
             println!("{line}");
         }),
