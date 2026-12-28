@@ -30,6 +30,9 @@ pub enum Why {
     Queue,
     /// Has asked another program and waits for its reply.
     Reply,
+    /// Waits for messages of its windows, or for the answer of another window. Everybody can wake it: a mouse that moves
+    /// ends such a wait as well as the answer it is waiting for.
+    Window,
     Exited,
     Unknown,
 }
