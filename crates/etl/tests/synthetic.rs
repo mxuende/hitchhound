@@ -36,8 +36,11 @@ fn switches_and_their_reasons() {
         (5, 2, Off::Wait(PageIn)),
         (5, 9, Off::Wait(PageIn)),
         (5, 6, Off::Wait(Object)),
-        (5, 15, Off::Wait(Object)),
-        (5, 17, Off::Wait(Object)),
+        (5, 13, Off::Wait(Object)),
+        (5, 14, Off::Wait(Object)),
+        (5, 15, Off::Wait(Queue)),
+        (5, 16, Off::Wait(Queue)),
+        (5, 17, Off::Wait(Reply)),
         (5, 37, Off::Wait(Object)),
         (5, 0, Off::Wait(Object)), // executive, no disk request in sight
         (4, 22, Off::Wait(Exited)),
@@ -157,11 +160,19 @@ fn woken_by_the_clock() {
         b.limit(1993, 0xbbb0);
         b.switch(1994, 51, 52, 5, 4); // sleeps
         b.switch(1995, 52, 53, 5, 6); // waits for a timer object
-        b.switch(1996, 53, 0, 5, 6); // waits for whatever
+        b.switch(1996, 53, 54, 5, 6); // waits for whatever
+        b.limit(1997, 0xddd0);
+        b.switch(1997, 54, 55, 5, 15); // a worker who goes home if there is no job for a while
+        b.limit(1998, 0xeee0);
+        b.switch(1998, 55, 0, 5, 17); // asked somebody, but not for ever
         b.timers(2000);
         b.expired(2001, 0xaaa0);
         b.expired(2002, 0xbbb0);
         b.expired2(2003, 0xccc0);
+        b.expired(2003, 0xddd0);
+        b.expired(2003, 0xeee0);
+        b.ready(2004, 54, 1);
+        b.ready(2004, 55, 1);
         b.ready(2004, 51, 1);
         b.ready(2005, 50, 1);
         b.ready(2006, 52, 1);
@@ -169,7 +180,7 @@ fn woken_by_the_clock() {
         b.ready(2020, 53, 1); // the timers above have nothing to do with this one
         b.switch(2021, 50, 0, 5, 6);
     });
-    check(waits(&e, &machine()), &[(51, "Sleep Timer"), (50, "Object Timer"), (52, "Sleep Timer"), (53, "Object Interrupt")]);
+    check(waits(&e, &machine()), &[(54, "Queue Timer"), (55, "Reply Timer"), (51, "Sleep Timer"), (50, "Object Timer"), (52, "Sleep Timer"), (53, "Object Interrupt")]);
 }
 
 /// One millisecond in ticks of the test clock.
@@ -178,13 +189,16 @@ const MS: u64 = 10_000;
 /// `rounds`: how long each wait takes. All but the last end with the thread's own timer; the last
 /// is ended by thread 60. Between the waits the thread runs for `run` ticks.
 fn asks_again(rounds: &[u64], run: u64, last_by_timer: bool) -> Vec<(Tid, String)> {
+    asks_again_for(6, rounds, run, last_by_timer)
+}
+fn asks_again_for(reason: u8, rounds: &[u64], run: u64, last_by_timer: bool) -> Vec<(Tid, String)> {
     let mut e = etl(true);
     e.buf(0, |b| {
         let mut t = 2000;
         b.switch(t, 0, 50, 2, 0);
         for (i, wait) in rounds.iter().enumerate() {
             b.limit(t + run - 1, 0xaaa0);
-            b.switch(t + run, 50, 60, 5, 6);
+            b.switch(t + run, 50, 60, 5, reason);
             t += run + wait * MS;
             if i + 1 < rounds.len() || last_by_timer {
                 b.timers(t - 2);
@@ -206,6 +220,8 @@ fn a_wait_in_two_slices_is_one_wait() {
     let (clock, other) = ("Object Timer", "Object Thread(60)");
     let by = |v: Vec<(Tid, String)>| v.into_iter().map(|x| x.1).collect::<Vec<_>>();
     assert_eq!(by(asks_again(&[15, 300], 100, false)), [other, other]);
+    assert_eq!(by(asks_again_for(17, &[15, 300], 100, false)), ["Reply Thread(60)"; 2]);
+    assert_eq!(by(asks_again_for(15, &[15, 300], 100, false)), ["Queue Thread(60)"; 2]);
     // A real time limit stays one.
     assert_eq!(by(asks_again(&[15, 300], 100, true)), [clock, clock]);
     // It did something in between.

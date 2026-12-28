@@ -369,7 +369,7 @@ impl<'a> Builder<'a> {
                 if matches!(off, Off::Wait(_)) && prev != 0 {
                     let goes_on = self.limits.remove(&prev).filter(|_| {
                         let since = self.cpus.get(e.cpu as usize).map_or(0, |c| c.since);
-                        off == Off::Wait(Why::Object) && since > 0 && e.ts.saturating_sub(since) <= self.us(AT_ONCE_US)
+                        matches!(off, Off::Wait(Why::Object | Why::Queue | Why::Reply)) && since > 0 && e.ts.saturating_sub(since) <= self.us(AT_ONCE_US)
                     });
                     self.waiting.insert(prev, Waiting { at, since: e.ts, maybe_io, goes_on });
                 } else {
@@ -650,8 +650,10 @@ impl<'a> Builder<'a> {
 
     fn set_off(&mut self, i: usize, why: Why) {
         if let Some(Kind::Switch { off, .. }) = self.out.get_mut(i).map(|e| &mut e.kind) {
-            // Memory that comes back from the disk also ends with a disk request.
-            if *off != Off::Wait(Why::PageIn) {
+            // Memory that comes back from the disk also ends with a disk request. Who waited for a job or for a reply until
+            // his time was up did not want to sleep.
+            let for_others = matches!(off, Off::Wait(Why::Queue | Why::Reply)) && why == Why::Sleep;
+            if *off != Off::Wait(Why::PageIn) && !for_others {
                 *off = Off::Wait(why);
             }
         }
@@ -893,8 +895,12 @@ fn why(state: u8, reason: u8) -> (Off, bool) {
         (_, 0 | 7) => (Off::Wait(Why::Object), true),
         // Free page, pool, suspended, virtual memory, page out, swapped out, processor cap
         (_, 1 | 3 | 5 | 8 | 10 | 12 | 18 | 19 | 23 | 24) => wait(Why::Unknown),
-        // User request, queue, message, event pair, keyed event, resource, push lock, mutex, ...
-        (_, 6 | 13..=17 | 20 | 21 | 25..=29 | 34..=37 | 40..=42) => wait(Why::Object),
+        // Queue, a message from whoever asks
+        (_, 15 | 16) => wait(Why::Queue),
+        // The answer to a message
+        (_, 17) => wait(Why::Reply),
+        // User request, window, event pair, keyed event, resource, push lock, mutex, ...
+        (_, 6 | 13 | 14 | 20 | 21 | 25..=29 | 34..=37 | 40..=42) => wait(Why::Object),
         _ => wait(Why::Unknown),
     }
 }
