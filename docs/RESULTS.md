@@ -337,7 +337,7 @@ Version 2195e48 on three systems, 33 planted causes, 6 machines with 2 rounds ea
 * **"Itself" twice, wrongly,** on ARM: an old program got its memory back from the disk after another one had eaten it. The pages have no file name in the recording, and we took the reading for the program's own work.
 * When a cause was named it was right in 1,481 of 1,486 (99.7%). Programs that froze by their own doing: 389 of 392 said so, three times "not sure", nobody else blamed.
 * **"Not sure" or left alone: 608 of 2,237 (27%), allowed are 20%.** Counted by the stricter rule of the contest, where unnoticed freezes are in it too, it is 32 to 34%. Never answered: a folder on a silent computer (0 of 72), an old program after a shortage of memory (0 of 72), the same with the swap file (0 of 64). Hardly ever: a hung window that others ask questions (2 of 72).
-* **Not noticed: 143.** 51 of them, all while memory was short, are the fault of the test: our program had kept the recording to answer later, and the round ended before that. 47 had nobody at the computer. 45 are real misses.
+* **Not noticed: 143.** 51 of them came while memory was short, each the last freeze of its round. There our program had kept 48 recordings to answer later, and the round ended before that: a fault of the test, repaired. The other three are not explained. 47 had nobody at the computer. 45 are real misses.
 * On Server 2022 three causes (a program that takes the processor) hardly froze anything, so they do not have the ten separate cases that we ask for. Neither have the two cold starts: nine and eight on Server 2022, nine and nine on ARM.
 * When memory was short most answers came after 22 s or more, the slowest after 57 s; allowed are 2 s. The recording waits until memory is back.
 
