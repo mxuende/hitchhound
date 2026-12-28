@@ -265,6 +265,43 @@ mod real {
 
     // ---- the experiment
 
+    /// A file on a computer that does not answer. The recording starts while the program already waits: what does the end look like?
+    fn network() {
+        let mut victim = Helper::new("victim.exe");
+        let log = std::env::current_dir().unwrap().join("files.etl").display().to_string();
+        let u = |d: &[u8], at: usize| d.get(at..at + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        for (path, before) in [(r"\\192.0.2.77\one\two.txt", false), (r"\\192.0.2.78\one\two.txt", true), (r"\\no-such-server-7\one\two.txt", false), (r"\\localhost\no-such-share\two.txt", true)] {
+            if before {
+                start(&log);
+            }
+            let t = Instant::now();
+            let tid: u32 = victim.ask(&format!("do read 100 {path}")).parse().unwrap();
+            if !before {
+                std::thread::sleep(Duration::from_millis(300));
+                start(&log);
+            }
+            let done = victim.hear();
+            let mut now = 0u64;
+            unsafe { QueryPerformanceCounter(&mut now) };
+            println!("== {path}: {done} after {} ms, stopped {}", t.elapsed().as_millis(), stop());
+            let mut n = 0;
+            let _ = lagcam_etl::raw(&std::fs::read(&log).unwrap_or_default(), |e| {
+                n += 1;
+                let text = |at: usize| {
+                    let c: Vec<u16> = e.data.get(at..).unwrap_or_default().chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0).collect();
+                    String::from_utf16_lossy(&c)
+                };
+                let what = match e.hook {
+                    0x0440 if u(e.data, 16) == tid || text(32).contains("Mup") => format!("open by {} {}", if u(e.data, 16) == tid { "victim" } else { "other" }, text(32)),
+                    0x044c if e.ts + 20_000_000 > now && u(e.data, 16) >> 30 == 3 => format!("answer {:x}", u(e.data, 16)),
+                    _ => return,
+                };
+                println!("{:>10.2} ms, processor {}, request {:x}: {what}", (e.ts as f64 - now as f64) / 1e4, e.cpu, u(e.data, 0) & 0xf_ffff);
+            });
+            println!("{n} events");
+        }
+    }
+
     /// What does Windows record when a file cannot be replaced because somebody has it open, and when it then can?
     fn replace() {
         let (mut victim, mut holder) = (Helper::new("victim.exe"), Helper::new("holder.exe"));
@@ -362,6 +399,7 @@ mod real {
             Some("--child") => return child(),
             Some("--cost") => return cost(),
             Some("--replace") => return replace(),
+            Some("--network") => return network(),
             _ => {}
         }
         let rounds: usize = args.first().and_then(|a| a.parse().ok()).unwrap_or(10);

@@ -182,6 +182,11 @@ jobs:
         timeout-minutes: 3
         run: ./locked.exe --replace 2>&1 | cut -c1-200
 
+      - name: A folder on a computer that does not answer
+        if: always()
+        timeout-minutes: 4
+        run: ./locked.exe --network 2>&1 | cut -c1-200 | head -150
+
       - name: What the recording costs others
         if: always()
         timeout-minutes: 3
