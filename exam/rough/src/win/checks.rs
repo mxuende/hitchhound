@@ -550,6 +550,7 @@ fn disk(s: &mut Stage, r: &mut Report) {
             }
             if !early {
                 running = go(s, r, "disk-full-started-late", &[]);
+                sleep(1500); // a recording has to reach back before the freeze
             }
             let Some(w) = running.as_mut() else { break };
             v.front();
