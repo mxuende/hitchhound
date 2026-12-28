@@ -47,7 +47,11 @@ Three reporters, because each one misses something. Compared on real Windows:
 
 **Marked:** freezes of programs younger than 10 s are judged like all others and marked as `starting`; no note for them.
 
-**Left out on purpose:** windows not in front, programs held by a debugger, the first 10 s after sleep, freezes nobody was there to feel. Each of them leaves a line `skip` with the reason in the log. Full-screen games are not treated specially yet.
+**Left out on purpose:** windows not in front, programs held by a debugger, freezes nobody was there to feel. Each of them leaves a line `skip` with the reason in the log. Full-screen games are not treated specially yet.
+
+**Seen, but not looked into.** Somebody felt these, so they are in the history with the reason, name nobody and open no note: the computer had just woken up, we looked often within the hour, memory was nearly gone, the disk was at its limit. Many in a row are one line with their number.
+
+**Just woken up.** A freeze that begins in the first 10 s after sleep is not looked into. We could: the recording goes on. But everything starts at once then (disk, network, every program with a clock), and a window waits for all of it a little; whoever is named is hardly the reason. And it cannot be checked: the computers at GitHub do not sleep, so no name given in that time was ever compared with the truth. The 10 s are a guess, not measured; section 8 says how to find out on a real computer. A freeze that lasted from before the sleep until after it counts from waking up, not with the hours of sleep. That the computer slept is seen at two clocks of Windows of which one stands still during sleep, because the message "woke up" can come after the first freeze is over.
 
 **Limits.** One look in 5 s, of which three may come close together (30 in an hour at most); after every ten looks in an hour a freeze must be twice as long for the next one. Freezes often come in a row: the first is looked at at once; the second look waits up to 1 s for others, as long as the answer can still be there within 2 s, and explains everything until then, up to 16 freezes. Three freezes in a row are all answered within 2 s, of ten in a row some still wait longer (see 6). At most 3 notes a day, only for freezes of 0.4 s or more, none when unsure, none twice for the same culprit on a day. A note waits until mouse and keyboard have rested for 2 s, for a minute at most: after a freeze people go on typing at once, and 9 of 26 notes came right into it. All freezes that were looked at are in the history.
 
@@ -139,7 +143,8 @@ From an administrator prompt. "GitHub" = possible there, "PC" = needs a real com
 | It starts at log-on without asking, also for a second user | log off and on; then the same with another account | PC |
 | The browser opened from the menu does not run as administrator, and the page opens at the right place | Task Manager, column "Elevated" | PC |
 | First input after 5 minutes wakes the watcher; also touch and pen | `watch --log w.jsonl`, wait 6 minutes, move the mouse, look for `"state":"Busy"` | PC |
-| Sleep and wake-up, fast start-up | sleep for a minute; no freeze may be reported for the first 10 s, and `check` must still work | PC |
+| Sleep and wake-up, fast start-up | sleep for a minute, open a program at once: a freeze in the first 10 s must stand in the history as "had just woken up", with its length after waking up, and `check` must still work | PC |
+| Are 10 s after waking up right? | set `WAKING_MS` in `crates/win/src/logic.rs` to 0 and build; wake the computer up twenty times and freeze a window with a known cause 1, 3 and 8 s later. If every name is right, the time can be shorter | PC |
 
 [modes]: https://github.com/MicrosoftDocs/win32/blob/docs/desktop-src/ETW/logging-mode-constants.md
 [props]: https://github.com/MicrosoftDocs/sdk-api/blob/docs/sdk-api-src/content/evntrace/ns-evntrace-event_trace_properties.md

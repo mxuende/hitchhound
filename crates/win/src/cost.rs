@@ -482,7 +482,8 @@ pub fn squeeze_part(args: &[String]) -> Result<Vec<String>, String> {
 }
 
 /// Does a look cause the next freeze when memory is short? Blocks of 20 s in turn: no look; looks as they were allowed in a row of
-/// freezes (three close together, then one in 5 s); and one look, as it is now when memory is short.
+/// freezes (three close together, then one in 5 s); and one look, as it is now when memory is short. With `--parts`: what of a look
+/// costs most? Every 5 s only the saving, only the helper (it reads one and the same old file), or both.
 pub fn squeeze(args: &[String]) -> Result<Vec<String>, String> {
     let rounds: usize = option(args, "--rounds").and_then(|s| s.parse().ok()).unwrap_or(12);
     let left: u64 = option(args, "--left-mb").and_then(|s| s.parse().ok()).unwrap_or(700);
@@ -519,26 +520,37 @@ pub fn squeeze(args: &[String]) -> Result<Vec<String>, String> {
     sign("memory fills up");
     std::thread::sleep(Duration::from_secs(30)); // until the memory is full
     sign("memory is full");
-    let look = |saves: &mut Vec<u64>| -> Result<(), String> {
+    let old = crate::setup::Folder::new()?;
+    let old_file = old.file("old.etl");
+    s.save(&old_file).map_err(|e| e.text)?;
+    let look = |saves: &mut Vec<u64>, save: bool, help: bool| -> Result<(), String> {
         let folder = crate::setup::Folder::new()?;
         let (file, t) = (folder.file("look.etl"), qpc());
-        s.save(&file).map_err(|e| e.text)?;
-        saves.push((qpc() - t) * 1_000 / freq());
-        let _ = Command::new(&exe).args(["explain", &file]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        if save {
+            s.save(&file).map_err(|e| e.text)?;
+            saves.push((qpc() - t) * 1_000 / freq());
+        }
+        if help {
+            let _ = Command::new(&exe).args(["explain", if save { &file } else { &old_file }]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        }
         Ok(())
     };
-    let plans: [(&str, &[u64]); 3] = [("no look", &[]), ("three close together, then one in 5 s", &[0, 1_500, 3_000, 5_000, 10_000, 15_000]), ("one", &[0])];
-    let mut all = [const { Vec::<[f64; 3]>::new() }; 3];
+    type Plan = (&'static str, &'static [u64], bool, bool);
+    let every: &[u64] = &[0, 5_000, 10_000, 15_000];
+    let rows: [Plan; 3] = [("no look", &[], true, true), ("three close together, then one in 5 s", &[0, 1_500, 3_000, 5_000, 10_000, 15_000], true, true), ("one", &[0], true, true)];
+    let parts: [Plan; 4] = [("no look", &[], true, true), ("only saving", every, true, false), ("only the helper", every, false, true), ("both", every, true, true)];
+    let plans: &[Plan] = if args.iter().any(|a| a == "--parts") { &parts } else { &rows };
+    let mut all = vec![Vec::<[f64; 3]>::new(); plans.len()];
     let (mut saves, mut soon, mut free) = (Vec::new(), [0u64; 2], Vec::new());
     for round in 0..rounds {
-        for i in 0..3 {
-            let which = (i + round) % 3;
+        for i in 0..plans.len() {
+            let which = (i + round) % plans.len();
             let (from, mut looks) = (qpc(), vec![]);
             for at in plans[which].1 {
                 let gone = (qpc() - from) * 1_000 / freq();
                 std::thread::sleep(Duration::from_millis(at.saturating_sub(gone)));
                 looks.push(qpc());
-                look(&mut saves)?;
+                look(&mut saves, plans[which].2, plans[which].3)?;
             }
             let gone = (qpc() - from) * 1_000 / freq();
             std::thread::sleep(Duration::from_millis(20_000u64.saturating_sub(gone)));

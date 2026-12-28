@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       what:
-        description: "all = the pass lines; parts = what real programs lose, and which event costs most; squeeze = what a look does when memory is short"
+        description: "all = the pass lines; parts = what real programs lose, and which event costs most; squeeze = what a look does when memory is short; squeeze-parts = which part of it"
         type: choice
-        options: [all, parts, squeeze]
+        options: [all, parts, squeeze, squeeze-parts]
         default: all
 
 permissions:
@@ -52,7 +52,7 @@ jobs:
           timeout 540 ./lagcam.exe slowdown --pairs 40 --run "del packed.7z 2>nul & 7z a -mmt4 -mx3 packed.7z many" || echo "ended with $?"
 
   squeeze:
-    if: inputs.what == 'squeeze'
+    if: startsWith(inputs.what, 'squeeze')
     strategy:
       fail-fast: false
       matrix:
@@ -69,7 +69,7 @@ jobs:
         run: cargo build --release --locked --manifest-path crates/win/Cargo.toml && cp target/release/lagcam.exe .
       - name: Does a look cause the next freeze when memory is short?
         timeout-minutes: 20
-        run: timeout 1140 ./lagcam.exe squeeze --rounds 12 || echo "ended with $?"
+        run: timeout 1140 ./lagcam.exe squeeze ${{ inputs.what == 'squeeze-parts' && '--parts --rounds 10' || '--rounds 12' }} || echo "ended with $?"
 
   cost:
     if: inputs.what == 'all'
