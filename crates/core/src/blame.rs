@@ -1355,9 +1355,11 @@ impl<'a> Blame<'a> {
             pauses.retain(|p| *p >= long);
             let usual = pauses[pauses.len() / 2];
             // the same try and the same pause as before; the closer look began late, and it ends after a few seconds
+            // (a pause ends when the clock ticks, every 15.6 ms on Windows: the same pause may take one tick more or less)
+            const TICK: Ns = 16_500_000;
             let same = |k: usize| {
                 let pause = run(k).a.saturating_sub(run(k - 1).b);
-                pause / 2 < usual && usual / 2 < pause && run(k).b.saturating_sub(run(k).a) < usual.max(MS)
+                (pause / 2 < usual || pause < usual + TICK) && (usual / 2 < pause || usual < pause + TICK && pause > TICK - 2 * MS) && run(k).b.saturating_sub(run(k).a) < usual.max(MS)
             };
             let (mut from, mut to) = (r.from, r.to);
             let mut k = first;
@@ -1377,7 +1379,7 @@ impl<'a> Blame<'a> {
             let long = r.to.saturating_sub(r.from) > 3_500 * MS;
             let mut k = last;
             let mut sure = r.to;
-            while k < me.runs.len() && run(k).a.saturating_sub(run(k - 1).b) / 2 < usual && (k == last || long && same(k)) {
+            while k < me.runs.len() && (run(k).a.saturating_sub(run(k - 1).b) / 2 < usual || run(k).a.saturating_sub(run(k - 1).b) < usual + TICK) && (k == last || long && same(k)) {
                 to = to.max(run(k).a);
                 if k == last {
                     // the pause after the last refusal; the next try went well

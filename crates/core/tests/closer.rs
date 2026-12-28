@@ -381,6 +381,31 @@ fn every_try_may_have_short_waits_of_its_own() {
 }
 
 #[test]
+fn a_pause_that_ends_one_tick_of_the_clock_later_is_the_same_pause() {
+    // It tries every 15 ms. Windows' clock ticks every 15.6 ms, so a pause takes one tick or two. The look begins in the middle.
+    // And the opposite: before the look it paused for something else, for longer.
+    for (every, other, sure) in [(4, 0.0, true), (2, 0.0, true), (3, 5.0, false), (3, 60.0, false), (3, 125.0, false)] {
+        let mut p = play();
+        let h = p.d.program("holder.exe");
+        p.d.run(1, h, 900.0, 900.5, WAIT);
+        let (mut t, mut ends, mut k) = (1000.2, vec![], 0);
+        while t < 1950.0 {
+            k += 1;
+            t += if t < 1470.0 && other > 0.0 { other } else if k % every == 0 { 31.23 } else { 15.6 };
+            p.d.woken_by(t - 0.02, p.app, Waker::Timer).run(0, p.app, t, t + 0.05, SLEEP);
+            ends.push(t);
+            t += 0.05;
+        }
+        p.d.woken_by(t + 15.58, p.app, Waker::Timer).run(0, p.app, t + 15.6, t + 20.0, WAIT);
+        p.end = t + 15.6;
+        let from = ends.iter().find(|x| **x > 1470.0).unwrap() + 0.02;
+        p.refused = vec![(from, t - 0.02, "C:\\Work\\report.docx", h)];
+        let v = p.all(&ends, 1500.0, SLEEP_CALL, &[NTDLL, BASE, P, USER, P, NTDLL]).ask();
+        assert!(if sure { name(&v.culprit) == "holder.exe" && v.how == How::HeldLock && v.sure >= Likely } else { v.sure == Unsure }, "{every} {other} {v:#?}");
+    }
+}
+
+#[test]
 fn the_holder_that_waits_for_somebody_is_not_the_end() {
     both(|_| {
         let mut p = locked(2200.0, (1400.0, LAST), |p| {
