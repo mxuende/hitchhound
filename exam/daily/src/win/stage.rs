@@ -7,7 +7,7 @@ use super::play::{say, Player, DOING, FULL};
 use super::sys::*;
 use crate::day;
 use crate::json::Json;
-use crate::judge::{said, Silence, Truth};
+use crate::judge::{said, shows, Hit, Silence, Truth};
 use crate::life::Life;
 use crate::report::{Cost, Day as Paper, Seen, Verdict, Weight};
 use crate::rng::Rng;
@@ -578,7 +578,8 @@ impl Day {
                     Some(t) => t.right.extend(x.truth.right.iter().cloned()),
                 }
             }
-            let truth = truth.filter(|t| crate::judge::shows(&t.kind, &g.evidence, ms(g.to - g.from)));
+            let hit = truth.as_ref().map(|t| shows(&t.kind, &g.evidence, ms(g.to - g.from)));
+            let truth = truth.filter(|_| hit != Some(Hit::No));
             silences.push(Silence {
                 pid: i64::from(g.w.pid),
                 name: g.name.clone(),
@@ -587,6 +588,7 @@ impl Day {
                 doing: doing(g.from),
                 present: g.input_ago_ms < 20_000,
                 starting: g.age_ms < 10_000,
+                unjudged: hit == Some(Hit::Unknown),
                 unwatched: tested.off.iter().any(|o| g.from < o.1 && g.to > o.0),
                 truth,
                 evidence: g.evidence.clone(),

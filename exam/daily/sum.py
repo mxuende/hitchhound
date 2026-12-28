@@ -4,7 +4,7 @@ the fourth of them, and whoever left no file, or did not get to the end, is coun
 import collections, json, os, pathlib, re, sys
 
 HIGHEST = ("slowest_verdict_ms", "private_kb", "working_kb", "handles", "cpu_all_percent", "cpu_own_percent")
-SHORT = ("felt", "planted", "right", "unsure", "missed", "half", "wrong_kind", "innocent", "natural", "agrees", "n_unsure", "n_missed", "unexplained", "empty", "short", "real_notes", "bad_moment", "broken")
+SHORT = ("felt", "planted", "right", "unsure", "missed", "half", "wrong_kind", "innocent", "unjudged", "unjudged_wrong", "natural", "agrees", "n_unsure", "n_missed", "unexplained", "empty", "short", "real_notes", "bad_moment", "broken")
 
 
 def plain(line):  # a job log puts its name and the time in front

@@ -182,6 +182,7 @@ impl Day {
         for x in &felt {
             let (m, i) = worst(x, &self.said);
             let kind = x.truth.as_ref().map_or("natural", |t| t.kind.as_str());
+            let kind = if x.unjudged { format!("{kind}, cannot be judged") } else { kind.to_string() };
             let group = if x.starting { format!("{kind} (starting)") } else { kind.to_string() };
             *table.entry(group.clone()).or_default().entry(m).or_default() += 1;
             match (&x.truth, m) {
@@ -208,7 +209,7 @@ impl Day {
             println!("  {} verdict without a freeze: {}{} {:.0} ms by {}: {} {:?}; chain {}; shares {}; silences then: {near}; in front then: {}{}", time(s.from), s.hiccup.victim, if s.desktop { "the whole desktop" } else { "" }, s.to - s.from, s.by, s.who(), s.hiccup.verdict.sure, s.chain(), s.shares(), self.in_front(s.from, s.to), s.doubt());
         }
 
-        let count = |m: &[Mark], planted: bool| felt.iter().filter(|x| x.truth.is_some() == planted && m.contains(&worst(x, &self.said).0)).count();
+        let count = |m: &[Mark], planted: bool| felt.iter().filter(|x| !x.unjudged && x.truth.is_some() == planted && m.contains(&worst(x, &self.said).0)).count();
         println!("== table {}", self.title);
         for (k, v) in &table {
             println!("  {k:<14} {}", v.iter().map(|(m, n)| format!("{m:?} {n}")).collect::<Vec<_>>().join(", "));
@@ -250,7 +251,9 @@ impl Day {
 
         // ---- one line that can be added up ----
         let c = &self.cost;
-        let planted = felt.iter().filter(|x| x.truth.is_some()).count();
+        let planted = felt.iter().filter(|x| x.truth.is_some() && !x.unjudged).count();
+        let unjudged = felt.iter().filter(|x| x.unjudged).count();
+        let unjudged_wrong = felt.iter().filter(|x| x.unjudged && matches!(worst(x, &self.said).0, Mark::Innocent | Mark::WrongKind)).count();
         // Answers without any evidence: how many freezes, and why.
         let empty = |planted: bool| felt.iter().filter(|x| (!planted || x.truth.is_some()) && worst(x, &self.said).1.is_some_and(|i| self.said[i].empty)).count();
         let mut whys: BTreeMap<&str, usize> = BTreeMap::new();
@@ -258,10 +261,10 @@ impl Day {
         whys.iter().for_each(|(w, n)| println!("EMPTY {n} answers: {}", w.chars().take(160).collect::<String>()));
         let after: Vec<f64> = self.said.iter().map(|s| s.after_ms).collect();
         let total = format!(
-            "TOTAL {{\"day\":\"{}\",\"minutes\":{:.1},\"felt\":{},\"starting\":{},\"planted\":{planted},\"right\":{},\"unsure\":{},\"missed\":{},\"half\":{},\"wrong_kind\":{},\"innocent\":{},\"natural\":{},\"agrees\":{},\"n_unsure\":{},\"n_missed\":{},\"unexplained\":{},\"false_alarms\":{false_alarms},\"verdicts\":{},\"notes\":{},\"notes_right\":{},\"notes_no_freeze\":{},\"real_notes\":{},\"bad_moment\":{},\"slowest_verdict_ms\":{:.0},\"cpu_own_percent\":{:.4},\"cpu_all_percent\":{:.4},\"looks\":{},\"private_kb\":{},\"working_kb\":{},\"written_mb\":{:.1},\"watcher_late\":{},\"handles\":{},\"unwatched\":{unwatched},\"broken\":{},\"empty\":{},\"empty_planted\":{},\"short\":{short}}}",
+            "TOTAL {{\"day\":\"{}\",\"minutes\":{:.1},\"felt\":{},\"starting\":{},\"planted\":{planted},\"right\":{},\"unsure\":{},\"missed\":{},\"half\":{},\"wrong_kind\":{},\"innocent\":{},\"natural\":{},\"agrees\":{},\"n_unsure\":{},\"n_missed\":{},\"unexplained\":{},\"false_alarms\":{false_alarms},\"verdicts\":{},\"notes\":{},\"notes_right\":{},\"notes_no_freeze\":{},\"real_notes\":{},\"bad_moment\":{},\"slowest_verdict_ms\":{:.0},\"cpu_own_percent\":{:.4},\"cpu_all_percent\":{:.4},\"looks\":{},\"private_kb\":{},\"working_kb\":{},\"written_mb\":{:.1},\"watcher_late\":{},\"handles\":{},\"unwatched\":{unwatched},\"broken\":{},\"empty\":{},\"empty_planted\":{},\"short\":{short},\"unjudged\":{unjudged},\"unjudged_wrong\":{unjudged_wrong}}}",
             self.title, self.minutes, felt.len(), felt.iter().filter(|x| x.starting).count(),
             count(&[Mark::Right], true), count(&[Mark::Unsure], true), count(&[Mark::Missed], true), count(&[Mark::Half], true), count(&[Mark::WrongKind], true), count(&[Mark::Innocent], true),
-            felt.len() - planted, count(&[Mark::Agrees], false), count(&[Mark::Unsure], false), count(&[Mark::Missed], false), count(&[Mark::Unexplained], false),
+            felt.len() - planted - unjudged, count(&[Mark::Agrees], false), count(&[Mark::Unsure], false), count(&[Mark::Missed], false), count(&[Mark::Unexplained], false),
             self.said.len(), shown[0], shown[1], shown[2], self.seen.len(), shown[3], after.iter().copied().fold(0.0, f64::max),
             c.own_ms / (self.minutes * 600.0), c.all_ms / (self.minutes * 600.0), c.looks, c.private_kb, c.working_kb, c.written as f64 / 1048576.0, self.late.len(), c.handles, broken.len(), empty(false), empty(true)
         );
@@ -274,25 +277,40 @@ impl Day {
 mod tests {
     use super::*;
     use crate::json::Json;
-    #[test]
-    fn a_small_day_adds_up() {
+    fn a_day() -> Day {
         let t = |k: &str, r: &str| Some(Truth { kind: k.into(), index: 0, right: vec![r.into()], through: vec![] });
         let s = |from: f64, ms: f64, truth| Silence { pid: 7, name: "cashbook.exe".into(), from, to: from + ms, doing: "x".into(), present: true, truth, ..Silence::default() };
         let v = |from: i64, ms: i64, who: &str| {
             let j = format!(r#"{{"victim":{{"name":"cashbook.exe","pid":7}},"from_qpc":{from},"to_qpc":{},"culprit":"program","name":"{who}","sure":"Certain","how":"HeldLock","chain":[],"shares":[],"took_ms":{ms}.0,"complete":true,"verdict_after_ms":900}}"#, from + ms);
             said(&Json::parse(&j).unwrap(), |q| q as f64)
         };
-        let d = Day {
+        Day {
             title: "x 1".into(), minutes: 45.0, hours: 8.0,
             silences: vec![s(1e5, 500.0, t("lock", "a.exe")), s(2e5, 900.0, t("lock", "a.exe")), s(3e5, 300.0, None), s(4e5, 190.0, None), s(5e5, 700.0, t("lock", "a.exe"))],
             said: vec![v(100_000, 500, "a.exe"), v(200_000, 900, "b.exe"), v(900_000, 800, "c.exe")],
             skipped: vec![], seen: vec![Seen { full: 1, ..Seen::default() }], planted: vec![(3, "lock".into(), 7e5, 8e5, 900)], activities: String::new(), errors: vec![], late: vec![], cost: Cost::default(),
             ours: vec!["lagcam.exe".into()], alive: ["a.exe", "b.exe", "c.exe"].map(|n| (n.to_string(), vec![(0.0, 9.5e5)])).into(), fronts: vec![], off: vec![], weight: vec![], said_wrong: vec![],
-        };
+        }
+    }
+    #[test]
+    fn a_small_day_adds_up() {
+        let d = a_day();
         let t = Json::parse(d.print().total.trim_start_matches("TOTAL ")).unwrap();
         let n = |k: &str| t.get(k).int();
         assert_eq!([n("felt"), n("planted"), n("right"), n("innocent"), n("missed"), n("natural"), n("n_missed")], [4, 3, 1, 1, 1, 1, 1]);
         assert_eq!([n("verdicts"), n("false_alarms"), n("notes"), n("notes_right"), n("notes_no_freeze"), n("real_notes"), n("bad_moment")], [3, 1, 3, 1, 1, 1, 1]);
+    }
+    /// Nobody can say whether the trouble hit this freeze: it is in no other column, but a wrong name stays a mistake.
+    #[test]
+    fn what_cannot_be_judged_is_counted_apart() {
+        let mut d = a_day();
+        let before = d.print();
+        d.silences[1].unjudged = true;
+        d.silences[4].unjudged = true;
+        let after = d.print();
+        let n = |v: &Verdict, k: &str| Json::parse(v.total.trim_start_matches("TOTAL ")).unwrap().get(k).int();
+        assert_eq!(["planted", "innocent", "missed", "right", "natural", "unjudged", "unjudged_wrong"].map(|k| (n(&before, k), n(&after, k))), [(3, 1), (1, 0), (1, 0), (1, 1), (1, 1), (0, 2), (0, 1)]);
+        assert_eq!((before.wrong.len(), after.wrong.len()), (1, 1));
     }
     /// Every rule can be broken, and a good day breaks none.
     #[test]

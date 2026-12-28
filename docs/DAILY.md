@@ -18,7 +18,7 @@ Even numbers are drawn by likelihood. Odd numbers are chosen so that they bring 
 They use the real programs: Edge, Chrome, Notepad, Paint, Explorer, the Task Manager, 7-Zip, git, Go and Rust compilers, LibreOffice, Defender. Keys and mouse are sent as Windows gets them from a real keyboard. The internet is a small web server on the same computer. The program under test runs as on every day, with its icon and its notes; only the limit on looks per hour is off, because twelve minutes stand for a longer day.
 
 ## Who says what is true?
-* **Planted freezes**: we caused them, so we know who it was.
+* **Planted freezes**: we caused them, so we know who it was. Trouble that hits whatever is in front (a hungry program, no memory, a dead folder) does not hit every freeze of that moment. It is taken off a freeze only when the watcher has proof against it. If he has no proof either way, the freeze is counted apart ("cannot be judged"), and an answer that contradicts what we planted stays a mistake.
 * **All others**: a watcher of its own asks the window in front about 40 times a second. While a window is silent, it looks ten times a second whether the frozen thread runs, wants to run or waits, who uses the processors, how much memory is free, and what Windows' own wait chain says. If that agrees with our answer, the freeze counts as "agrees". If our answer cannot be true ("memory ran short" with a quarter of it free, "it was busy itself" while it hardly ran), it counts as "refuted". Everything else is "unexplained" and printed with all evidence.
 
 A freeze counts when the window in front was silent for 0.2 s or more and somebody was there.

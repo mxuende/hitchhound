@@ -31,6 +31,8 @@ pub fn run(args: &[String]) -> i32 {
         Some(what @ ("day" | "smaller")) => {
             // Short work, but it must not wait behind the load it starts.
             unsafe { SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS) };
+            // And it must stay in memory when somebody eats all of it, or the watcher is blind just then.
+            unsafe { windows_sys::Win32::System::Memory::SetProcessWorkingSetSizeEx(GetCurrentProcess(), 96 << 20, 512 << 20, windows_sys::Win32::System::Memory::QUOTA_LIMITS_HARDWS_MIN_ENABLE) };
             let (seed, minutes) = (number("--seed", 1), number("--minutes", 12));
             let life = match (option("--life"), option("--person")) {
                 (Some(t), _) => Life::parse(&t, minutes),

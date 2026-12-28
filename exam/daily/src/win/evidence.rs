@@ -41,6 +41,8 @@ struct Shared {
     alive: Mutex<HashMap<String, Vec<(i64, i64)>>>,
     /// Who was in front since when.
     fronts: Mutex<Vec<(i64, String)>>,
+    /// The memory, 20 times a second, so that no silence is without it.
+    rooms: Mutex<Vec<(i64, Room)>>,
     stop: AtomicBool,
 }
 pub struct Watch(Arc<Shared>);
@@ -53,7 +55,7 @@ pub struct Seen {
 
 impl Watch {
     pub fn new() -> Watch {
-        let s = Arc::new(Shared { open: 0.into(), asked: 0.into(), gaps: Mutex::new(vec![]), seen: Mutex::new(HashMap::new()), late: Mutex::new(vec![]), alive: Mutex::default(), fronts: Mutex::default(), stop: false.into() });
+        let s = Arc::new(Shared { open: 0.into(), asked: 0.into(), gaps: Mutex::new(vec![]), seen: Mutex::new(HashMap::new()), late: Mutex::new(vec![]), alive: Mutex::default(), fronts: Mutex::default(), rooms: Mutex::default(), stop: false.into() });
         let t = s.clone();
         std::thread::Builder::new().name("watcher".into()).spawn(move || watcher(&t)).expect("a thread");
         let t = s.clone();
@@ -74,9 +76,19 @@ impl Watch {
         sleep(700);
         let mut g = self.0.gaps.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let seen = self.0.seen.lock().unwrap_or_else(|e| e.into_inner());
+        let rooms = self.0.rooms.lock().unwrap_or_else(|e| e.into_inner());
         for x in &mut g {
             if let Some(e) = seen.get(&x.asked) {
                 x.evidence = e.clone();
+            }
+            // The worst moment from just before to just after.
+            let near = rooms.iter().filter(|r| r.0 > x.from - freq() / 5 && r.0 < x.to + freq() / 5).map(|r| r.1);
+            if let Some(r) = near.reduce(|a, b| Room { free_mb: a.free_mb.min(b.free_mb), free: a.free.min(b.free), promised: a.promised.max(b.promised), ..b }) {
+                let e = &mut x.evidence;
+                e.memory = Some(e.memory.map_or((r.free, r.promised), |m| (m.0.min(r.free), m.1.max(r.promised))));
+                if e.text.is_empty() {
+                    e.text = format!("only the memory was looked at: {:.0} MB free ({:.0}%), {:.0}% promised", r.free_mb, r.free * 100.0, r.promised * 100.0);
+                }
             }
         }
         Seen { gaps: g, late: self.0.late.lock().unwrap_or_else(|e| e.into_inner()).clone(), alive: std::mem::take(&mut *self.0.alive.lock().unwrap_or_else(|e| e.into_inner())), fronts: std::mem::take(&mut *self.0.fronts.lock().unwrap_or_else(|e| e.into_inner())) }
@@ -143,7 +155,7 @@ struct Table {
     programs: HashMap<u32, (String, i64, i64)>,
     /// The thread we ask for: processor time in 100 ns, state, reason of the wait.
     thread: Option<(i64, u32, u32)>,
-    room: Room,
+    room: Option<Room>,
 }
 
 /// Free memory in MB, promised memory as a share of the limit, pages fetched from the disk since the start.
@@ -154,7 +166,7 @@ struct Room {
     promised: f64,
     fetched: u32,
 }
-fn room() -> Room {
+fn room() -> Option<Room> {
     let mut b = [0u32; 128];
     let mut need = 0;
     let pages = {
@@ -168,9 +180,13 @@ fn room() -> Room {
     };
     // The memory taken away to make this computer small does not count as its memory: free pages say enough.
     if unsafe { NtQuerySystemInformation(2, b.as_mut_ptr().cast(), 512, &mut need) } < 0 {
-        return Room { free: 1.0, ..Room::default() };
+        return None;
     }
-    Room { free_mb: f64::from(b[11]) / 256.0, free: f64::from(b[11]) / pages.max(1.0), promised: f64::from(b[12]) / f64::from(b[13].max(1)), fetched: b[20] }
+    Some(Room { free_mb: f64::from(b[11]) / 256.0, free: f64::from(b[11]) / pages.max(1.0), promised: f64::from(b[12]) / f64::from(b[13].max(1)), fetched: b[20] })
+}
+
+fn fetched(t: &Table) -> u32 {
+    t.room.map_or(0, |r| r.fetched)
 }
 
 fn table(buffer: &mut Vec<u64>, tid: u32) -> Option<Table> {
@@ -296,6 +312,9 @@ fn asker(s: &Shared) {
     let mut since: Option<(i64, Window, String, Option<String>)> = None;
     while !s.stop.load(Relaxed) {
         sleep(50);
+        if let Some(r) = room() {
+            s.rooms.lock().unwrap_or_else(|e| e.into_inner()).push((qpc(), r));
+        }
         let w = front();
         let c = if w.tid == 0 || s.open.load(Relaxed) != 0 { Default::default() } else { chains.of(w.tid) };
         let waits = c.0.split(" > ").nth(1) == Some("sendmessage") && !c.0.contains("daily.exe");
@@ -368,8 +387,8 @@ fn sampler(s: &Shared) {
         let Some(after) = table(&mut buffer, w.tid) else { continue };
         // The last table before the silence is at most 0.6 s older than its beginning.
         let first = before.as_ref().filter(|b| b.at <= from && b.thread.is_some() && b.programs.contains_key(&w.pid)).or(samples.first());
-        let low = samples.iter().chain([&after]).map(|t| t.room).min_by(|a, b| a.free.total_cmp(&b.free)).unwrap_or_default();
-        let mut e = Evidence { blocker: chain.1.clone(), memory: Some((low.free, low.promised)), ..Evidence::default() };
+        let low = samples.iter().chain([&after]).filter_map(|t| t.room).min_by(|a, b| a.free.total_cmp(&b.free));
+        let mut e = Evidence { blocker: chain.1.clone(), memory: low.map(|l| (l.free, l.promised)), ..Evidence::default() };
         if let Some(b) = first {
             let time = ms(after.at - b.at).max(1.0);
             let ran = match (after.thread, b.thread) {
@@ -404,7 +423,7 @@ fn sampler(s: &Shared) {
                 st.iter().take(3).map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(" "),
                 list.iter().take(5).map(|(n, t)| format!("{n} {t:.0}")).collect::<Vec<_>>().join(" "),
                 disk.iter().take(3).filter(|d| d.1 > 1 << 20).map(|(n, b)| format!("{n} {} MB", b >> 20)).collect::<Vec<_>>().join(" "),
-                low.free_mb, low.promised * 100.0, after.room.fetched.wrapping_sub(b.room.fetched), chain.0
+                low.map_or(-1.0, |l| l.free_mb), low.map_or(-1.0, |l| l.promised * 100.0), fetched(&after).wrapping_sub(fetched(b)), chain.0
             );
             e.own = list.iter().find(|x| x.0 == name_of(w.pid)).map_or(0.0, |x| x.1 / time);
             e.io = states.get("executive").copied().unwrap_or(0) as f64 / n;

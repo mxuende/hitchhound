@@ -53,6 +53,8 @@ pub struct Silence {
     pub starting: bool,
     /// Our program was paused, killed or not yet started.
     pub unwatched: bool,
+    /// Something was planted at that moment, but the watcher cannot say whether it hit this freeze.
+    pub unjudged: bool,
     pub truth: Option<Truth>,
     pub evidence: Evidence,
 }
@@ -233,15 +235,30 @@ pub fn guess(e: &Evidence, victim: &str) -> Vec<String> {
     }
 }
 
-/// Trouble that hits whatever is in front (a hog, a crowd, no memory) hits it only if it shows: otherwise the freeze of that
-/// moment is somebody else's.
-pub fn shows(kind: &str, e: &Evidence, ms: f64) -> bool {
-    match kind {
-        "burst" | "hog" | "swarm" => e.ready + e.ran >= 0.3 && e.ready >= 0.15,
-        "memory" => e.memory.is_some_and(|m| m.0 < 0.15 || m.1 > 0.9),
+/// Did the trouble hit this freeze?
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hit {
+    Yes,
+    /// The watcher has proof that it did not: the freeze is somebody else's.
+    No,
+    /// Neither the one nor the other, or nobody looked. The planted cause stays, but the answer does not count as right or unsure;
+    /// one that contradicts the planted cause stays on the list of mistakes.
+    Unknown,
+}
+/// Trouble for whatever is in front (a hog, a crowd, no memory) hits it only if it shows. Taken away only with proof against it.
+pub fn shows(kind: &str, e: &Evidence, ms: f64) -> Hit {
+    let looked = e.ran + e.ready + e.waited >= 0.5;
+    let (yes, no) = match kind {
+        "burst" | "hog" | "swarm" => (looked && e.ready + e.ran >= 0.3 && e.ready >= 0.15, looked && e.ready < 0.05),
+        "memory" => (e.memory.is_some_and(|m| m.0 < 0.15 || m.1 > 0.9), e.memory.is_some_and(|m| m.0 > 0.25 && m.1 < 0.85)),
         // How long a dead folder holds up a window is up to Windows, and opening the dialog takes time as well.
-        "share-gone" => e.io >= 0.7 && ms >= 1_000.0,
-        _ => true,
+        "share-gone" => (e.io >= 0.7 && ms >= 1_000.0, looked && e.io < 0.2),
+        _ => (true, false),
+    };
+    match (yes, no) {
+        (true, _) => Hit::Yes,
+        (_, true) => Hit::No,
+        _ => Hit::Unknown,
     }
 }
 
@@ -418,8 +435,12 @@ mod tests {
     #[test]
     fn a_trouble_for_everybody_must_show() {
         let e = |ready, free| Evidence { ready, waited: 1.0 - ready, memory: Some((free, 0.5)), ..Evidence::default() };
-        assert!(shows("hog", &e(0.8, 0.5), 300.0) && !shows("hog", &e(0.0, 0.5), 300.0));
-        assert!(shows("memory", &e(0.0, 0.05), 300.0) && !shows("memory", &e(0.0, 0.5), 300.0));
-        assert!(!shows("share-gone", &Evidence::default(), 400.0) && shows("lock", &Evidence::default(), 400.0));
+        assert_eq!([shows("hog", &e(0.8, 0.5), 300.0), shows("hog", &e(0.0, 0.5), 300.0), shows("hog", &e(0.1, 0.5), 300.0)], [Hit::Yes, Hit::No, Hit::Unknown]);
+        assert_eq!([shows("memory", &e(0.0, 0.05), 300.0), shows("memory", &e(0.0, 0.5), 300.0), shows("memory", &e(0.0, 0.2), 300.0)], [Hit::Yes, Hit::No, Hit::Unknown]);
+        // Nobody looked: nothing is taken away.
+        for k in ["hog", "swarm", "burst", "memory", "share-gone"] {
+            assert_eq!(shows(k, &Evidence::default(), 2_000.0), Hit::Unknown, "{k}");
+        }
+        assert_eq!(shows("lock", &Evidence::default(), 400.0), Hit::Yes);
     }
 }
