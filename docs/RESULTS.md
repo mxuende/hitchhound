@@ -361,3 +361,25 @@ The left column counts. The corrections (freezes that belonged to another incide
 * The first third of this round had 81.9% right and 28% "not sure" with the version before. The new version is far less often wrong and more often "not sure": on that same third 41%.
 * 90 recordings with holes: nobody named in any, as it should be.
 * All worlds of this round are known now. The next version gets a new round.
+
+## 2026-12-28, evening: a small trial after the repairs: 2 wrong of 614, not passed
+Version 2c45711, only the causes that had gone wrong or badly in the gate. Runs: Server 2022 (https://github.com/mxuende/hitchhound/actions/runs/52341717680 with seeds of the gate, https://github.com/mxuende/hitchhound/actions/runs/52341768518 new), Server 2025 (https://github.com/mxuende/hitchhound/actions/runs/52341816201 new), ARM (https://github.com/mxuende/hitchhound/actions/runs/52341863420 and https://github.com/mxuende/hitchhound/actions/runs/52341922986 seeds of the gate, https://github.com/mxuende/hitchhound/actions/runs/52341969844 new).
+
+| | seeds of the gate | new seeds | all |
+| --- | --- | --- | --- |
+| freezes that count | 205 | 409 | 614 |
+| right | 109 | 226 | 335 |
+| right kind, no name | 4 | 13 | 17 |
+| not sure | 70 | 134 | 204 |
+| left alone | 2 | 8 | 10 |
+| not noticed | 19 | 27 | 46 |
+| **wrong** | **1** | **1** | **2** |
+
+* **Wrong 1**, Server 2022: the sender of messages again, in a case we thought was repaired. This time the wait was taken for a lock.
+* **Wrong 2**, ARM: an old program after a shortage was called "itself, certain". Nearly all the time was processor time, with hardly any reading from the disk. Our guess, not proven: Windows 11 had compressed its memory, and getting that back costs the program's own processor time.
+* **Better: an old program whose memory had gone to the swap file.** In the gate 0 of 64 were answered; now 24 of 29 on the two servers and 3 of 14 on ARM. The recording now shows which pages came out of the swap file.
+* **Better: somebody comes back while a program takes the processor.** 40 of 48 right, none missed. On ARM 10 of 24 had been missed in the gate.
+* Unchanged: an old program after a shortage without swap file, and a window that others ask questions, are nearly always "not sure".
+* 29 of the 46 that were not noticed had nobody at the computer.
+
+The next version gets a new trial with new seeds. The gate is repeated only after a trial without a wrong answer.
