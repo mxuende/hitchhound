@@ -205,7 +205,7 @@ jobs:
           mkdir -p waits/theirs /c/planted
           cp target/release/examples/{stacks,locked}.exe waits/theirs/
           cp target/release/examples/closer.exe waits/
-          for d in sleeper cruncher asker through innocent; do
+          for d in sleeper cruncher asker through innocent hook; do
             rustc --edition 2021 -O --crate-type cdylib --crate-name $d -o /c/planted/$d.dll crates/etl/examples/planted/planted.rs
           done
           cp /c/planted/sleeper.dll waits/theirs/own.dll

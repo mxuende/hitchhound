@@ -64,7 +64,8 @@ mod real {
     use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
     use windows_sys::Win32::System::ProcessStatus::*;
     use windows_sys::Win32::System::Threading::*;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, SendMessageTimeoutW, SMTO_NORMAL};
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, SendMessageTimeoutW, SetWindowsHookExW, UnhookWindowsHookEx, SMTO_NORMAL, WH_GETMESSAGE};
 
     const ONE: &str = "Local\\Hitchhound closer example";
     fn names() -> [String; 3] {
@@ -96,8 +97,9 @@ mod real {
         ("a helper computes on the program's own order", "", "NtReadFile"),
         ("a helper is busy for somebody else first", "", "NtReadFile"),
     ];
-    /// Needs a hook, or a second program at work.
-    const LEFT_OUT: [usize; 4] = [2, 5, 13, 20];
+    /// Needs a second program at work.
+    const LEFT_OUT: [usize; 3] = [2, 13, 20];
+    const HOOKED: usize = 5;
 
     struct Victim {
         child: Child,
@@ -245,7 +247,7 @@ mod real {
             let (a, b) = (std::sync::Arc::new(new_event()), std::sync::Arc::new(new_event()));
             for (mine, other) in [(a.clone(), b.clone()), (b, a)] {
                 std::thread::spawn(move || loop {
-                    (0..WORK.load(Relaxed)).for_each(|i| drop(std::hint::black_box(i)));
+                    (0..WORK.load(Relaxed)).for_each(|i| { std::hint::black_box(i); });
                     unsafe { SignalObjectAndWait(other.0, mine.0, 1000, 0) };
                 });
             }
@@ -288,9 +290,21 @@ mod real {
         let (mut notes, mut shown) = (String::new(), false);
         for (k, (name, guilty, call)) in SCENES.iter().enumerate().filter(|s| !LEFT_OUT.contains(&s.0)) {
             let (mut n, mut calls, mut whole, mut wrong) = ([0; 3], 0, [0, 0], vec![]);
+            let hook = (k == HOOKED).then(|| unsafe {
+                let m = LoadLibraryW(wide(&format!("{folder}\\hook.dll")).as_ptr());
+                let f = GetProcAddress(m, b"hook\0".as_ptr()).expect("no hook");
+                SetWindowsHookExW(WH_GETMESSAGE, Some(std::mem::transmute(f)), m, v.tid)
+            });
             for round in 0..rounds {
                 let sent = Instant::now();
-                unsafe { PostMessageW(v.window as _, 0x8001, k, FREEZE as isize) };
+                unsafe {
+                    if k == HOOKED {
+                        PostMessageW(v.window as _, 0x8002, 0, 0);
+                        PostMessageW(v.window as _, 0x804d, FREEZE as usize, 0);
+                    } else {
+                        PostMessageW(v.window as _, 0x8001, k, FREEZE as isize);
+                    }
+                }
                 std::thread::sleep(Duration::from_millis(20));
                 while sent.elapsed() < Duration::from_millis(300) && !v.answers(50) {}
                 let t = Instant::now();
@@ -318,7 +332,7 @@ mod real {
                 let mine = || r.trace.stacks.iter().filter(|s| s.tid == v.tid && s.t > from && s.t < to + 5_000_000);
                 calls += mine().any(|s| r.trace.strings[s.call as usize] == *call) as u32;
                 whole = [whole[0] + mine().filter(|s| s.complete).count(), whole[1] + mine().count()];
-                if round == 0 && !busy && [1, 3, 4, 6].contains(&k) {
+                if round == 0 && !busy && [1, 3, 4, HOOKED, 6].contains(&k) {
                     piece(name, &bytes, &saw, v.child.id(), v.tid, l[0], l[1]);
                 }
                 if round == 0 {
@@ -328,6 +342,9 @@ mod real {
                     shown = true;
                     println!("  not sure, for example: {sum:?} of {} ms; {note}", (to - from) / 1_000_000);
                 }
+            }
+            if let Some(h) = hook {
+                unsafe { UnhookWindowsHookEx(h) };
             }
             println!("{name:58} {:>3}/{}/{}   call {calls:>2}   whole {} of {}", n[0], n[1], n[2], whole[0], whole[1]);
             wrong.iter().take(2).for_each(|w| println!("  WRONG {}", w.chars().take(300).collect::<String>()));
