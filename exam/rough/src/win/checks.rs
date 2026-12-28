@@ -1528,11 +1528,34 @@ fn days(s: &mut Stage, r: &mut Report) {
     }
     r.check("power-plans", done == 6 && sum.wrong == 0 && sum.answered() == 6 && w.alive(), format!("switched={done} {}", sum.text()));
 
-    r.step("the user goes and comes back, twelve times");
+    let end = usage(w.p.pid).unwrap_or_default();
+    r.check("days-nothing-grows", end.private_kb > 0 && end.private_kb <= start.private_kb + 1000 && end.handles <= start.handles + 6 && end.threads <= start.threads + 2, format!("private_kb {} -> {} handles {} -> {} threads {} -> {}", start.private_kb, end.private_kb, start.handles, end.handles, start.threads, end.threads));
+
+    r.step("paused and resumed in the menu, twelve times");
+    let (mut done, mut sum, mut away, mut handles) = (0, Sum::default(), Sum::default(), vec![]);
+    for _ in 0..12 {
+        let until = |on: bool| (0..50).any(|_| {
+            sleep(200);
+            (recording() > 0) == on
+        });
+        menu(w.p.pid, 3);
+        let off = until(false);
+        let t = s.freeze(&mut v, "held", 700, "keeper.exe", 1000);
+        w.said(&t, 1500, &mut away, "paused");
+        menu(w.p.pid, 3);
+        done += (off && until(true)) as u32;
+        sleep(1500); // a recording has to reach back before the freeze
+        sum.join(rounds(s, &w, &mut v, &held, 1, 700, "resumed"));
+        handles.push(usage(w.p.pid).unwrap_or_default().handles);
+    }
+    r.check("paused-and-resumed", done == 12 && away.silent == 12 && sum.wrong == 0 && sum.answered() == 12 && w.alive() && recording() >= 2, format!("done={done} answers_while_paused={} | resumed: {}", 12 - away.silent, sum.text()));
+    r.check("pausing-costs-no-handles", handles.len() == 12 && handles[5] > 0 && handles[11] <= handles[5] + 1, format!("after each: {handles:?}"));
+
+    r.step("the user goes and comes back, twenty times");
     auto_logon("0");
     way_back(true);
     let (mut done, mut quiet, mut sum, mut away, mut handles) = (0, 0, Sum::default(), Sum::default(), vec![]);
-    for _ in 0..12 {
+    for _ in 0..20 {
         leave_screen();
         sleep(1500);
         let gone = session_state() == 4;
@@ -1553,13 +1576,10 @@ fn days(s: &mut Stage, r: &mut Report) {
     }
     way_back(false);
     auto_logon("1");
-    r.check("user-comes-and-goes", done == 12 && quiet == 12 && sum.wrong + away.wrong == 0 && sum.answered() == 12 && w.alive() && recording() >= 2, format!("switched={done} no_recording_while_away={quiet} while away: {} | back: {}", away.text(), sum.text()));
+    r.check("user-comes-and-goes", done == 20 && quiet == 20 && sum.wrong + away.wrong == 0 && sum.answered() == 20 && w.alive() && recording() >= 2, format!("switched={done} no_recording_while_away={quiet} while away: {} | back: {}", away.text(), sum.text()));
 
-    // what is lost at every switch would be 8 more after the last eight of them
-    r.check("switching-costs-no-handles", handles.len() == 12 && handles[3] > 0 && handles[11] <= handles[3] + 3, format!("after each switch: {handles:?}"));
-
-    let end = usage(w.p.pid).unwrap_or_default();
-    r.check("days-nothing-grows", end.private_kb > 0 && end.private_kb <= start.private_kb + 1000 && end.handles <= start.handles + 6 && end.threads <= start.threads + 2, format!("private_kb {} -> {} handles {} -> {} threads {} -> {}", start.private_kb, end.private_kb, start.handles, end.handles, start.threads, end.threads));
+    // Windows' parts come once and stay; what is lost at every switch would be 10 more in the second half
+    r.check("switching-costs-no-handles", handles.len() == 20 && handles[9] > 0 && handles[19] <= handles[9] + 1, format!("after each: {handles:?}"));
     clean_end(s, r, "days-clean-end", w);
 
     // Installed as a user does it. A restart is imitated: everything ends at once, recordings too, only files stay.

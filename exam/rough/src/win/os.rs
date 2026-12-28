@@ -543,6 +543,19 @@ pub fn tell_all(pid: u32, m: u32, a: usize) -> u32 {
     x.1.into_iter().filter(|w| send(*w, m, a, 0, 2000)).count() as u32
 }
 
+/// Chooses an entry in the menu of our icon by keyboard, as a user would.
+pub fn menu(pid: u32, entry: usize) {
+    let w = hub_window(pid);
+    unsafe {
+        PostMessageW(w, WM_APP + 3, 0, WM_RBUTTONUP as isize);
+        std::thread::sleep(std::time::Duration::from_millis(900));
+        for k in std::iter::repeat_n(0x28, entry).chain([0x0D]) {
+            PostMessageW(w, WM_KEYDOWN, k, 0); // down, down ..., enter
+            std::thread::sleep(std::time::Duration::from_millis(80));
+        }
+    }
+}
+
 /// A network drive as Windows sets it up, to a server that does not exist. Whoever looks at it waits until Windows gives up.
 pub fn dead_drive(letter: &str, on: bool) -> bool {
     let to = wide("\\Device\\Mup\\192.0.2.1\\files");

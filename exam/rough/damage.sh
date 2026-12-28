@@ -38,6 +38,11 @@ for d in ${1//,/ }; do
     leak) swap $W/hub.rs 'self.hub.s.busy.store(true, Relaxed);' 'self.hub.s.busy.store(true, Relaxed);
         std::mem::forget((new_event(), vec![1u8; 100_000]));
         std::thread::spawn(|| std::thread::sleep(std::time::Duration::from_secs(100_000)));' ;;
+    # one handle is lost at every pause and at every switch of the user
+    lose-handles) swap $W/hub.rs 'self.s.paused.store(on, Relaxed);' 'self.s.paused.store(on, Relaxed);
+        std::mem::forget(new_event());'
+        swap $W/hub.rs 'self.s.switched.store(away, Relaxed);' 'self.s.switched.store(away, Relaxed);
+        std::mem::forget(new_event());' ;;
     # recordings are never deleted
     keep-files) swap $W/setup.rs 'let _ = std::fs::remove_file(f.path());
         }
