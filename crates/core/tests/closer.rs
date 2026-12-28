@@ -362,3 +362,53 @@ fn who_took_the_memory_is_told_only_if_it_is_clear() {
     // numbers that cannot be
     assert_eq!(eater(&[("one.exe", 1, u64::MAX >> 28, Some(0)), ("two.exe", 3, u64::MAX >> 28, Some(0))]), None);
 }
+
+/// Memory is short. The one who took it is thrown out itself and keeps the disk busy, Windows writes pages away, and app.exe
+/// waits for its pages behind them. Nothing in a Windows recording names the swap file.
+fn shortage(free: u64, eater: &str, grew: bool, eater_pages: bool) -> Verdict {
+    let mut d = Draw::new(4);
+    let (app, big, windows) = (d.program("app.exe"), d.program(eater), d.kernel("System"));
+    d.free(free, 16_384).driver(3, 1.0, 1.05, "storport.sys");
+    for i in 0..10 {
+        // before that a page takes 1 ms; the program has been there for long
+        let t = 5.0 + 20.0 * i as f64;
+        d.run(0, app, t, t + 0.2, IO).disk(app, t + 0.1, t + 1.1, 16).interrupt(t + 1.1, app).run(0, app, t + 1.15, t + 1.3, WAIT).woken_by(t + 19.95, app, Waker::Timer);
+    }
+    for i in 0..60 {
+        let t = 1000.0 + 20.0 * i as f64;
+        d.run(0, app, t, t + 0.5, WAIT).disk(app, t + 0.4, t + 19.8, 16).fault(app, t + 0.4, t + 19.8, None).interrupt(t + 19.8, app);
+        for k in 0..4 {
+            d.disk(big, t + 5.0 * k as f64, t + 10.0 + 5.0 * k as f64, 1024).disk(windows, t + 5.0 * k as f64, t + 9.0 + 5.0 * k as f64, 512);
+        }
+        d.run(1, big, t, t + 1.0, IO).interrupt(t + 18.0, big);
+        if eater_pages {
+            d.fault(big, t + 1.0, t + 18.0, None);
+        }
+    }
+    d.run(0, app, 2200.0, 2205.0, WAIT);
+    let mut t = d.trace();
+    let gb = 1 << 30;
+    let was = if grew { 1 } else { 9 };
+    t.memory = vec![MemoryUse { pid: 1, name: eater.into(), now: 9 * gb, before: Some(was * gb) }, MemoryUse { pid: 2, name: "app.exe".into(), now: gb, before: Some(gb) }];
+    look(&t, &Stall { victim: app, from: ms(1000.0), to: ms(2200.0) })
+}
+
+#[test]
+fn whoever_is_busy_with_the_shortage_is_part_of_it() {
+    for free in [0, 190, 273] {
+        let v = shortage(free, "eater.exe", true, true);
+        assert!(v.culprit == Memory { biggest: Some("eater.exe".into()) } && v.sure == Likely, "{free} {v:#?}");
+    }
+    assert_eq!(shortage(0, "eater.exe", false, true).culprit, Memory { biggest: None });
+}
+
+#[test]
+fn a_copier_during_a_shortage_is_no_part_of_it() {
+    for free in [0, 273] {
+        let v = shortage(free, "copier.exe", false, false);
+        assert!(v.sure == Unsure || name(&v.culprit) == "copier.exe", "{v:#?}");
+    }
+    // plenty of memory: then it is a flood, whoever grew
+    let v = shortage(9_000, "copier.exe", true, false);
+    assert!(name(&v.culprit) == "copier.exe" || v.sure == Unsure, "{v:#?}");
+}

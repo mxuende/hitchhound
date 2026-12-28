@@ -1023,3 +1023,31 @@ fn a_program_that_starts_beside_another_waits_for_its_own_files() {
     let v = play(12.0);
     assert!(name(&v.culprit) == "other.exe" || v.sure == Unsure, "{v:#?}");
 }
+
+/// A virus scanner with several threads: one takes the question, others compute, one of them answers. Whether it was slow
+/// or our order was huge cannot be told, exactly as with a helper of a single thread.
+#[test]
+fn a_helper_with_many_threads_that_computes_for_our_question_is_not_accused() {
+    for (known, passes) in [(false, 0.1), (true, 0.1), (true, 3.0)] {
+        let mut d = Draw::new(4);
+        d.driver(3, 1.0, 1.05, "storport.sys");
+        let (app, scan) = (d.program("notepad.exe"), d.program("scanner.exe"));
+        let pool = [d.thread(scan), d.thread(scan), d.thread(scan)];
+        if known {
+            for i in 0..6 {
+                // questions of before, answered at once
+                let t = 10.0 + 40.0 * i as f64;
+                d.woken_by(t - 0.02, app, Waker::Timer).run(0, app, t, t + 0.5, WAIT).wake(t + 0.4, scan, app).run(1, scan, t + 0.45, t + 0.7, WAIT);
+                d.wake(t + 0.6, pool[0], scan).run(2, pool[0], t + 0.65, t + 1.5, WAIT).wake(t + 1.4, app, pool[0]).run(0, app, t + 1.45, t + 1.8, SLEEP);
+            }
+        }
+        let t = 300.0;
+        d.woken_by(t - 0.02, app, Waker::Timer).run(0, app, t, t + 0.5, WAIT).wake(t + 0.4, scan, app).run(1, scan, t + 0.45, t + 0.45 + passes + 0.1, WAIT);
+        for (i, p) in pool.iter().enumerate() {
+            d.wake(t + 0.45 + passes, *p, scan).run([2, 3, 1][i], *p, t + 0.6 + passes, t + 380.0 + i as f64, WAIT);
+        }
+        d.wake(t + 379.9, app, pool[0]).run(0, app, t + 380.0, t + 395.0, WAIT);
+        let v = d.ask(app, t, t + 381.0);
+        assert!(v.sure == Unsure, "{v:#?}");
+    }
+}

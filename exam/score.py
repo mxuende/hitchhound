@@ -22,9 +22,9 @@ def pct(k,n): p,a,b=wilson(k,n); return f'{100*p:5.1f}% [{100*a:.0f}-{100*b:.0f}
 def mark(a,t):
     k,n=a.get('culprit','unknown'),a.get('name') or ''; acc=[tuple(x) for x in t['accept']]
     if a.get('sure') not in('Likely','Certain') or k=='unknown': return 'right' if t.get('unsure_ok') else 'notsure'
-    if k in('program','memory') and (k,n) in acc or k not in('program','memory') and any(k==x[0] for x in acc): return 'right'
+    if k in('program','memory','addon') and (k,n) in acc or k not in('program','memory','addon') and any(k==x[0] for x in acc): return 'right'
     if [k,n] in t.get('real',[]): return 'wrong' # true, but nothing in the recording shows it: a lucky guess
-    return 'innocent' if k in('program','itself') or k=='memory' and n else 'wrong'
+    return 'innocent' if k in('program','itself','addon') or k=='memory' and n else 'wrong'
 def worst(m):
     "one mark for a whole incident: a single false accusation spoils it; otherwise the commoner of right and not sure"
     return 'innocent' if 'innocent' in m else 'wrong' if 'wrong' in m else 'right' if m.count('right')>m.count('notsure') else 'notsure'

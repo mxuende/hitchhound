@@ -174,6 +174,8 @@ pub struct Blame<'a> {
     from: Ns,
     to: Ns,
     paging_programs: Option<Vec<Prog>>,
+    /// Who clearly took most of the memory lately.
+    grower: Option<Prog>,
     swapping: Map<Prog, bool>,
     /// By process number.
     started: Map<u32, bool>,
@@ -225,6 +227,7 @@ impl<'a> Blame<'a> {
             from,
             to,
             paging_programs: None,
+            grower: crate::biggest(ix.trace, 0).and_then(|n| ix.programs.iter().position(|p| p.name.eq_ignore_ascii_case(&n))).map(|p| p as Prog),
             swapping: Map::default(),
             started: Map::default(),
             steps: vec![Step { up: 0, who: Actor::Prog(me), how: How::Unknown, own: 0.0, guess: 0.0, soft: 0.0 }],
@@ -1971,9 +1974,19 @@ impl<'a> Blame<'a> {
                 let (who, hand, clear) = self.asker_of(&x);
                 // thrown out before and now fetched back, or just a program reading its files?
                 let swap = x.file.is_some_and(|f| is_swap(ix.text(f)));
-                let back = x.paging && (swap || self.short() == Some(true) || x.file.is_none() && self.mostly_swap(ix.prog(x.th)));
+                let part = self.of_the_shortage(who);
+                let back = part || x.paging && (swap || self.short() == Some(true) || x.file.is_none() && self.mostly_swap(ix.prog(x.th)));
                 add(&mut users, who, hand, cost, back);
                 doubt(&mut users, who, if clear && (back || !x.paging || self.short() == Some(false)) { 0.0 } else { cost }, back);
+            }
+        }
+        // Windows also writes what a program copies. Then its writing says nothing about memory.
+        let all: f64 = users.iter().map(|u| u.ns).sum();
+        let copied: f64 = users.iter().filter(|u| !u.flag && matches!(u.who, Actor::Prog(p) if p != ix.prog(io.th))).map(|u| u.ns).sum();
+        if copied > 0.1 * all {
+            if let Some(i) = users.iter().position(|u| u.flag && u.who == Actor::System) {
+                let u = users.swap_remove(i);
+                add(&mut users, u.who, u.hand, u.ns, false);
             }
         }
         (users, least, others)
@@ -2073,7 +2086,10 @@ impl<'a> Blame<'a> {
                 self.own(th, a, b, ns, How::OwnWait, at, q);
             } else if u.flag {
                 let n = self.step(at, Actor::Memory, How::AteMemory);
+                let was = self.soft;
+                self.soft |= self.short() == Some(true) && !self.mostly_swap(ix.prog(th));
                 self.charge(n, u.hand, ns);
+                self.soft = was;
             } else {
                 // the system hardly ever reads or writes for itself: somebody made it do so, and we do not see who
                 let was = self.guessing;
@@ -2179,7 +2195,27 @@ impl<'a> Blame<'a> {
     fn short(&self) -> Option<bool> {
         let (free, all) = self.ix.trace.free.filter(|f| f.1 > 0)?;
         let low = 3 * (all / 128).min(64 << 20);
-        if free <= low { Some(true) } else if free >= (all / 10).max(low) { Some(false) } else { None }
+        // a little above the limit it still counts if one program has clearly just taken the memory
+        if free <= low || free <= 2 * low && self.grower.is_some() { Some(true) } else if free >= (all / 10).max(low) { Some(false) } else { None }
+    }
+
+    /// Memory is short, and `who` keeps the disk busy with that: Windows writes away what it throws out, the one who took the
+    /// memory is thrown out itself, and whoever else waits for pages is a victim too. Not so a program that only copies files.
+    fn of_the_shortage(&mut self, who: Actor) -> bool {
+        if self.short() != Some(true) {
+            return false;
+        }
+        match who {
+            Actor::System => true,
+            Actor::Prog(p) => self.grower == Some(p) || self.pages(p),
+            _ => false,
+        }
+    }
+
+    /// Did `p` itself lose noticeable time to pages coming back from disk during the stall?
+    fn pages(&mut self, p: Prog) -> bool {
+        self.others_paging(p);
+        self.paging_programs.as_ref().is_some_and(|all| all.contains(&p))
     }
 
     /// Did the program of `th` start during the recording, not long before or during the stall?
