@@ -289,3 +289,18 @@ The secret exam had found the mistake on Linux, so the contest got a cause for i
 ## 2026-12-28: our own look makes a bad moment worse
 Windows with 16 GB filled up, 12 blocks of 20 s each, freezes of 0.2 s and more in a window that needs its memory: 3.0 a minute without us, 4.8 with our usual rhythm (+1.8, standard error 0.9), 5.0 with one look in 20 s (+2.0, standard error 1.2). Few blocks, so not certain, but it points the wrong way. So from the next version on: when memory is nearly gone we look once and then leave the computer alone until there is memory again, and the history says so. To be measured again on four machines.
 Measured again on four machines the same day (Windows Server 2022 and 2025, 16 minutes for each way): without us 0 freezes, with our usual rhythm 14, with one look in 20 s 5; 14 of these 19 began within a second of a look, and all but one were on the same machine. So there our look is the cause. How to notice in time that memory is short was found as well: how much Windows writes out per second. The amount of "available memory" says nothing.
+
+## 2026-12-28: the repair for old programs, on real Windows
+Ten smaller contest runs with versions c797916 to 1f9fe7d (for example https://github.com/mxuende/hitchhound/actions/runs/52242495585 and https://github.com/mxuende/hitchhound/actions/runs/52246019400), mostly the hard causes, 192 freezes: 60 right, 108 "not sure", 12 not noticed, 8 void, **4 wrong**.
+* An old program that fetches its memory back: before 8 of 9 wrong ("its own fault, certain"); now 20 noticed, 19 "not sure", **1 wrong** ("the disk is slow").
+* The other three wrong ones are one mistake: a window waits for another program, somebody else sends it messages meanwhile, and we named the sender (twice the test program itself, once a part of Edge). All three as "probably". Not repaired yet.
+* Better than in the full run: helper-flood 12 of 12 right (0 of 16 before), file-open 5 of 6 (1 of 16 before). A folder on a dead computer is still never answered (30 of 30 "not sure").
+
+## 2026-12-28: 25 random people, the way a user has the program
+Run: https://github.com/mxuende/hitchhound/actions/runs/52244934510, version 60fe4b5. 28 were asked for; 3 did not play to the end or their log was lost. 236 planted freezes: 66 right, 79 "not sure", 3 not noticed, 88 seen but left alone on purpose (too many in a row, or memory short), **0 wrong**. Compressed days have more freezes in a row than real ones.
+* 504 more freezes came by themselves. 28 answers to them could not be confirmed by the independent watcher; it had evidence for something else in one of these (it said "the program itself", we said "the disk").
+* 35 notes came up: 30 right or in agreement with the watcher, 5 that nobody can confirm.
+* The slowest answer took 111 s. In one day our memory grew from 2.2 to 4.2 MB; in one a second copy of the program stayed for 10 s. Being looked into.
+
+## 2026-12-28: stop now, save later
+Run: https://github.com/mxuende/hitchhound/actions/runs/52245683875. When memory is short our own look does harm (see above). A way out: switch the recording off, keep it in the memory that we own anyway, and save it when memory is back. On Windows Server 2022, 2025 and Windows 11 on ARM everything was still there after 60 s (149 of 149 marks); the call takes 0.1 to 3 ms. Without switching off nothing was left. The program does not use it yet.
