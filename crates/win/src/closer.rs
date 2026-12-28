@@ -650,27 +650,29 @@ pub fn fill(r: &mut Recording, bytes: &[u8], etl: &str) -> String {
             p => p,
         };
         let n = r.add_stacks(bytes, &inside, part_of).unwrap_or(0);
-        notes += &format!("{n} stacks of {}. {}{}", inside.pid, others.notes, longest(&r.trace, r.thread_at(inside.tid, u64::MAX)));
+        notes += &format!("{n} stacks of {}. {}{}", inside.pid, others.notes, last_wait(&r.trace, r.thread_at(inside.tid, u64::MAX)));
     }
     notes
 }
 
-/// The longest wait of this thread and whose code it was in, for the log.
-fn longest(t: &Trace, tid: Tid) -> String {
-    let (mut off, mut most) = (None, (0, 0));
+/// The last long wait of this thread and whose code it was in, for the log.
+fn last_wait(t: &Trace, tid: Tid) -> String {
+    let (mut off, mut last) = (None, (0, 0));
     for e in &t.events {
         match e.kind {
             Kind::Switch { prev, off: Off::Wait(_), .. } if prev == tid => off = Some(e.t),
-            Kind::Switch { next, .. } if next == tid => most = most.max((off.take().map_or(0, |o| e.t.saturating_sub(o)), e.t)),
+            Kind::Switch { next, .. } if next == tid => {
+                last = off.take().map(|o| (e.t.saturating_sub(o), e.t)).filter(|w| w.0 >= 200_000_000).unwrap_or(last);
+            }
             _ => {}
         }
     }
     let name = |s: u32| t.strings.get(s as usize).map_or("?", |f| f.rsplit('\\').next().unwrap_or(f));
-    let stack = t.stacks.iter().find(|s| s.tid == tid && s.t == most.1).map_or("no stack".into(), |s| {
+    let stack = t.stacks.iter().find(|s| s.tid == tid && s.t == last.1).map_or("no stack".into(), |s| {
         let files: Vec<_> = s.modules.iter().take(12).map(|m| format!("{} {:?}", name(m.file), m.part_of)).collect();
         format!("{} from {}{}", name(s.call), files.join(", "), if s.complete { "" } else { ", then unknown" })
     });
-    format!("longest wait {} ms: {stack}. ", most.0 / 1_000_000)
+    if last.0 == 0 { String::new() } else { format!("last long wait {} ms: {stack}. ", last.0 / 1_000_000) }
 }
 
 /// The files of others in the frozen program. Protection software, sandboxes and overlays put a DLL into programs that only
