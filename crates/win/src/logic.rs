@@ -671,15 +671,15 @@ pub fn memory_read(text: &str) -> (Vec<MemoryUse>, String) {
 pub struct Ring {
     pub kb: u32,
     pub buffer_kb: u32,
-    /// Without the clock and network events, only to measure what those cost.
-    pub plain: bool,
+    /// Only to measure what the events cost: 1 = without clock and network, 2 = without disk and drivers too, 3 = without wake-ups too.
+    pub less: u8,
 }
 
 /// Every processor fills its own buffer, so many processors need smaller ones to share the ring fairly.
 /// `--ring-kb` and `--buffer-kb` are for tests that lose events on purpose.
 pub fn ring(cpus: u32, args: &[String]) -> Ring {
     let n = |name: &str, or: u32| option(args, name).and_then(|s| s.parse().ok()).unwrap_or(or);
-    Ring { kb: n("--ring-kb", ring_kb(cpus)).clamp(64, 32 * 1024), buffer_kb: n("--buffer-kb", piece_kb(cpus)).clamp(4, 1024), plain: args.iter().any(|a| a == "--plain") }
+    Ring { kb: n("--ring-kb", ring_kb(cpus)).clamp(64, 32 * 1024), buffer_kb: n("--buffer-kb", piece_kb(cpus)).clamp(4, 1024), less: args.iter().any(|a| a == "--plain") as u8 }
 }
 
 /// Our folders are called PRODUCT-<process>-<clock>. Which process made this one? None = not ours.
@@ -1068,10 +1068,10 @@ mod tests {
             assert_eq!(folder_owner(other, "X"), None, "{other}");
         }
         let args = |s: &str| s.split(' ').map(str::to_string).collect::<Vec<_>>();
-        assert_eq!(ring(4, &[]), Ring { kb: 24 * 1024, buffer_kb: 1024, plain: false });
-        assert_eq!(ring(64, &[]), Ring { kb: 32 * 1024 - 256, buffer_kb: 128, plain: false });
-        assert_eq!(ring(4, &args("--ring-kb 64 --buffer-kb 4")), Ring { kb: 64, buffer_kb: 4, plain: false });
-        assert_eq!(ring(4, &args("--ring-kb 999999 --buffer-kb 0")), Ring { kb: 32 * 1024, buffer_kb: 4, plain: false });
+        assert_eq!(ring(4, &[]), Ring { kb: 24 * 1024, buffer_kb: 1024, less: 0 });
+        assert_eq!(ring(64, &[]), Ring { kb: 32 * 1024 - 256, buffer_kb: 128, less: 0 });
+        assert_eq!(ring(4, &args("--ring-kb 64 --buffer-kb 4")), Ring { kb: 64, buffer_kb: 4, less: 0 });
+        assert_eq!(ring(4, &args("--ring-kb 999999 --buffer-kb 0")), Ring { kb: 32 * 1024, buffer_kb: 4, less: 0 });
     }
 
     #[test]

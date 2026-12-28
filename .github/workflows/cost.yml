@@ -4,6 +4,11 @@ name: cost
 
 on:
   workflow_dispatch:
+    inputs:
+      parts:
+        description: "Instead of all this: what real programs lose, and which event costs most"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,7 +25,33 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
+  parts:
+    if: inputs.parts
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        timeout-minutes: 8
+        run: cargo build --release --locked --manifest-path crates/win/Cargo.toml && cp target/release/lagcam.exe .
+      - name: Which event costs most
+        timeout-minutes: 16
+        run: timeout 900 ./lagcam.exe slowdown --parts --pairs 80 || echo "ended with $?"
+      - name: A compiler
+        if: always()
+        timeout-minutes: 10
+        run: timeout 540 ./lagcam.exe slowdown --pairs 40 --run "rustc --edition 2021 --crate-type rlib -Copt-level=3 --out-dir compiled crates/core/src/lib.rs" || echo "ended with $?"
+      - name: A packer that uses all processors
+        if: always()
+        timeout-minutes: 10
+        run: |
+          mkdir -p many && cp -r crates docs exam many/ && head -c 60000000 "$(rustc --print sysroot)"/bin/rustc_driver*.dll > many/big
+          timeout 540 ./lagcam.exe slowdown --pairs 40 --run "del packed.7z 2>nul & 7z a -mmt4 -mx3 packed.7z many" || echo "ended with $?"
+
   cost:
+    if: "!inputs.parts"
     runs-on: windows-latest
     timeout-minutes: 35
     steps:

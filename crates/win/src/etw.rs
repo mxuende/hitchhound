@@ -140,13 +140,17 @@ impl Session {
     pub fn recorder(name: &str, ring: Ring) -> Result<Session, String> {
         Session::start(name, |p| {
             p.LogFileMode = EVENT_TRACE_BUFFERING_MODE | EVENT_TRACE_SYSTEM_LOGGER_MODE | EVENT_TRACE_STOP_ON_HYBRID_SHUTDOWN;
-            p.EnableFlags = FLAGS | if ring.plain { 0 } else { NETWORK };
+            p.EnableFlags = match ring.less {
+                0 => FLAGS | NETWORK,
+                1 => FLAGS,
+                n => EVENT_TRACE_FLAG_CSWITCH | EVENT_TRACE_FLAG_PROCESS | EVENT_TRACE_FLAG_THREAD | EVENT_TRACE_FLAG_NO_SYSCONFIG | if n == 2 { EVENT_TRACE_FLAG_DISPATCHER } else { 0 },
+            };
             p.BufferSize = ring.buffer_kb;
             p.MinimumBuffers = ring.kb / ring.buffer_kb;
             p.MaximumBuffers = ring.kb / ring.buffer_kb;
         })
         .map(|(s, h)| {
-            let rc = if ring.plain { 0 } else { timers(h) };
+            let rc = if ring.less > 0 { 0 } else { timers(h) };
             if rc != 0 {
                 note!("the timer events could not be switched on, so waits for the clock stay unexplained: {}", why(rc));
             }

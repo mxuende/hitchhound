@@ -8,6 +8,7 @@ use std::mem::zeroed;
 use std::process::{Command, Stdio};
 use std::ptr::{null, null_mut};
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
+use std::os::windows::process::CommandExt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -243,19 +244,37 @@ pub fn slow(args: &[String]) -> Result<Vec<String>, String> {
     let pairs: usize = option(args, "--pairs").and_then(|s| s.parse().ok()).unwrap_or(100).max(2);
     unsafe { SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS) };
     let few = pairs.div_ceil(4).max(2);
-    type Job = dyn Fn(u32, u32) -> (f64, u64);
-    #[cfg_attr(not(feature = "network-job"), allow(unused_mut))]
-    let mut jobs: Vec<(&str, u32, usize, bool, &Job)> = vec![
-        ("busy computer", BUSY, pairs, false, &job),
-        ("busy computer, without clock and network events", BUSY, pairs, true, &job),
-        ("worst case, nothing but hand-overs", 100, few, false, &job),
+    type Job<'a> = dyn Fn(u32, u32) -> (f64, u64) + 'a;
+    // `--parts`: which event costs most. `--run "program and arguments"`: what a real program loses.
+    let line = option(args, "--run").unwrap_or_default();
+    let real = |_, _| {
+        let start = qpc();
+        let went = Command::new("cmd.exe").raw_arg(format!("/d /s /c \"{line}\"")).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        assert!(went.is_ok_and(|s| s.success()), "it does not run: {line}");
+        ((qpc() - start) as f64 / freq() as f64, 1)
+    };
+    let mut jobs: Vec<(&str, u32, usize, u8, &Job<'_>)> = vec![
+        ("busy computer", BUSY, pairs, 0, &job),
+        ("busy computer, without clock and network events", BUSY, pairs, 1, &job),
+        ("worst case, nothing but hand-overs", 100, few, 0, &job),
     ];
+    if !line.is_empty() {
+        jobs = vec![(line, 0, pairs, 0, &real)];
+    } else if args.iter().any(|a| a == "--parts") {
+        jobs = vec![
+            ("busy computer with four times as many hand-overs", BUSY / 4, pairs, 0, &job),
+            ("only hand-overs, thread switches", 100, pairs, 3, &job),
+            ("only hand-overs, and wake-ups", 100, pairs, 2, &job),
+            ("only hand-overs, and disk and drivers", 100, pairs, 1, &job),
+            ("only hand-overs, and clock and network: all", 100, pairs, 0, &job),
+        ];
+    }
     #[cfg(feature = "network-job")]
-    jobs.push(("worst case, nothing but short network messages", 0, few, false, &|rounds, _| talk(rounds)));
-    for (name, spin, pairs, plain, job) in jobs {
-        let ring = Ring { plain, ..ring(cpus(), &[]) };
+    jobs.push(("worst case, nothing but short network messages", 0, few, 0, &|rounds, _| talk(rounds)));
+    for (name, spin, pairs, less, job) in jobs {
+        let ring = Ring { less, ..ring(cpus(), &[]) };
         let mut rounds = 50;
-        while job(rounds, spin).0 < 0.4 {
+        while line.is_empty() && job(rounds, spin).0 < 0.4 {
             rounds += rounds / 2;
         }
         let began = Instant::now();
@@ -269,7 +288,7 @@ pub fn slow(args: &[String]) -> Result<Vec<String>, String> {
         let mut all = Vec::new();
         // The one that decides gets three times as many. How many is fixed beforehand: who stops when he likes the number
         // measures nothing.
-        let decides = spin == BUSY && !plain;
+        let decides = spin == BUSY && less == 0;
         for i in 0..if decides { 3 * pairs } else { pairs } {
             let first = run(i % 2 == 1)?;
             let second = run(i % 2 == 0)?;
