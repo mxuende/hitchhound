@@ -36,36 +36,39 @@ pub fn guard() {
     unsafe { SetUnhandledExceptionFilter(Some(crashed)) };
 }
 
-/// What crashed 25 of 28 people, in a new process each time: two threads open their first session and ask, as the watcher does.
-/// Then the sessions are closed, or kept until the program ends.
-fn first_steps(close: bool) -> i32 {
+/// What crashed 25 of 28 people, in a new process each time: two threads open their first session. Then the sessions are closed, or
+/// kept until the program ends, or asked whether they can answer at all, or opened as the watcher does it. 7 means: one cannot answer.
+fn first_steps(what: &str) -> i32 {
     std::thread::scope(|s| {
-        for _ in 0..2 {
+        let both = [0, 1].map(|_| {
             s.spawn(|| {
-                let c = Chains::open();
-                c.of(front().tid);
+                let c = if what == "with care" { Chains::open() } else { Chains::first() };
+                let works = c.works();
                 sleep(30);
-                if close {
-                    unsafe { CloseThreadWaitChainSession(c.0) };
+                if what == "closed" {
+                    c.close();
                 }
-            });
-        }
-    });
-    0
+                works
+            })
+        });
+        let works = both.map(|t| t.join().unwrap_or(false));
+        if works == [true, true] || what == "closed" { 0 } else { 7 }
+    })
 }
 
 /// Two threads at a time, as in the watcher, open their wait chains and ask about every window, again and again, while programs
 /// come and go. Ends with 6 when that crashes.
 pub fn chains(what: &str) -> i32 {
-    if what == "closed" || what == "kept" {
-        return first_steps(what == "closed");
+    const WAYS: [&str; 3] = ["closed", "kept", "with care"];
+    if WAYS.contains(&what) {
+        return first_steps(what);
     }
     let mut good = true;
-    for way in ["closed", "kept"] {
-        let ends: Vec<_> = (0..20).filter_map(|_| std::process::Command::new(std::env::current_exe().ok()?).args(["chains", way]).creation_flags(NORMAL).output().ok()).collect();
-        let crashes = ends.iter().filter(|o| o.status.code() != Some(0)).count();
-        println!("chains: sessions {way}: {crashes} of {} new programs crash", ends.len());
-        good &= way == "closed" || crashes == 0 && !ends.is_empty();
+    for way in WAYS {
+        let ends: Vec<_> = (0..20).filter_map(|_| std::process::Command::new(std::env::current_exe().ok()?).args(["chains", way]).creation_flags(NORMAL).output().ok()).map(|o| o.status.code()).collect();
+        let (mute, crashes) = (ends.iter().filter(|c| **c == Some(7)).count(), ends.iter().filter(|c| !matches!(c, Some(0 | 7))).count());
+        println!("chains: sessions {way}: {crashes} of {} new programs crash, in {mute} a session cannot answer", ends.len());
+        good &= way != "with care" || crashes + mute == 0 && !ends.is_empty();
     }
     let seconds = what.parse().unwrap_or(15);
     let end = qpc() + seconds * freq();

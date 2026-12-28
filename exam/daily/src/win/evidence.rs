@@ -233,19 +233,48 @@ const REASONS: &[&str] = &[
 const EVERYTHING: u32 = 15;
 
 /// Windows' own answer to "who has what this thread waits for": text, and the program at the end.
-/// Windows' wait chains. Closing the first sessions of a program crashes inside advapi32.dll most of the time (16 of 20 new
-/// programs, run 52207252485; it cost 25 of 28 people). So a session is never closed: it ends with the program.
-pub struct Chains(pub *const core::ffi::c_void);
+/// Windows' wait chains. Two things are odd about them. Closing the first sessions of a program crashes inside advapi32.dll most
+/// of the time (16 of 20 new programs, run 52207252485; it cost 25 of 28 people), so a session is never closed: it ends with the
+/// program. And some sessions answer nothing but "wrong parameter" (a whole day, run 52237646827), so each has to show first that it
+/// can answer about our own thread, and again whenever it fails.
+pub struct Chains(std::cell::Cell<*const core::ffi::c_void>);
+static ONE_BY_ONE: Mutex<()> = Mutex::new(());
 impl Chains {
     pub fn open() -> Chains {
-        let s = unsafe { OpenThreadWaitChainSession(0, None) };
-        if s.is_null() {
-            println!("  # no wait chains: error {}", unsafe { GetLastError() });
+        let _one = ONE_BY_ONE.lock().unwrap_or_else(|e| e.into_inner());
+        for i in 0..50 {
+            let c = Chains(std::cell::Cell::new(unsafe { OpenThreadWaitChainSession(0, None) }));
+            if c.works() {
+                if i > 0 {
+                    println!("  # wait chains: session {} is the first that answers", i + 1);
+                }
+                return c;
+            }
+            sleep(20);
         }
-        Chains(s)
+        println!("  # no wait chains on this computer: error {}", unsafe { GetLastError() });
+        Chains(std::cell::Cell::new(std::ptr::null()))
+    }
+    pub fn works(&self) -> bool {
+        !self.0.get().is_null() && !wait_chain(self.0.get(), unsafe { GetCurrentThreadId() }).0.starts_with("no chain")
     }
     pub fn of(&self, tid: u32) -> (String, Option<String>) {
-        if self.0.is_null() { ("no wait chains on this computer".into(), None) } else { wait_chain(self.0, tid) }
+        if self.0.get().is_null() {
+            return ("no wait chains on this computer".into(), None);
+        }
+        let c = wait_chain(self.0.get(), tid);
+        if c.0.starts_with("no chain") && !self.works() {
+            self.0.set(Chains::open().0.get());
+            return if self.0.get().is_null() { c } else { wait_chain(self.0.get(), tid) };
+        }
+        c
+    }
+    /// Only to show that it crashes.
+    pub fn close(self) {
+        unsafe { CloseThreadWaitChainSession(self.0.get()) };
+    }
+    pub fn first() -> Chains {
+        Chains(std::cell::Cell::new(unsafe { OpenThreadWaitChainSession(0, None) }))
     }
 }
 

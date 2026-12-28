@@ -26,6 +26,7 @@ def main(folder, asked):
     total, people, broke = {}, [], {}
     seen = set()
     parts = {"wrong answers": [], "rules broken": [], "notes": [], "answers without evidence": [], "only a part of the freeze told": [], "how they ended": []}
+    told = collections.Counter()
     kinds, doubts = collections.defaultdict(collections.Counter), collections.Counter()
     for f in sorted(pathlib.Path(folder).rglob("*.txt")):
         lines = [plain(l) for l in f.read_text("utf8", "replace").splitlines()]
@@ -57,13 +58,19 @@ def main(folder, asked):
                 parts["wrong answers"].append("\n".join([who + l] + lines[i + 1 : i + 4]))
             elif l.startswith("BROKEN "):
                 parts["rules broken"].append(f"{who} {l[7:]}")
-            elif l.startswith("  a real note") or l.startswith("  note at"):
+            if m := re.match(r"  note at \S+ \(([\w ]+),", l):
+                told[m[1]] += 1
+            if l.startswith("  a real note") or l.startswith("  note at"):
                 parts["notes"].append(f"{who} {l.strip()}")
             elif l.startswith("EMPTY "):
                 parts["answers without evidence"].append(f"{who} {l[6:]}")
             elif re.match(r"ENDED .* with [^0]", l) or l.startswith("::error::stuck") or l.startswith("##[error]stuck"):
                 parts["how they ended"].append(f"{who} {l}")
-    print("\nPLAYED", {0: "as a user has it", len(people): "WITH --no-limit: every freeze is looked at, nobody has it like that"}.get(total.get("no_limit", 0), "some with and some without --no-limit: do not add them up"))
+    n = total.get("no_limit", -1)
+    print("\nPLAYED", "as a user has it" if n == 0 else "WITH --no-limit: every freeze is looked at, nobody has it like that" if n in (-1, len(people)) else "some with and some without --no-limit: do not add them up")
+    print(f"What they were told in {total.get('minutes', 0):.0f} minutes: {sum(told.values())} notes:", ", ".join(f"{k} {n}" for k, n in told.most_common()) or "none")
+    seen_ = {k: total.get(k, 0) for k in ("right", "half", "agrees", "unsure", "n_unsure", "unexplained", "wrong_kind", "innocent", "missed", "n_missed", "rested", "n_rested", "unjudged")}
+    print("Of", total.get("felt", 0), "freezes:", ", ".join(f"{k} {n}" for k, n in seen_.items() if n))
     for name, all_ in parts.items():
         print(f"\n== {name}: {len(all_)}")
         for x in all_:

@@ -298,8 +298,7 @@ fn lid_closed(off: &mut Vec<(i64, i64)>) {
         PostMessageW(all, WM_SYSCOMMAND, SC_MONITORPOWER as usize, -1);
     }
     nudge(30, 20);
-    // Our program leaves out what happens in the first 10 s after waking up, on purpose.
-    off.push((from, qpc() + 10 * freq()));
+    off.push((from, qpc())); // nobody sits before a closed lid
 }
 
 /// Windows keeps quiet in the first hour of a new user, and every one of these computers is new. Let the clock go on, so that
