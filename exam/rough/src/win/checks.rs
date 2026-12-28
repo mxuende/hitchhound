@@ -1528,11 +1528,11 @@ fn days(s: &mut Stage, r: &mut Report) {
     }
     r.check("power-plans", done == 6 && sum.wrong == 0 && sum.answered() == 6 && w.alive(), format!("switched={done} {}", sum.text()));
 
-    r.step("the user goes and comes back, five times");
+    r.step("the user goes and comes back, twelve times");
     auto_logon("0");
     way_back(true);
-    let (mut done, mut quiet, mut sum, mut away) = (0, 0, Sum::default(), Sum::default());
-    for _ in 0..5 {
+    let (mut done, mut quiet, mut sum, mut away, mut handles) = (0, 0, Sum::default(), Sum::default(), vec![]);
+    for _ in 0..12 {
         leave_screen();
         sleep(1500);
         let gone = session_state() == 4;
@@ -1549,10 +1549,14 @@ fn days(s: &mut Stage, r: &mut Report) {
         sleep(1500);
         done += (gone && session_state() == 0) as u32;
         sum.join(rounds(s, &w, &mut v, &held, 1, 700, "back again"));
+        handles.push(usage(w.p.pid).unwrap_or_default().handles);
     }
     way_back(false);
     auto_logon("1");
-    r.check("user-comes-and-goes", done == 5 && quiet == 5 && sum.wrong + away.wrong == 0 && sum.answered() == 5 && w.alive() && recording() >= 2, format!("switched={done} no_recording_while_away={quiet} while away: {} | back: {}", away.text(), sum.text()));
+    r.check("user-comes-and-goes", done == 12 && quiet == 12 && sum.wrong + away.wrong == 0 && sum.answered() == 12 && w.alive() && recording() >= 2, format!("switched={done} no_recording_while_away={quiet} while away: {} | back: {}", away.text(), sum.text()));
+
+    // what is lost at every switch would be 8 more after the last eight of them
+    r.check("switching-costs-no-handles", handles.len() == 12 && handles[3] > 0 && handles[11] <= handles[3] + 3, format!("after each switch: {handles:?}"));
 
     let end = usage(w.p.pid).unwrap_or_default();
     r.check("days-nothing-grows", end.private_kb > 0 && end.private_kb <= start.private_kb + 1000 && end.handles <= start.handles + 6 && end.threads <= start.threads + 2, format!("private_kb {} -> {} handles {} -> {} threads {} -> {}", start.private_kb, end.private_kb, start.handles, end.handles, start.threads, end.threads));
@@ -1575,6 +1579,7 @@ fn days(s: &mut Stage, r: &mut Report) {
     let did = |lagcam: &str, args: &[&str]| Player::start(lagcam, args).ok().and_then(|mut p| p.ended(60_000));
     let code = did(&s.lagcam, &["install"]);
     let mut times = vec![ready()];
+    let task = tasks();
     let (mut named, mut files, mut dirty) = (0, 0, 0);
     for _ in 0..3 {
         v.ready();
@@ -1591,11 +1596,10 @@ fn days(s: &mut Stage, r: &mut Report) {
         }
         files += !leftovers().is_empty() as u32;
         v.truth(9000);
-        let started = run("schtasks", &["/run", "/tn", "Hitchhound"]); // what Windows does when the user logs on
+        let started = task.first().map(|t| run("schtasks", &["/run", "/tn", t])); // what Windows does when the user logs on
         times.push(ready());
         if here().is_empty() {
-            let task = "$t = Get-ScheduledTask Hitchhound; $i = $t | Get-ScheduledTaskInfo; \"state $($t.State), last result $($i.LastTaskResult), missed $($i.NumberOfMissedRuns), if running $($t.Settings.MultipleInstances)\"; Get-WinEvent -MaxEvents 8 -LogName Microsoft-Windows-TaskScheduler/Operational -ErrorAction SilentlyContinue | % { \"$($_.Id) $($_.Message)\" }";
-            println!("  not started: {started:?}; {}", run("powershell", &["-NoProfile", "-Command", task]).1);
+            println!("  not started: {started:?}, tasks of ours: {task:?}");
         }
         sleep(500);
         dirty += !leftovers().is_empty() as u32;
@@ -1607,11 +1611,37 @@ fn days(s: &mut Stage, r: &mut Report) {
             history().lines().skip(old).any(|l| l.contains("keeper.exe"))
         }) as u32;
     }
-    r.check("restarts", code == Some(0) && files == 3 && dirty == 0 && named == 3 && times.iter().all(|t| *t < 5000), format!("install={code:?} watching_after_ms={times:?} files_left_by_the_restart={files} still_there_after_the_start={dirty} next_freeze_named_in_the_history={named} of 3"));
+    r.check("restarts", code == Some(0) && task.len() == 1 && files == 3 && dirty == 0 && named == 3 && times.iter().all(|t| *t < 5000), format!("install={code:?} watching_after_ms={times:?} files_left_by_the_restart={files} still_there_after_the_start={dirty} next_freeze_named_in_the_history={named} of 3"));
     let gone = did(&s.lagcam, &["uninstall"]);
     sleep(1000);
-    let task = run("schtasks", &["/query", "/tn", "Hitchhound"]).0;
-    r.check("uninstalled", gone == Some(0) && here().is_empty() && s.left().is_empty() && history().is_empty() && task != 0, format!("exit={gone:?} programs={} left=[{}] history={} task_is_there={}", here().len(), s.left(), history().len(), task == 0));
+    let after = tasks();
+    r.check("uninstalled", gone == Some(0) && here().is_empty() && s.left().is_empty() && history().is_empty() && task.len() == 1 && after.is_empty(), format!("exit={gone:?} programs={} left=[{}] history={} tasks_before={} tasks_after={}", here().len(), s.left(), history().len(), task.len(), after.len()));
+
+    r.step("killed, and then removed without another start");
+    let code = did(&s.lagcam, &["install"]);
+    ready();
+    v.ready();
+    v.p.tell("sleep 4500");
+    sleep(2500);
+    let mut all = processes();
+    all.retain(|p| p.name.eq_ignore_ascii_case("hitchhound.exe"));
+    all.sort_by_key(|p| !command_line(p.pid).contains(" guard "));
+    all.iter().for_each(|p| {
+        kill(p.pid);
+    });
+    v.truth(9000);
+    let files = leftovers().len();
+    let gone = did(&s.lagcam, &["uninstall"]);
+    sleep(1000);
+    r.check("uninstalled-after-a-kill", code == Some(0) && gone == Some(0) && files > 0 && s.left().is_empty() && tasks().is_empty(), format!("exit={gone:?} files_left_by_the_kill={files} left=[{}] tasks={}", s.left(), tasks().len()));
+}
+
+/// Our tasks in Windows' Task Scheduler: every user has one of his own.
+fn tasks() -> Vec<String> {
+    let all = run("schtasks", &["/query", "/fo", "csv", "/nh"]).1;
+    let mut t: Vec<String> = all.split('"').filter(|x| x.starts_with("\\Hitchhound")).map(|x| x.to_string()).collect();
+    t.dedup();
+    t
 }
 
 /// GitHub's machines log their user on again at once, unless this is "0".

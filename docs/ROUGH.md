@@ -190,4 +190,4 @@ Not broken on purpose yet: the dead network drive, screens, power plans, called-
 * 🔧 Whoever ended a frozen program was named once in 36 (ARM). Repaired in 033abf4, being repeated.
 * 🔧 After a full disk every later answer was "not sure". Repaired in 8d35962, being repeated.
 * 🔧 The second process of a killed program ended the recording of the next one once in 36. Repaired in 4ffd4a3, being repeated.
-* 🔧 On Server 2022 Windows' task did not start the installed program after we had been ended by force. The reason is being looked for.
+* 🔧 Killed and then removed without another start: the folder of the last recording (about 5 MB) stays. Reported, being repeated.
