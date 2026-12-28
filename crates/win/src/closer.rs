@@ -34,9 +34,10 @@ const MOST: u64 = 15_000;
 const LONGEST: Duration = Duration::from_secs(5);
 /// The recording of opened files ends when it is this large.
 const FILES_MB: u32 = 32;
-/// How often we look whether it is getting too much, and at the refused files.
+/// How often we look whether it is getting too much, and at the refused files. The recording of these is read from the start
+/// every time: with a large one more seldom, so that we are at work for a tenth of the time at most.
 const STEP: Duration = Duration::from_millis(50);
-const FILES_STEP: Duration = Duration::from_millis(250);
+const FILES_STEP: Duration = Duration::from_millis(100);
 /// Its stack is written when a thread is back in its own code.
 const SETTLE: Duration = Duration::from_millis(20);
 
@@ -552,8 +553,10 @@ fn files(s: &Shared, pid: Pid, tid: Tid, began: Instant) -> Result<(), String> {
     s.note(began, "files on");
     let letters = letters();
     let mut held = Held::default();
+    let mut step = FILES_STEP;
     loop {
-        let last = s.rest(began, FILES_STEP);
+        let last = s.rest(began, step);
+        let start = Instant::now();
         control(&s.names[FILES], &mut props(), EVENT_TRACE_CONTROL_FLUSH);
         let seen = std::fs::read(&file).ok().and_then(|b| refusals(&b, tid).ok()).unwrap_or_default();
         held.look(&seen);
@@ -564,6 +567,7 @@ fn files(s: &Shared, pid: Pid, tid: Tid, began: Instant) -> Result<(), String> {
         if let Some(f) = held.question(&seen) {
             held.answer(f, &holders(&with_letter(f, &letters)), qpc());
         }
+        step = (start.elapsed() * 9).clamp(FILES_STEP, FILES_STEP * 10);
     }
     drop(opens); // or the folder cannot go
     drop(folder);
