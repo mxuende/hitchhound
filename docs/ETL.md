@@ -355,11 +355,18 @@ experiments from above at once:
 Nothing waits for it: starting it takes the caller 0.2 ms, ending it 0.03 ms. When the freeze is over, the verdict waits
 up to 300 ms for what is still under way, usually 0.5 ms. We never pause a thread of another program, and never look at our own.
 
-**Limits.** No stacks above 20 000 a second on four processors (more if there are more), off after 20 000 stacks, off
-after 60 seconds. If it gets too much, or after 5 seconds, only one sort is recorded: the switches if the frozen thread waits,
-the samples if it computes. Windows cannot write stacks for one thread only. On a computer that switches without end it tries
-for about 0.3 seconds and then leaves it. The recording of refused files is read every 100 ms, and more seldom if
-reading it takes long.
+**Limits.** No stacks above 20 000 a second on four processors (more if there are more), off after 20 000 stacks in the
+first 5 seconds or 40 000 in all, off after 60 seconds. If it gets too much, or after 1 second, only one sort is recorded: the
+switches if the frozen thread waits, the samples if it computes. Before, both were recorded for 5 seconds, and in 3 freezes of
+22 seconds the limit was reached after about 3: the end of the wait, which tells what it was, had no stack (run 52243175827). Windows cannot write stacks for one thread only. On a computer that switches without end it tries
+for about 0.3 seconds and then leaves it. The recording of refused files is read every 50 ms, more seldom if
+reading it takes long, and after 5 seconds. At the first refusal Windows is asked who has the file; it counts only after
+three refusals, one of them after the answer.
+
+**Files are asked about, but not at any price.** Whose file it is, the owner and the maker written in it say. On a computer
+with a full disk that once took up to 105 seconds. Now all these questions together get 0.7 seconds, on a thread that is left
+behind if the disk does not answer. Network drives, sticks and paths without a letter are never opened. A file that nobody could ask about
+is unknown: the stack is cut off there, and nobody is named because of it. The log says how long it took and how many files stayed unknown.
 
 **Nothing stays behind.** A recording belongs to Windows, not to the program that started it. So a second small process
 of ours (1.1 to 1.5 MB, asleep, never woken up in 10 seconds of watching) waits until the first one is gone, ends the
@@ -377,7 +384,8 @@ messages sent to a window.
 mup.sys gets only paths of the form `\\name\folder`, so a thread that waits in there waits for another computer. Seen on
 Server 2022: one wait of 22.1 seconds, `NtCreateFile` through mup.sys and dfsc.sys, 2 of 2 (run 52242098248). If a driver is
 loaded that answers such paths from this computer (Linux in Windows, VMware, VirtualBox, Parallels, WinFsp, Dokan, CBFS,
-WebDAV), these names are left out and nothing is concluded.
+WebDAV), these names are left out and nothing is concluded. That is so on GitHub's Server 2025, and on every computer with
+Linux in Windows. The stack comes with the end of the wait: if the freeze ends before the wait does, there is none.
 
 **Who is in the way of a file that is saved.** Programs save by writing a new file and giving it the name of the old one.
 `ReplaceFile` opens the old file, and that is refused like any other opening. `MoveFileEx` is refused as soon as anybody has

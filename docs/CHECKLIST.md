@@ -20,7 +20,7 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | Gaps in a recording make it less sure, never wrong | 🔧 |
 | Names the plug-in, input method or right-click add-on inside a program | ✅ planted ones on real Windows: 12 of 24 freezes named, 10 not sure, 2 "inside the program", none wrong ([run](https://github.com/mxuende/hitchhound/actions/runs/52207258594)); ❌ add-ons written in .NET, hooks, and an add-on's own thread are not named ([limits](ETL.md#the-closer-look-as-it-is-built-in)); 👤 real add-ons not tried yet |
 | Names who keeps a file locked | ✅ opening, and saving with `ReplaceFile`: 8 of 8 on real Windows ([run](https://github.com/mxuende/hitchhound/actions/runs/52207258594)); ❌ saving with plain `MoveFileEx`: not sure, Windows does not say why it refuses; ❌ two programs at once: not sure |
-| Names the network drive, printer or disk | 🔧 network drive: a folder on a computer that does not answer shows itself in the stack, 2 of 2 on real Windows ([run](https://github.com/mxuende/hitchhound/actions/runs/52242098248)), the engine does not use it yet; ⬜ printer |
+| Names the network drive, printer or disk | 🔧 network drive: a folder on a computer that does not answer shows itself in the stack, 2 of 2 on real Windows ([run](https://github.com/mxuende/hitchhound/actions/runs/52242098248)), the engine uses it; in the contest still not sure, because the closer look stopped too early ([repair](ETL.md#the-closer-look-as-it-is-built-in)); ❌ where Linux in Windows is installed: not sure; ⬜ printer |
 | The 3 real complaints where our design would be wrong (driver of a backup drive, storage driver, folder watcher) | ⬜ |
 
 ## 2. It notices
