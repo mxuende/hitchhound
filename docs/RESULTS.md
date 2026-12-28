@@ -303,4 +303,15 @@ Run: https://github.com/mxuende/hitchhound/actions/runs/52244934510, version 60f
 * The slowest answer took 111 s. In one day our memory grew from 2.2 to 4.2 MB; in one a second copy of the program stayed for 10 s. Being looked into.
 
 ## 2026-12-28: stop now, save later
-Run: https://github.com/mxuende/hitchhound/actions/runs/52245683875. When memory is short our own look does harm (see above). A way out: switch the recording off, keep it in the memory that we own anyway, and save it when memory is back. On Windows Server 2022, 2025 and Windows 11 on ARM everything was still there after 60 s (149 of 149 marks); the call takes 0.1 to 3 ms. Without switching off nothing was left. The program does not use it yet.
+Run: https://github.com/mxuende/hitchhound/actions/runs/52245683875. When memory is short our own look does harm (see above). A way out: switch the recording off, keep it in the memory that we own anyway, and save it when memory is back. On Windows Server 2022, 2025 and Windows 11 on ARM everything was still there after 60 s (149 of 149 marks); the call takes 0.1 to 3 ms. Without switching off nothing was left. In the program since 99df50e.
+
+Measured on six machines with full memory (Windows Server 2025, 16 GB, 24 minutes for each way, freezes from 0.2 s, https://github.com/mxuende/hitchhound/actions/runs/52284333074):
+
+| Way | 20 s blocks with a freeze, of 72 | Freezes on the four calm machines | All freezes |
+| --- | --- | --- | --- |
+| without us | 7 | 0 | 78 |
+| recording only stopped (new) | 7 | 3 | 34 |
+| our old rhythm | 15 | 15 | 42 |
+| one look in 20 s | 13 | 18 | 65 |
+
+Two machines froze in bursts by themselves, so the blocks say more than the sums. The new way cannot be told from "without us"; the 3 freezes on calm machines may be chance, but that is not proven. The new limits (when memory counts as short, 60 looks an hour) are not in this table.
