@@ -167,7 +167,7 @@ pub fn said(j: &Json, clock: impl Fn(i64) -> f64) -> Said {
             w => w.str().into(),
         },
         empty: j.get("shares").arr().is_empty() && j.get("chain").arr().is_empty(),
-        hiccup: Hiccup { at: (to / 1000.0) as i64, victim: if j.get("desktop").bool() { String::new() } else { j.get("victim").get("name").str().into() }, verdict, complete: j.get("complete").bool(), no_room: j.get("why").str().starts_with("the system disk is full") },
+        hiccup: Hiccup { at: (to / 1000.0) as i64, victim: if j.get("desktop").bool() { String::new() } else { j.get("victim").get("name").str().into() }, verdict, complete: j.get("complete").bool(), unrecorded: lagcam_face::Unrecorded::from_log(j.get("why").str()) },
     }
 }
 

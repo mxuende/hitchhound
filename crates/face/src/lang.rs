@@ -218,7 +218,7 @@ fn spaced(s: &str) -> String {
 pub(crate) mod tests {
     use super::*;
     use crate::lang_file::{check, read, Texts, FORMS};
-    use crate::{advice, hello, names, note_for, page, when, words, Act, Hiccup, Report, State, Watch};
+    use crate::{advice, hello, names, note_for, page, when, words, Act, Hiccup, Report, State, Unrecorded, Watch};
     use lagcam_core::model::{Culprit, Sure};
     use std::cell::RefCell;
     use std::collections::{BTreeSet, HashSet};
@@ -289,8 +289,10 @@ pub(crate) mod tests {
         every.iter_mut().step_by(20).for_each(|h| h.verdict.took = 9_000_000_000);
         every.extend(names::every_driver().iter().map(|d| words::tests::hiccup("", Culprit::Driver { module: d.to_string() }, words::tests::HOWS[6], Sure::Certain, &[])));
         every.extend(names::every().iter().map(|n| words::tests::hiccup("WeChat.exe", words::tests::program(n), words::tests::HOWS[0], Sure::Certain, &[])));
-        every.push(Hiccup { complete: false, no_room: true, ..words::tests::hiccup("WeChat.exe", Culprit::Unknown, words::tests::HOWS[9], Sure::Unsure, &[]) });
-        every.push(Hiccup { complete: false, no_room: true, ..words::tests::hiccup("WeChat.exe", Culprit::Itself, words::tests::HOWS[7], Sure::Likely, &[]) });
+        for unrecorded in [Unrecorded::NoRoom, Unrecorded::Memory, Unrecorded::Disk, Unrecorded::Often] {
+            every.push(Hiccup { complete: false, unrecorded, ..words::tests::hiccup("WeChat.exe", Culprit::Unknown, words::tests::HOWS[9], Sure::Unsure, &[]) });
+        }
+        every.push(Hiccup { complete: false, unrecorded: Unrecorded::NoRoom, ..words::tests::hiccup("WeChat.exe", Culprit::Itself, words::tests::HOWS[7], Sure::Likely, &[]) });
         for h in &every {
             note_for(h, lang, &[Act::OpenSettings("")]);
             words::did(h.verdict.how, lang);

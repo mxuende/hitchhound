@@ -2,7 +2,7 @@
 //! and the text formats of the command line. Tested on any system.
 use lagcam_core::model::{Culprit, How, Link, MemoryUse, Process, Sure, Verdict};
 use lagcam_etl::{Driver, Known};
-use lagcam_face::Hiccup;
+use lagcam_face::{Hiccup, NO_MEMORY, SLOW_DISK, TOO_OFTEN};
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write;
 
@@ -200,12 +200,17 @@ pub fn merge(mut all: Vec<Found>) -> Vec<Found> {
     out
 }
 
+/// It is only known how long it took.
+pub fn nobody(f: &Found, freq: u64) -> Verdict {
+    Verdict { culprit: Culprit::Unknown, how: How::Unknown, sure: Sure::Unsure, chain: vec![], shares: vec![], took: f.ms(freq) * 1_000_000 }
+}
+
 /// What can be said without any recording (the disk is full): a thread that was on a processor nearly all the time was
 /// not kept waiting by anybody. Everything else stays open.
 pub fn without_recording(f: &Found, freq: u64) -> Verdict {
     let (ms, took) = (f.ms(freq), f.ms(freq) * 1_000_000);
     if f.desktop() || f.by == By::Hung || ms == 0 || f.own_ms * 10 < ms * 9 {
-        return Verdict { culprit: Culprit::Unknown, how: How::Unknown, sure: Sure::Unsure, chain: vec![], shares: vec![], took };
+        return nobody(f, freq);
     }
     let own = f.own_ms.min(ms) * 1_000_000;
     let chain = vec![Link { who: f.name.clone(), on: f.name.clone(), how: How::OwnWork, took: own }];
@@ -337,6 +342,8 @@ pub struct Limits {
     full: u64,
     /// The last look was a burden: until when we leave the computer alone, and how long the freeze was that we looked at.
     rest: (u64, u64),
+    /// It was a burden because memory was short, not because the disk was slow.
+    short: bool,
 }
 
 /// So little memory is left that programs lose theirs to each other. What we write and read then takes some from all of them.
@@ -363,13 +370,13 @@ impl Limits {
         }
         // The ring would not hold the freeze until then, so there is no use in waiting. One that is much worse is looked at all the same.
         if now_ms < self.rest.0 && took_ms < (4 * self.rest.1).max(2_000) {
-            return Err(No::Never("the last look was a burden for this computer, so we leave it alone for a moment"));
+            return Err(No::Never(if self.short { NO_MEMORY } else { SLOW_DISK }));
         }
         if took_ms < self.need_ms() {
-            return Err(No::Never("short, and we looked often in the past hour"));
+            return Err(No::Never(TOO_OFTEN));
         }
         if self.looks.len() >= 30 {
-            return Err(No::Never("looked 30 times in the past hour"));
+            return Err(No::Never(TOO_OFTEN));
         }
         self.looks.push_back(now_ms);
         self.full = self.full.max(now_ms) + LOOK_EVERY_MS;
@@ -382,7 +389,7 @@ impl Limits {
     pub fn burden(&mut self, now_ms: u64, save_ms: u64, short: bool) {
         let rest = (10 * save_ms).max(if short { 20_000 } else { 0 }).min(60_000);
         if rest > LOOK_EVERY_MS && !self.off {
-            self.rest.0 = now_ms + rest;
+            (self.rest.0, self.short) = (now_ms + rest, short);
         }
     }
 }
@@ -789,10 +796,10 @@ mod tests {
         l.burden(100, 120, false);
         assert!(l.allow(1_600, 500, 1_500, 0).is_ok(), "a quick disk: as always");
         l.burden(4_000, 2_400, false);
-        assert!(matches!(l.allow(27_000, 500, 2_000, 0), Err(No::Never(_))), "24 s after a save of 2.4 s");
+        assert_eq!(l.allow(27_000, 500, 2_000, 0), Err(No::Never(SLOW_DISK)), "24 s after a save of 2.4 s");
         assert!(l.allow(28_000, 500, 2_000, 0).is_ok());
         l.burden(28_100, 100, true);
-        assert!(matches!(l.allow(48_000, 1_900, 2_000, 0), Err(No::Never(_))), "memory is short");
+        assert_eq!(l.allow(48_000, 1_900, 2_000, 0), Err(No::Never(NO_MEMORY)));
         assert!(l.allow(48_000, 2_000, 2_000, 0).is_ok(), "but this one is much worse");
         l.burden(48_100, 100, true);
         assert!(matches!(l.allow(60_000, 7_900, 2_000, 0), Err(No::Never(_))), "and this one is not worse than that");
@@ -887,7 +894,7 @@ mod tests {
 
     #[test]
     fn a_hang_gets_its_full_length_later() {
-        let h = |at, victim: &str, ms| Hiccup { at, victim: victim.into(), verdict: verdict(ms, Sure::Likely), complete: true, no_room: false };
+        let h = |at, victim: &str, ms| Hiccup { at, victim: victim.into(), verdict: verdict(ms, Sure::Likely), complete: true, unrecorded: Default::default() };
         let mut all = vec![h(100, "a.exe", 5_000), h(1_000, "a.exe", 5_000), h(1_001, "b.exe", 300)];
         assert!(grow(&mut all, "a.exe", 31_000, 1_026));
         let ms: Vec<u64> = all.iter().map(|h| h.verdict.took / 1_000_000).collect();
@@ -899,7 +906,7 @@ mod tests {
 
     #[test]
     fn the_answer_at_the_end_replaces_the_early_one() {
-        let h = |at, victim: &str, ms, sure| Hiccup { at, victim: victim.into(), verdict: verdict(ms, sure), complete: true, no_room: false };
+        let h = |at, victim: &str, ms, sure| Hiccup { at, victim: victim.into(), verdict: verdict(ms, sure), complete: true, unrecorded: Default::default() };
         let mut all = vec![h(900, "a.exe", 700, Sure::Likely), h(1_000, "a.exe", 30_000, Sure::Unsure), h(1_005, "b.exe", 300, Sure::Likely)];
         assert!(replace(&mut all, &h(1_020, "a.exe", 50_000, Sure::Certain)));
         assert_eq!((all.len(), all[1].at, all[1].verdict.sure, all[0].at), (3, 1_020, Sure::Certain, 900));

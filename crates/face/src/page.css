@@ -121,6 +121,7 @@ main > .mark-example, main > .stopped:first-child { margin-bottom: 28px; }
 .past ul { list-style: none; margin: 0; padding: 0 0 18px; }
 .past li { display: grid; grid-template-columns: 56px minmax(0, 12em) 5.5em minmax(0, 1fr); gap: 0 16px; padding: 5px 0; }
 .past time, .past .t { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.past .many { white-space: normal; }
 .past time, .past .w { color: var(--soft); }
 .past li b { font-weight: 600; overflow-wrap: anywhere; }
 .past .w { overflow-wrap: anywhere; }

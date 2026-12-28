@@ -171,7 +171,7 @@ fn analyze(args: &[String]) -> Result<Vec<String>, String> {
             (_, name) => name.into(),
         };
         let ago = qpc().saturating_sub(a.to) / freq();
-        let h = Hiccup { at: local_now() - ago as i64, victim, verdict: x.verdict.clone(), complete: x.complete, no_room: false };
+        let h = Hiccup { at: local_now() - ago as i64, victim, verdict: x.verdict.clone(), complete: x.complete, unrecorded: Default::default() };
         out.push(format!("H\t{n}\t{}", h.to_line()));
     }
     Ok(out)

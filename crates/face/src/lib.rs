@@ -29,8 +29,53 @@ pub struct Hiccup {
     pub verdict: Verdict,
     /// The recording covers the whole freeze and nothing was lost.
     pub complete: bool,
-    /// The system disk was too full to record anything. Goes together with `complete: false`.
-    pub no_room: bool,
+    /// Why there is no recording at all. Anything but `Recorded` goes together with `complete: false`.
+    pub unrecorded: Unrecorded,
+}
+
+/// We saw a freeze, but there is no recording of it. That is said, with the reason: it must not look as if nothing had happened.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Unrecorded {
+    #[default]
+    Recorded,
+    /// The system disk was too full.
+    NoRoom,
+    /// Memory was nearly gone; looking would have made it worse.
+    Memory,
+    /// The disk was at its limit; looking would have made it worse.
+    Disk,
+    /// We looked often within the last hour.
+    Often,
+}
+
+/// How these reasons begin in the program's log.
+pub const NO_ROOM: &str = "the system disk is full";
+pub const NO_MEMORY: &str = "seen, not looked into: memory is nearly gone";
+pub const SLOW_DISK: &str = "seen, not looked into: the disk is at its limit";
+pub const TOO_OFTEN: &str = "seen, not looked into: we looked often in the past hour";
+
+impl Unrecorded {
+    /// From the reason in the program's log.
+    pub fn from_log(why: &str) -> Unrecorded {
+        let all = [(NO_ROOM, Self::NoRoom), (NO_MEMORY, Self::Memory), (SLOW_DISK, Self::Disk), (TOO_OFTEN, Self::Often)];
+        all.into_iter().find(|w| why.starts_with(w.0)).map_or(Self::Recorded, |w| w.1)
+    }
+
+    /// The last part of the names of its texts.
+    pub(crate) fn key(self) -> Option<&'static str> {
+        match self {
+            Self::Recorded => None,
+            Self::NoRoom => Some("no_room"),
+            Self::Memory => Some("spared_memory"),
+            Self::Disk => Some("spared_disk"),
+            Self::Often => Some("spared_often"),
+        }
+    }
+
+    /// We could have recorded it, but did not want to.
+    pub fn spared(self) -> bool {
+        !matches!(self, Self::Recorded | Self::NoRoom)
+    }
 }
 
 pub struct Report<'a> {

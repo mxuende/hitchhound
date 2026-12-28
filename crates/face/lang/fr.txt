@@ -88,6 +88,9 @@ verdict.computer.likely_chain = Apparemment : {story}. {chain}.
 unsure.clue = Nous n'avons pas pu trouver qui c'était, alors nous ne nommons personne. Nous avons seulement vu ceci : {clue}.
 unsure.no_clue = Nous n'avons pas pu trouver qui c'était, alors nous ne nommons personne. Il n'y avait pas d'indice utile.
 unsure.no_room = Nous n'avons pas pu trouver qui c'était, alors nous ne nommons personne. Le disque de Windows (en général C:) était plein et il n'y avait pas de place pour le court enregistrement qui montre la cause.
+unsure.spared_memory = Nous avons vu ce blocage sans l'examiner : il ne restait presque plus de mémoire, et l'examiner aurait aggravé les choses. Nous ne nommons donc personne.
+unsure.spared_disk = Nous avons vu ce blocage sans l'examiner : le disque ne suivait plus, et l'examiner aurait aggravé les choses. Nous ne nommons donc personne.
+unsure.spared_often = Nous avons vu ce blocage sans l'examiner : il y en a eu tant en une heure que nous n'examinons que les plus longs. Nous ne nommons donc personne.
 # "it" is the program that froze.
 clue.processor = le processeur était débordé
 clue.disk = le disque était très occupé
@@ -98,6 +101,9 @@ clue.hardware = du matériel occupait le processeur
 clue.busy = le programme travaillait
 clue.stood_still = le programme était à l'arrêt
 clue.no_room = le disque était trop plein pour un enregistrement
+clue.spared_memory = il ne restait presque plus de mémoire, nous ne l'avons donc pas examiné
+clue.spared_disk = le disque ne suivait plus, nous ne l'avons donc pas examiné
+clue.spared_often = il y a eu trop de blocages en une heure pour les examiner tous
 
 # When the trouble was inside the frozen program. We cannot see whether the program did it or an add-on in it, so please
 # do not blame the program. {what} is one of the four below.
@@ -285,9 +291,13 @@ open.stood_still = Ce que le programme attendait.
 open.unknown = Pourquoi le programme s'est arrêté.
 open.gap = Une partie de cet enregistrement manque.
 open.no_room = Il n'y avait pas de place pour l'enregistrement qui l'aurait montré.
+open.spared = Tout le reste. Nous avons seulement mesuré la durée.
 next.title = Et maintenant
 next.text = Vous n'avez rien à faire. Le prochain blocage sera examiné à partir de zéro. Sans preuve, nous préférons dire que nous ne savons pas plutôt que d'accuser le mauvais programme.
 next.no_room = Libérez quelques centaines de Mo sur le disque de Windows (en général C:), par exemple dans Paramètres > Système > Stockage. Le prochain blocage pourra alors être enregistré.
+next.spared_memory = Fermez les programmes ou les onglets du navigateur dont vous n'avez pas besoin. Dès qu'il y aura de nouveau de la mémoire, nous examinerons les blocages.
+next.spared_disk = Vous n'avez rien à faire. Dès que le disque aura rattrapé son retard, nous examinerons de nouveau les blocages.
+next.spared_often = Regardez les blocages précédents : ceux-là ont été examinés. Quand il y en aura moins, les courts seront de nouveau examinés aussi.
 
 # The drawing: one bar for each program, with its name above and one of these below. Keep them short.
 bar.stood_still = à l'arrêt

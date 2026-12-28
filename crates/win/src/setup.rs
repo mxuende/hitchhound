@@ -101,7 +101,7 @@ pub struct Room {
 }
 
 /// How this reason begins; the page has a sentence of its own for it.
-pub const FULL: &str = "the system disk is full";
+pub const FULL: &str = lagcam_face::NO_ROOM;
 /// This much stays free on the disk whatever we do.
 const SPARE: u64 = 10 << 20;
 /// Only who has this much left will not miss what we set aside.

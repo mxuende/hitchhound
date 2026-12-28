@@ -88,6 +88,9 @@ verdict.computer.likely_chain = Parece que fue así: {story}. {chain}.
 unsure.clue = No pudimos averiguar quién fue, así que no señalamos a nadie. Solo vimos esto: {clue}.
 unsure.no_clue = No pudimos averiguar quién fue, así que no señalamos a nadie. No había pistas útiles.
 unsure.no_room = No pudimos averiguar quién fue, así que no señalamos a nadie. El disco de Windows (normalmente C:) estaba lleno y no había sitio para la breve grabación que muestra la causa.
+unsure.spared_memory = Vimos este bloqueo, pero no lo investigamos: casi no quedaba memoria, e investigarlo lo habría empeorado. Por eso no señalamos a nadie.
+unsure.spared_disk = Vimos este bloqueo, pero no lo investigamos: el disco no daba abasto, e investigarlo lo habría empeorado. Por eso no señalamos a nadie.
+unsure.spared_often = Vimos este bloqueo, pero no lo investigamos: hubo tantos en una hora que solo investigamos los más largos. Por eso no señalamos a nadie.
 # "it" is the program that froze.
 clue.processor = el procesador no daba más de sí
 clue.disk = el disco estaba muy ocupado
@@ -98,6 +101,9 @@ clue.hardware = un componente mantenía ocupado el procesador
 clue.busy = el programa estaba trabajando
 clue.stood_still = el programa estaba parado
 clue.no_room = el disco estaba demasiado lleno para grabar
+clue.spared_memory = casi no quedaba memoria, así que no lo investigamos
+clue.spared_disk = el disco no daba abasto, así que no lo investigamos
+clue.spared_often = hubo demasiados bloqueos en una hora para investigarlos todos
 
 # When the trouble was inside the frozen program. We cannot see whether the program did it or an add-on in it, so please
 # do not blame the program. {what} is one of the four below.
@@ -285,9 +291,13 @@ open.stood_still = Qué estaba esperando.
 open.unknown = Por qué se paró.
 open.gap = Falta una parte de esta grabación.
 open.no_room = No había sitio para la grabación que lo habría mostrado.
+open.spared = Todo lo demás. Solo medimos cuánto duró.
 next.title = Qué pasa ahora
 next.text = No tienes que hacer nada. El próximo bloqueo se examina desde cero. Sin pruebas, preferimos decir que no lo sabemos antes que culpar al programa equivocado.
 next.no_room = Libera unos cientos de MB en el disco de Windows (normalmente C:), por ejemplo en Configuración > Sistema > Almacenamiento. Así el próximo bloqueo se podrá grabar de nuevo.
+next.spared_memory = Cierra los programas o las pestañas del navegador que no necesites ahora. En cuanto vuelva a haber memoria, investigaremos los bloqueos de nuevo.
+next.spared_disk = No tienes que hacer nada. En cuanto el disco se ponga al día, investigaremos los bloqueos de nuevo.
+next.spared_often = Mira los bloqueos anteriores a este: esos sí los investigamos. Cuando haya menos, también investigaremos de nuevo los cortos.
 
 # The drawing: one bar for each program, with its name above and one of these below. Keep them short.
 bar.stood_still = no avanzaba

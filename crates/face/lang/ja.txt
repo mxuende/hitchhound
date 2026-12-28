@@ -87,6 +87,9 @@ verdict.computer.likely_chain = はっきりとは言えませんが、{story}�
 unsure.clue = 何が原因か分からなかったので、名前は挙げません。分かったのは、{clue}ことだけです。
 unsure.no_clue = 何が原因か分からなかったので、名前は挙げません。役に立つ手がかりもありませんでした。
 unsure.no_room = 何が原因か分からなかったので、名前は挙げません。Windowsの入っているディスク（ふつうはC:）がいっぱいで、原因を調べるための短い記録を残せませんでした。
+unsure.spared_memory = 固まったことは分かりましたが、メモリがほとんど残っておらず、調べると悪化するため調べていません。ですから名前は挙げません。
+unsure.spared_disk = 固まったことは分かりましたが、ディスクの処理が追いつかず、調べると悪化するため調べていません。ですから名前は挙げません。
+unsure.spared_often = 固まったことは分かりましたが、1時間のうちに何度も起きたため、長いものだけを調べています。ですから名前は挙げません。
 # "it" is the program that froze.
 clue.processor = プロセッサに余裕がなかった
 clue.disk = ディスクがとても忙しかった
@@ -97,6 +100,9 @@ clue.hardware = ハードウェアがプロセッサを使っていた
 clue.busy = アプリ自身が忙しかった
 clue.stood_still = アプリが止まっていた
 clue.no_room = ディスクの空きが足りず、記録できなかった
+clue.spared_memory = メモリがほとんど残っていなかったので、調べなかった
+clue.spared_disk = ディスクの処理が追いつかなかったので、調べなかった
+clue.spared_often = 1時間のうちに何度も起きたので、すべては調べなかった
 
 # When the trouble was inside the frozen program. We cannot see whether the program did it or an add-on in it, so please
 # do not blame the program. {what} is one of the four below.
@@ -284,9 +290,13 @@ open.stood_still = 何を待っていたのか。
 open.unknown = なぜ止まったのか。
 open.gap = 今回の記録には抜けがあります。
 open.no_room = それを示す記録を残す空きがありませんでした。
+open.spared = そのほかのすべてです。測ったのは長さだけです。
 next.title = これから
 next.text = 何もしなくて大丈夫です。次に固まったときは、また最初から調べます。証拠がないときは、違うアプリのせいにするより、分からないとお伝えします。
 next.no_room = Windowsの入っているディスク（ふつうはC:）の空きを数百MB増やしてください。「設定 > システム > ストレージ」からできます。次に固まったときは、また記録できます。
+next.spared_memory = 今使っていないアプリやブラウザーのタブを閉じてください。メモリに空きができれば、また調べます。
+next.spared_disk = 何もする必要はありません。ディスクの処理が追いつけば、また調べます。
+next.spared_often = これより前のものをご覧ください。そちらは調べてあります。回数が減れば、短いものもまた調べます。
 
 # The drawing: one bar for each program, with its name above and one of these below. Keep them short.
 bar.stood_still = 止まっていた

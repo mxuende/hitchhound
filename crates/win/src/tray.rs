@@ -291,7 +291,10 @@ fn fresh(hwnd: HWND) {
     let Some(h) = all.into_iter().filter(|f| !f.starting).map(|f| f.hiccup).max_by_key(|h| h.verdict.took) else { return };
     let key = words::mute_key(&h);
     let note = with(|a| {
-        a.last = Some(h.clone());
+        // "Show the last one" in the menu: rather one with an answer than one of a row that we did not look into.
+        if !h.unrecorded.spared() || a.last.as_ref().is_none_or(|l| l.unrecorded.spared() || h.at - l.at >= 600) {
+            a.last = Some(h.clone());
+        }
         let s = &mut a.settings;
         let show = !s.muted.contains(&key) && s.notes.allow(day_of(h.at), &key, &h.verdict);
         if show {

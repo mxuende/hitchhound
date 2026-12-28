@@ -1,7 +1,7 @@
 //! One HTML file that works without a network: the last freeze told as a replay, the past week as a road sign, the history.
 use crate::lang::{count, join, part, say, starting, text};
 use crate::when::{self, DAY};
-use crate::{advice, names, words, Act, Hiccup, Lang, Report, State, Watch, PRODUCT};
+use crate::{advice, names, words, Act, Hiccup, Lang, Report, State, Unrecorded, Watch, PRODUCT};
 use lagcam_core::model::{Culprit, How, Link, Sure, Verdict};
 use std::fmt::Write;
 
@@ -45,7 +45,9 @@ pub fn render_with(r: &Report, w: &Watch) -> String {
     all.sort_by_key(|h| std::cmp::Reverse(h.at));
     // Clocks can be set back.
     let since = w.since.filter(|s| *s <= r.now);
-    let title = all.first().map_or_else(|| quiet_title(r.now, since, w.state, lang), |h| words::headline_at(h, r.now, lang));
+    // One that we did not look into says little. If one shortly before it was looked into, that one stands at the top; the list has both.
+    let first = all.first().map(|new| *all.iter().find(|h| !h.unrecorded.spared() && new.at - h.at < 600).unwrap_or(new));
+    let title = first.map_or_else(|| quiet_title(r.now, since, w.state, lang), |h| words::headline_at(h, r.now, lang));
     let mut o = String::with_capacity(16_384 + all.len() * 200);
     let _ = write!(
         o,
@@ -56,7 +58,7 @@ pub fn render_with(r: &Report, w: &Watch) -> String {
     if w.example {
         let _ = writeln!(o, "<p class=\"mark-example\">{}</p>", t(lang, "page.example"));
     }
-    match all.first() {
+    match first {
         Some(h) => {
             stopped(&mut o, w.state, lang);
             last(&mut o, h, r.now, w.state, lang);
@@ -163,7 +165,7 @@ fn sample(now: i64, lang: Lang) -> Hiccup {
         at: now,
         victim: a.into(),
         complete: true,
-        no_room: false,
+        unrecorded: Default::default(),
         verdict: Verdict {
             culprit: Culprit::Program { name: c.into(), pid: 0 },
             how: How::HeldLock,
@@ -236,14 +238,14 @@ fn lanes(h: &Hiccup, lang: Lang) -> Vec<Lane> {
 fn last(o: &mut String, h: &Hiccup, now: i64, state: State, lang: Lang) {
     let v = &h.verdict;
     let (day, clock) = (when::day_said(when::day_of(h.at), when::day_of(now), lang), when::clock(h.at));
-    let sure = match (h.complete, h.no_room) {
-        (false, true) if words::sure(h) > Sure::Unsure => text(lang, "sureness.no_room"),
-        (false, false) => text(lang, "sureness.gaps"),
+    let sure = match (h.complete, h.unrecorded) {
+        (false, Unrecorded::NoRoom) if words::sure(h) > Sure::Unsure => text(lang, "sureness.no_room"),
+        (false, Unrecorded::Recorded) => text(lang, "sureness.gaps"),
         _ => words::sureness(h, lang),
     };
     // Good news belongs here too, as far as we know.
     let since = match when::day_of(now).saturating_sub(when::day_of(h.at)) {
-        _ if h.no_room && words::sure(h) > Sure::Unsure => text(lang, "next.no_room"),
+        _ if h.unrecorded == Unrecorded::NoRoom && words::sure(h) > Sure::Unsure => text(lang, "next.no_room"),
         1.. if state == State::Watching => text(lang, "page.none_since"),
         _ => "",
     };
@@ -293,10 +295,11 @@ fn known(o: &mut String, h: &Hiccup, lang: Lang) {
     }
     let gap = match h.complete {
         true => "",
-        false => text(lang, if h.no_room { "open.no_room" } else { "open.gap" }),
+        false if h.unrecorded.spared() => text(lang, "open.spared"),
+        false => text(lang, if h.unrecorded == Unrecorded::NoRoom { "open.no_room" } else { "open.gap" }),
     };
-    let next = text(lang, if h.no_room { "next.no_room" } else { "next.text" });
-    let open = join(lang, words::missing(h.verdict.how, lang), gap);
+    let next = text(lang, &format!("next.{}", h.unrecorded.key().unwrap_or("text")));
+    let open = if h.unrecorded.spared() { gap.into() } else { join(lang, words::missing(h.verdict.how, lang), gap) };
     let _ = writeln!(o, "<dl class=\"facts\">");
     for (title, b) in [("known.title", sure.as_str()), ("open.title", open.as_str()), ("next.title", next)] {
         let _ = writeln!(o, "<div><dt>{}</dt><dd>{}</dd></div>", t(lang, title), esc(b));
@@ -527,7 +530,7 @@ fn row(h: &Hiccup, lang: Lang) -> String {
 }
 
 fn blame(h: &Hiccup, lang: Lang) -> String {
-    let clue = if h.no_room { Some(text(lang, "clue.no_room")) } else { words::seen(h.verdict.how, lang) };
+    let clue = h.unrecorded.key().map(|k| text(lang, &format!("clue.{k}"))).or_else(|| words::seen(h.verdict.how, lang));
     words::who_did(h, lang).unwrap_or_else(|| match clue {
         None => text(lang, "list.unclear").into(),
         Some(clue) => say(lang, "list.unclear_clue", &[("clue", clue)]),
@@ -549,21 +552,34 @@ fn past(o: &mut String, all: &[&Hiccup], now: i64, lang: Lang) {
         let n = rest.iter().take_while(|x| when::day_of(x.at) == day).count();
         let (now_day, later) = rest.split_at(n);
         let sum = now_day.iter().fold(0u64, |s, h| s.saturating_add(h.verdict.took));
-        let open = if shown == 0 && n <= 12 { " open" } else { "" };
+        // Those we did not look into come in rows, and there is nothing to say about any of them: one line with their number.
+        let rows = || now_day.chunk_by(|a, b| a.unrecorded.spared() && a.unrecorded == b.unrecorded);
+        let open = if shown == 0 && rows().count() <= 12 { " open" } else { "" };
         let _ = writeln!(
             o,
             "<details{open}><summary><b>{}</b> <span>{}</span></summary>\n<ul>",
             esc(&when::day_said(day, today, lang)),
             esc(&say(lang, "list.day", &[("times", &times(n, lang)), ("time", &when::took(sum, lang))])),
         );
-        for h in now_day {
-            let v = starting(lang, &words::frozen(h, lang));
+        for row in rows() {
+            let h = row[0];
+            let mut names: Vec<_> = Vec::new();
+            for name in row.iter().map(|h| words::frozen(h, lang)) {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            let more = if names.len() > 3 { ", …" } else { "" };
+            let v = starting(lang, &(names[..names.len().min(3)].join(", ") + more));
+            let sum = when::took_short(row.iter().fold(0, |s, h| s.saturating_add(h.verdict.took)), lang);
+            let took = if row.len() == 1 { sum } else { say(lang, "list.day", &[("times", &times(row.len(), lang)), ("time", &sum)]) };
             let _ = writeln!(
                 o,
-                "<li><time>{}</time><b>{}</b><span class=\"t\">{}</span><span class=\"w\">{}</span></li>",
+                "<li><time>{}</time><b>{}</b><span class=\"t{}\">{}</span><span class=\"w\">{}</span></li>",
                 when::clock(h.at),
                 esc(&v),
-                esc(&when::took_short(h.verdict.took, lang)),
+                if row.len() == 1 { "" } else { " many" },
+                esc(&took),
                 esc(&blame(h, lang))
             );
         }
@@ -591,6 +607,33 @@ mod tests {
     /// The page without the parts that are always the same.
     fn told(history: &[Hiccup], lang: Lang) -> String {
         page(history, lang).replace(STYLE, "").replace(SCRIPT, "")
+    }
+
+    #[test]
+    fn what_was_not_looked_into_is_said_with_the_reason_in_one_line() {
+        let at = |ago, h: Hiccup| Hiccup { at: NOW - ago, ..h };
+        let spared = |ago, victim: &str, unrecorded| at(ago, Hiccup { complete: false, unrecorded, ..hiccup(victim, Culprit::Unknown, How::Unknown, Sure::Unsure, &[]) });
+        let known = |ago| at(ago, hiccup("WeChat.exe", program("OneDrive.exe"), How::HeldLock, Sure::Certain, &[]));
+        let mut all: Vec<_> = (0..20).map(|i| spared(60 + i, if i % 2 == 0 { "freeze.exe" } else { "chrome.exe" }, Unrecorded::Memory)).collect();
+        all.push(known(90));
+        all.extend([spared(100, "freeze.exe", Unrecorded::Disk), spared(101, "freeze.exe", Unrecorded::Often)]);
+        for lang in Lang::all() {
+            let has = |html: &str, key: &str| html.contains(&*esc(text(lang, key)));
+            let html = told(&all, lang);
+            well_formed(&html);
+            assert_eq!(html.matches("<li><time>").count(), 4, "twenty of one kind, one looked into, one and one: {html}");
+            for key in ["clue.spared_memory", "clue.spared_disk", "clue.spared_often"] {
+                assert!(has(&html, key), "{key}");
+            }
+            assert!(html.contains(&*esc(&times(20, lang))));
+            assert!(html.contains(&*esc(&words::explain(&all[20], lang))) && !has(&html, "unsure.spared_memory"), "the one with an answer stands on top");
+            // Nothing with an answer within ten minutes: the reason stands on top, with what to do.
+            let html = told(&[all[0].clone(), known(60 + 601)], lang);
+            for key in ["unsure.spared_memory", "open.spared", "next.spared_memory"] {
+                assert!(has(&html, key), "{key}: {html}");
+            }
+            assert!(!has(&html, "next.text"));
+        }
     }
 
     /// Every tag is closed in the right order, and no stray `<` or `&` came through.
@@ -837,7 +880,7 @@ mod tests {
     /// A full disk is told as the reason, with what to do; nobody gets a name for it.
     #[test]
     fn a_full_disk_is_told_as_the_reason() {
-        let h = |culprit, how, sure| Hiccup { complete: false, no_room: true, ..hiccup("WeChat.exe", culprit, how, sure, &[]) };
+        let h = |culprit, how, sure| Hiccup { complete: false, unrecorded: Unrecorded::NoRoom, ..hiccup("WeChat.exe", culprit, how, sure, &[]) };
         for lang in Lang::all() {
             let has = |html: &str, key: &str| html.contains(&*esc(text(lang, key)));
             for how in words::tests::HOWS {
@@ -847,13 +890,13 @@ mod tests {
                     assert!(has(&html, key), "{key} {html}");
                 }
                 assert!(!has(&html, "open.gap") && !has(&html, "next.text") && !html.contains("OneDrive"), "{html}");
-                assert!(!has(&told(&[Hiccup { no_room: false, ..unsure }], lang), "next.no_room"));
+                assert!(!has(&told(&[Hiccup { unrecorded: Unrecorded::Recorded, ..unsure }], lang), "next.no_room"));
             }
             // Its own work is proven by the processor time, without a recording.
             let own = h(Culprit::Itself, How::OwnWork, Sure::Likely);
             let html = told(&[own.clone()], lang);
             assert!(html.contains(&*esc(&words::explain(&own, lang))) && has(&html, "sureness.no_room") && has(&html, "next.no_room"), "{html}");
-            assert_eq!(words::explain(&own, lang), words::explain(&Hiccup { no_room: false, ..own.clone() }, lang));
+            assert_eq!(words::explain(&own, lang), words::explain(&Hiccup { unrecorded: Unrecorded::Recorded, ..own.clone() }, lang));
         }
     }
 

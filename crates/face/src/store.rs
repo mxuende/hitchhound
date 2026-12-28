@@ -1,5 +1,5 @@
 //! One hiccup as one line of text, so the history can be a plain file that survives a power cut.
-use crate::Hiccup;
+use crate::{Hiccup, Unrecorded};
 use lagcam_core::model::{Culprit, How, Link, Sure, Verdict};
 
 const HOWS: [How; 10] = [How::TookProcessor, How::FloodedDisk, How::HeldLock, How::KeptHelperBusy, How::SlowAnswer, How::AteMemory, How::DriverHeldCpu, How::OwnWork, How::OwnWait, How::Unknown];
@@ -80,7 +80,13 @@ impl Hiccup {
             "1\t{}\t{}\t{}\t{}\t{sure}\t{}\t{}\t{}\t{}\t.",
             self.at,
             put(&self.victim),
-            if self.complete { 1 } else { 2 * u8::from(self.no_room) },
+            match self.unrecorded {
+                Unrecorded::Recorded => u8::from(self.complete),
+                Unrecorded::NoRoom => 2,
+                Unrecorded::Memory => 3,
+                Unrecorded::Disk => 4,
+                Unrecorded::Often => 5,
+            },
             v.took,
             how_no(v.how),
             put_culprit(&v.culprit),
@@ -97,7 +103,13 @@ impl Hiccup {
             at: at.parse().ok()?,
             victim: get(victim)?,
             complete: complete == "1",
-            no_room: complete == "2",
+            unrecorded: match complete {
+                "2" => Unrecorded::NoRoom,
+                "3" => Unrecorded::Memory,
+                "4" => Unrecorded::Disk,
+                "5" => Unrecorded::Often,
+                _ => Unrecorded::Recorded,
+            },
             verdict: Verdict {
                 culprit: get_culprit(culprit)?,
                 how: *HOWS.get(how.parse::<usize>().ok()?)?,
@@ -127,7 +139,7 @@ mod tests {
             at: -5,
             victim: name.clone(),
             complete: true,
-            no_room: false,
+            unrecorded: Unrecorded::Recorded,
             verdict: Verdict {
                 culprit: Culprit::Program { name: name.clone(), pid: 7 },
                 how: How::HeldLock,
@@ -168,11 +180,13 @@ mod tests {
 
     #[test]
     fn a_full_disk_is_remembered_and_old_lines_stay_readable() {
-        let full = Hiccup { complete: false, no_room: true, ..nasty() };
+        let full = Hiccup { complete: false, unrecorded: Unrecorded::NoRoom, ..nasty() };
         assert_eq!(Hiccup::from_line(&full.to_line()), Some(full));
-        for (n, complete, no_room) in [(0, false, false), (1, true, false), (2, false, true)] {
+        use Unrecorded::*;
+        for (n, complete, unrecorded) in [(0, false, Recorded), (1, true, Recorded), (2, false, NoRoom), (3, false, Memory), (4, false, Disk), (5, false, Often)] {
             let h = Hiccup::from_line(&format!("1\t5\tA.exe\t{n}\t9\t0\t9\tu\t\t\t.")).unwrap();
-            assert_eq!((h.complete, h.no_room), (complete, no_room), "{n}");
+            assert_eq!((h.complete, h.unrecorded), (complete, unrecorded), "{n}");
+            assert_eq!(Hiccup::from_line(&h.to_line()), Some(h), "{n}");
         }
     }
 

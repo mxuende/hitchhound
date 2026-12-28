@@ -266,7 +266,7 @@ fn the_note_can_be_read() {
     let real = |lang, victim: &str, culprit: &str, sure, how| {
         let culprit = if culprit.is_empty() { Culprit::Itself } else { Culprit::Program { name: culprit.into(), pid: 1 } };
         let verdict = Verdict { culprit, how, sure, chain: vec![], shares: vec![], took: 1_240_000_000 };
-        Note { asked: true, ..note_for(&Hiccup { at: 0, victim: victim.into(), verdict, complete: true, no_room: false }, lang, &[]) }
+        Note { asked: true, ..note_for(&Hiccup { at: 0, victim: victim.into(), verdict, complete: true, unrecorded: Default::default() }, lang, &[]) }
     };
     let itself = |lang, victim| real(lang, victim, "", Sure::Certain, How::OwnWork);
     // Last: the scale of the screen, told to the note as Windows tells it when the scale changes. 0: as it is.
@@ -278,7 +278,7 @@ fn the_note_can_be_read() {
         let culprit = Culprit::Program { name: "OneDrive.exe".into(), pid: 1 };
         let chain = vec![link("explorer.exe", "SearchHost.exe"), link("SearchHost.exe", "Payroll.exe"), link("Payroll.exe", "OneDrive.exe")];
         let verdict = Verdict { culprit, how: How::HeldLock, sure: Sure::Likely, chain, shares: vec![], took: 1_240_000_000 };
-        let three = Note { asked: true, ..note_for(&Hiccup { at: 0, victim: "explorer.exe".into(), verdict, complete: true, no_room: false }, lang, &[]) };
+        let three = Note { asked: true, ..note_for(&Hiccup { at: 0, victim: "explorer.exe".into(), verdict, complete: true, unrecorded: Default::default() }, lang, &[]) };
         cases.push((format!("itself-{}", lang.code()), itself(lang, "WINWORD.EXE"), 1, 100, 0));
         cases.push((format!("chain-{}", lang.code()), three, 0, 100, 0));
     }

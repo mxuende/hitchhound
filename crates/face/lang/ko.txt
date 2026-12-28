@@ -87,6 +87,9 @@ verdict.computer.likely_chain = 확실하지는 않지만 이렇게 보입니다
 unsure.clue = 무엇 때문인지 알아내지 못해서 이름을 밝히지 않습니다. 확인된 것은 이것뿐입니다: {clue}.
 unsure.no_clue = 무엇 때문인지 알아내지 못해서 이름을 밝히지 않습니다. 쓸 만한 단서도 없었습니다.
 unsure.no_room = 무엇 때문인지 알아내지 못해서 이름을 밝히지 않습니다. Windows가 있는 디스크(보통 C:)가 가득 차서, 원인을 보여 주는 짧은 기록을 남길 자리가 없었습니다.
+unsure.spared_memory = 멈춘 것은 보았지만 살펴보지 않았습니다. 메모리가 거의 남지 않아 살펴보면 더 나빠졌을 것이므로, 이름을 밝히지 않습니다.
+unsure.spared_disk = 멈춘 것은 보았지만 살펴보지 않았습니다. 디스크가 일을 따라가지 못해 살펴보면 더 나빠졌을 것이므로, 이름을 밝히지 않습니다.
+unsure.spared_often = 멈춘 것은 보았지만 살펴보지 않았습니다. 한 시간 동안 너무 자주 멈춰 긴 것만 살펴보므로, 이름을 밝히지 않습니다.
 # "it" is the program that froze.
 clue.processor = 프로세서에 여유가 없었습니다
 clue.disk = 디스크가 매우 바빴습니다
@@ -97,6 +100,9 @@ clue.hardware = 하드웨어가 프로세서를 쓰고 있었습니다
 clue.busy = 프로그램 스스로 바빴습니다
 clue.stood_still = 프로그램이 가만히 멈춰 있었습니다
 clue.no_room = 디스크가 가득 차서 기록할 수 없었습니다
+clue.spared_memory = 메모리가 거의 남지 않아서 살펴보지 않았습니다
+clue.spared_disk = 디스크가 일을 따라가지 못해서 살펴보지 않았습니다
+clue.spared_often = 한 시간 동안 너무 자주 멈춰서 모두 살펴보지는 못했습니다
 
 # When the trouble was inside the frozen program. We cannot see whether the program did it or an add-on in it, so please
 # do not blame the program. {what} is one of the four below.
@@ -284,9 +290,13 @@ open.stood_still = 무엇을 기다리고 있었는지.
 open.unknown = 왜 멈췄는지.
 open.gap = 이번 기록은 일부가 빠져 있습니다.
 open.no_room = 그것을 보여 줄 기록을 남길 자리가 없었습니다.
+open.spared = 그 밖의 모든 것입니다. 얼마나 멈췄는지만 쟀습니다.
 next.title = 앞으로는
 next.text = 아무것도 하지 않아도 됩니다. 다음에 멈추면 처음부터 다시 조사합니다. 증거가 없으면 엉뚱한 프로그램을 탓하기보다 모른다고 말씀드립니다.
 next.no_room = Windows가 있는 디스크(보통 C:)에 몇백 MB를 비워 주세요. 설정 > 시스템 > 저장소에서 할 수 있습니다. 그러면 다음 멈춤은 다시 기록할 수 있습니다.
+next.spared_memory = 지금 필요 없는 프로그램이나 브라우저 탭을 닫아 주세요. 메모리에 여유가 생기면 다시 살펴봅니다.
+next.spared_disk = 하실 일은 없습니다. 디스크가 일을 따라잡으면 다시 살펴봅니다.
+next.spared_often = 앞의 멈춤들을 확인해 보세요. 그것들은 살펴보았습니다. 덜 자주 멈추면 짧은 것도 다시 살펴봅니다.
 
 # The drawing: one bar for each program, with its name above and one of these below. Keep them short.
 bar.stood_still = 멈춰 있었습니다

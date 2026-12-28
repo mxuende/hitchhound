@@ -8,7 +8,7 @@ use crate::logic::*;
 use crate::setup::{Folder, Room};
 use crate::sys::*;
 use crate::tables;
-use lagcam_face::{Hiccup, PRODUCT};
+use lagcam_face::{Hiccup, Unrecorded, PRODUCT};
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::Write;
@@ -689,7 +689,11 @@ impl Watch {
                 self.last = awake_clock_ms(); // saving took time; that was us, not a hiccup
             }
             Err(No::Later) => self.state = State::Busy, // the heartbeat asks again; it stops when nothing waits any more
-            Err(No::Never(why)) => std::mem::take(&mut self.waiting).iter().for_each(|f| self.skip(f, why)),
+            Err(No::Never(why)) => {
+                let left = std::mem::take(&mut self.waiting);
+                left.iter().for_each(|f| self.skip(f, why));
+                tell(self.hwnd, left.iter().filter_map(|f| spared(f, why)).collect());
+            }
         }
     }
 
@@ -895,10 +899,19 @@ fn unexplained(hub: &Hub, hwnd: isize, found: &[Found], why: &str) {
         let after = qpc_ms(qpc().saturating_sub(f.to), freq());
         hub.cfg.log(&format!("{{\"t\":\"stall\",\"stall\":0,{},{},\"complete\":false,\"why\":{},\"verdict_after_ms\":{after}}}", found_json(f), verdict_json(&verdict), quote(why)));
         let victim = if f.name.is_empty() { "?".into() } else { f.name.clone() }; // empty would mean the whole computer
-        let hiccup = Hiccup { at: local_now() - (after / 1000) as i64, victim, verdict, complete: false, no_room: why.starts_with(crate::setup::FULL) };
+        let hiccup = Hiccup { at: local_now() - (after / 1000) as i64, victim, verdict, complete: false, unrecorded: Unrecorded::from_log(why) };
         fresh.push(Fresh { hiccup, starting: f.starting, again: f.again });
     }
     tell(hwnd, fresh);
+}
+
+/// For the history: we saw this freeze, but did not look into it. It names nobody, not even the frozen program: without a recording
+/// its own work on the processor may as well be the search for memory. A late heartbeat proves nothing here either.
+fn spared(f: &Found, why: &str) -> Option<Fresh> {
+    let at = local_now() - (qpc_ms(qpc().saturating_sub(f.to), freq()) / 1000) as i64;
+    let victim = if f.name.is_empty() { "?".into() } else { f.name.clone() };
+    let hiccup = Hiccup { at, victim, verdict: nobody(f, freq()), complete: false, unrecorded: Unrecorded::from_log(why) };
+    (!f.desktop()).then_some(Fresh { hiccup, starting: f.starting, again: f.again })
 }
 
 fn tell(hwnd: isize, fresh: Vec<Fresh>) {
