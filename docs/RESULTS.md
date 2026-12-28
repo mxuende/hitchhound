@@ -148,7 +148,7 @@ Run: https://github.com/mxuende/hitchhound/actions/runs/52096236594, version d7a
 * 5 days, 117 freezes a person would feel. Of the 28 planted ones 11 were answered rightly, 16 "not sure", **1 wrong**.
 * The wrong one: a network folder that did not answer; we said "memory ran short", for certain. Six freezes that nobody had planted got the same answer although there was no sign of a shortage.
 * The reason: a program that starts reads its own files from the disk, and so do others at the same moment. We took that for memory being fetched back. No planned test had shown it. From now on it needs a proof that memory really was short.
-* One note came up although the watcher had seen no freeze.
+* By the rules one note would have come up although the watcher had seen no freeze. (No note really came up in that run.)
 * Once our own program was in the chain (not named): saving the recording had kept the disk busy for 0.3 s.
 * The slowest answer took 20 s.
 
@@ -234,8 +234,8 @@ Run: https://github.com/mxuende/hitchhound/actions/runs/52170294041, version da0
 Run: https://github.com/mxuende/hitchhound/actions/runs/52171376789, version e2ecc41, Windows Server 2022 and 2025, 210 freezes: **0 wrong**, 94 right, 45 "inside this program" without naming the add-on, 71 "not sure". Files that somebody else has open are never named yet, all of them are "not sure". A DLL that only passes calls on was never blamed.
 
 ## 2026-12-27/28: random people, again
-* Version 5e9c2db (https://github.com/mxuende/hitchhound/actions/runs/52165632242), 11 people counted, 98 planted freezes: 27 right, 67 "not sure", 2 right in kind, 1 not noticed, **1 wrong** ("the browser itself" while another program ate the memory; being checked).
-* Version e7f49f7 (https://github.com/mxuende/hitchhound/actions/runs/52169872161): of 28 people 25 could not be played, the test program crashed (not ours). To be repeated.
+* Version 5e9c2db (https://github.com/mxuende/hitchhound/actions/runs/52165632242), 11 people counted, 98 planted freezes: 27 right, 67 "not sure", 2 right in kind, 1 not noticed, **1 wrong** ("the browser itself", 0.25 s, while another program ate the memory). Looked at later: the independent watcher had recorded nothing for that moment, so nobody can say whether the memory was the reason. It stays counted as wrong.
+* Version e7f49f7 (https://github.com/mxuende/hitchhound/actions/runs/52169872161): of 28 people 25 could not be played: the test program itself crashed at the end of each day, not Hitchhound. To be repeated.
 
 ## 2026-12-27/28: cost
 Runs https://github.com/mxuende/hitchhound/actions/runs/52167007782 and https://github.com/mxuende/hitchhound/actions/runs/52169762207: slowdown 0.40% (give or take 0.23) and 0.65% (0.42); 0.04 to 0.07% of a core while always watching; 1.9 MB plus 24 MB of buffers; nothing written while all is well, except 74 bytes in the first of the two.
