@@ -429,7 +429,7 @@ mod real {
         let mut f = 0;
         unsafe { QueryPerformanceFrequency(&mut f) };
         // Connections of Windows itself to the folders of others: tried again, then given up, never made.
-        let (mut again, mut ends): (HashMap<Vec<u8>, u32>, Vec<(i64, u32)>) = Default::default();
+        let (mut again, mut ends): (HashMap<Vec<u8>, (i64, u32)>, Vec<(i64, u32, i64)>) = Default::default();
         let mut kinds: BTreeMap<u16, u32> = BTreeMap::new();
         let _ = lagcam_etl::raw(&std::fs::read(&log).unwrap_or_default(), |e| {
             let at = if e.hook & 0x10 != 0 && e.hook != 0x0610 || e.hook == 0x0620 { 40 } else { 16 };
@@ -440,8 +440,8 @@ mod real {
             }
             *kinds.entry(e.hook).or_default() += 1;
             match e.hook {
-                0x0610 | 0x0620 => *again.entry(both.to_vec()).or_default() += 1,
-                0x060d | 0x061d => ends.extend(again.remove(both).map(|n| (e.ts as i64, n))),
+                0x0610 | 0x0620 => again.entry(both.to_vec()).or_insert((e.ts as i64, 0)).1 += 1,
+                0x060d | 0x061d => ends.extend(again.remove(both).map(|n| (e.ts as i64, n.1, n.0))),
                 0x060c | 0x061c => drop(again.remove(both)),
                 _ => {}
             }
@@ -455,10 +455,13 @@ mod real {
                 // the last one given up during this wait
                 let mut before: Vec<f64> = of.iter().filter_map(|w| ends.iter().rev().find(|x| x.0 <= w.1 && x.0 > w.0).map(|x| ms(w.1 - x.0))).collect();
                 before.sort_by(f64::total_cmp);
+                // the same, but only if all the tries were made during this wait, the first one at least half a second after it began
+                let strict = |w: &&&(i64, i64, bool)| ends.iter().any(|x| x.0 <= w.1 && ms(w.1 - x.0) <= 2.0 && x.1 >= 2 && ms(x.2 - w.0) >= 500.0);
+                let strict = of.iter().filter(strict).count();
                 let took: Vec<f64> = of.iter().map(|w| ms(w.1 - w.0)).collect();
                 let near = [1.0, 2.0, 5.0, 20.0].map(|n| before.iter().filter(|b| **b <= n).count());
                 println!(
-                    "{what}, {}: {} waits, {} opened, {:.0} to {:.0} ms; one was given up at most 1, 2, 5, 20 ms before the end: {near:?}; all: {:.1?}",
+                    "{what}, {}: {} waits, {} opened, {:.0} to {:.0} ms; one was given up at most 1, 2, 5, 20 ms before the end: {near:?}; all its tries in this wait: {strict}; all: {:.1?}",
                     if long { "0.2 s or more" } else { "shorter" },
                     of.len(),
                     of.iter().filter(|w| w.2).count(),

@@ -103,7 +103,8 @@ mod real {
             std::thread::sleep(Duration::from_millis(20));
             longest.store(0, Relaxed);
             let t = Instant::now();
-            let rc = start(NAMES, "names.etl", 0x200 | 0x1000_0000);
+            // Names come only if the disk is recorded too.
+            let rc = start(NAMES, "names.etl", 0x100 | 0x200 | 0x1000_0000);
             let on = t.elapsed();
             let end = stop(NAMES);
             let took = t.elapsed();
@@ -183,9 +184,9 @@ mod real {
         let base = match what {
             "eater" => {
                 let (mut mb, mut all) = (0, vec![]);
-                // Until little is free, and then one more GB, which must come from others.
-                let mut more = 16;
-                while more > 0 {
+                // Until little is free, and then all that Windows promises, which must come from others.
+                let mut more = 200;
+                while more > 0 && mb < 3 * free_mb()[0] {
                     let p = unsafe { VirtualAlloc(0, 64 << 20, 0x3000, 4) };
                     if p.is_null() {
                         break;
@@ -194,6 +195,12 @@ mod real {
                     all.push(p as usize);
                     mb += 64;
                     more -= (free_mb()[1] < 300) as u32;
+                }
+                // It uses its memory all the time, so that others have to give theirs.
+                let end = Instant::now() + Duration::from_secs(15);
+                while Instant::now() < end && !all.is_empty() {
+                    let n = random() as usize;
+                    unsafe { ((all[n % all.len()] + (n >> 20) % (16 << 10) * 4096) as *mut u64).write_volatile(n as u64) };
                 }
                 println!("{} {mb} 0", free_mb()[1]);
                 std::io::stdout().flush().unwrap();
