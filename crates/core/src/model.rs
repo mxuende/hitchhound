@@ -33,6 +33,12 @@ pub enum Why {
     /// Waits for messages of its windows, or for the answer of another window. Everybody can wake it: a mouse that moves
     /// ends such a wait as well as the answer it is waiting for.
     Window,
+    /// Waits until a page of memory is free: memory is short at this moment.
+    NoMemory,
+    /// May not compute, because the system rations its processor time.
+    Quota,
+    /// Waits for a lock inside the system. Only a thread hands it over; the clock may wake the waiting one to look again.
+    Lock,
     Exited,
     Unknown,
 }
