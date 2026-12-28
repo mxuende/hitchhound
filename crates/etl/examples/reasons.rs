@@ -328,6 +328,13 @@ mod real {
                 }
                 let long = e.hook >> 4 & 15 >= 1;
                 let at = if long { 40 } else { 16 };
+                if e.data.len() < at + 4 {
+                    n += 1;
+                    if n <= 40 {
+                        println!("{:>9.1} ms {:04x} {:x?}", ms(e.ts as i64), e.hook, e.data);
+                    }
+                    return;
+                }
                 let port = |i: usize| e.data.get(i..i + 2).map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
                 let to = &e.data[8..at.min(e.data.len()) / 2 + 4];
                 let there = if to.starts_with(&[192, 0, 2]) { "there" } else if to.iter().all(|b| *b == 0) || to[0] == 127 { "here" } else { "elsewhere" };

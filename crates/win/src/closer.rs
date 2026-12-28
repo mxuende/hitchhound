@@ -29,10 +29,13 @@ use windows_sys::Win32::UI::Shell::CSIDL_WINDOWS;
 /// more of them share the cost.
 const TOO_BUSY: u64 = 20_000;
 /// So many stacks at most (0.4 KB each): the ring must still hold the beginning of the freeze.
-const MOST: u64 = 15_000;
+const MOST: u64 = 20_000;
 /// The same for a long freeze. At 1600 a second, as on a computer that nobody uses, that is 25 seconds.
 const MOST_IF_LONG: u64 = 40_000;
-/// After this time we save: only the stacks that help, and seldom a look at the files. A folder on a computer that does not
+/// After this time only the stacks that help. The samples of all processors alone are 4000 a second on four of them: with
+/// them the limit was reached after 3 seconds of a freeze of 22, and its end was not seen.
+const NARROW: Duration = Duration::from_secs(1);
+/// After this time we look at the files only seldom, and may have more stacks. A folder on a computer that does not
 /// answer keeps a program for 20 seconds in one single wait, and only the end of the wait tells what it was.
 const LONG: Duration = Duration::from_secs(5);
 /// Whatever happens, after this time everything is off.
@@ -430,7 +433,7 @@ fn stacks(s: &Shared, pid: Pid, tid: Tid, began: Instant) -> Result<(), String> 
         if let Some(before) = seen.len().checked_sub(5).map(|i| seen[i]) {
             let needed = now.needed(&before);
             let too_much = now.too_much(&before, want);
-            if (too_much || want != Want::Both || began.elapsed() > LONG) && needed != want && changes < 3 && !now.too_much(&before, needed) {
+            if (too_much || want != Want::Both || began.elapsed() > NARROW) && needed != want && changes < 3 && !now.too_much(&before, needed) {
                 (want, changes, seen) = (needed, changes + 1, vec![]);
                 on.only(want);
                 s.note(began, if want == Want::Waits { "only of waits" } else { "only of computing" });
