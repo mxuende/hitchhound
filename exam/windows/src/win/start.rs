@@ -57,12 +57,16 @@ fn head(size: u32) -> [u8; PAGE] {
     put(next + 24, &0x1_8000_0000u64.to_le_bytes());
     put(next + 32, &(PAGE as u32).to_le_bytes());
     put(next + 36, &(PAGE as u32).to_le_bytes());
-    put(next + 40, &6u16.to_le_bytes());
-    put(next + 48, &6u16.to_le_bytes());
+    // Windows on ARM takes only what is made for 6.2 or later and may be put anywhere in memory.
+    let arm = cfg!(target_arch = "aarch64");
+    for version in [next + 40, next + 48] {
+        put(version, &6u16.to_le_bytes());
+        put(version + 2, &(if arm { 2u16 } else { 0 }).to_le_bytes());
+    }
     put(next + 56, &(size + PAGE as u32).to_le_bytes());
     put(next + 60, &(PAGE as u32).to_le_bytes());
     put(next + 68, &2u16.to_le_bytes());
-    put(next + 70, &0x100u16.to_le_bytes());
+    put(next + 70, &(if arm { 0x160u16 } else { 0x100 }).to_le_bytes());
     put(next + 72, &(1u64 << 20).to_le_bytes());
     put(next + 80, &4096u64.to_le_bytes());
     put(next + 88, &(1u64 << 20).to_le_bytes());

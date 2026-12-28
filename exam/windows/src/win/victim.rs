@@ -129,6 +129,27 @@ unsafe fn click_on(w: HWND) {
     SetWindowPos(w, HWND_NOTOPMOST, 0, 0, 0, 0, stay);
 }
 
+/// The kind of a window and the program it belongs to.
+fn describe(w: HWND) -> String {
+    let mut class = [0u16; 128];
+    let mut path = [0u16; 512];
+    let mut len = path.len() as u32;
+    let mut pid = 0;
+    unsafe {
+        let n = GetClassNameW(w, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
+        GetWindowThreadProcessId(w, &mut pid);
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if p.is_null() || QueryFullProcessImageNameW(p, 0, path.as_mut_ptr(), &mut len) == 0 {
+            len = 0;
+        }
+        if !p.is_null() {
+            CloseHandle(p);
+        }
+        let path = String::from_utf16_lossy(&path[..len as usize]);
+        format!("{} of {} {pid}", String::from_utf16_lossy(&class[..n]), path.rsplit('\\').next().unwrap_or("?"))
+    }
+}
+
 /// Before anybody plays: brings the window to the front and puts away what does not let it. Windows 11
 /// on GitHub's ARM machines shows a full screen window of its own that stays until somebody closes it.
 fn clear_front(w: HWND) -> bool {
@@ -141,9 +162,7 @@ fn clear_front(w: HWND) -> bool {
             return true;
         }
         if !other.is_null() {
-            let mut class = [0u16; 128];
-            let n = unsafe { GetClassNameW(other, class.as_mut_ptr(), class.len() as i32) };
-            note(&format!("puts away a window of the kind {}", String::from_utf16_lossy(&class[..n.max(0) as usize])));
+            note(&format!("puts away {}", describe(other)));
             unsafe { ShowWindowAsync(other, SW_MINIMIZE) };
         }
         let until = qpc() + ticks(500.0);
@@ -216,9 +235,19 @@ fn play(o: &Orders, start: i64, mut act: Action, w: HWND, screen: &mut Screen) {
     pump();
     let mut alive = qpc();
     let mut frame = alive;
+    // Who took the front, and when.
+    let mut had = w;
+    let mut told = 0;
     loop {
         pump();
         let now = qpc();
+        let has = unsafe { GetForegroundWindow() };
+        if has != had && told < 8 {
+            let who = if has == w { "the victim".into() } else if has.is_null() { "nobody".into() } else { describe(has) };
+            note(&format!("in front from {:.0} ms on: {who}", ms(now - start)));
+            told += 1;
+        }
+        had = has;
         // The culprit may already strike before the victim gets to its own part, so every long
         // silence while the culprit is at it belongs to that planned stall.
         let while_held = || windows.iter().position(|(from, to)| now > *from && alive < *to);
