@@ -20,10 +20,16 @@ on:
         type: choice
         default: "0"
         options: ["0", "20", "60", "300"]
-      only_tray:
-        description: The long run only with the installed kind of the program, not also with the test command
-        type: boolean
-        default: false
+      how:
+        description: The long run with which kinds of the program - watch = test command, tray = installed, home = installed with its limits as a user has it
+        type: choice
+        default: watch,tray
+        options: ["watch,tray", "tray", "home", "tray,home"]
+      every:
+        description: The long run - at most one freeze in so many seconds
+        type: choice
+        default: "0"
+        options: ["0", "20", "60"]
       damage:
         description: "Break the program on purpose first, to see that the checks notice; empty for not"
         type: string
@@ -49,11 +55,13 @@ jobs:
     outputs:
       systems: ${{ steps.plan.outputs.systems }}
       groups: ${{ steps.plan.outputs.groups }}
+      how: ${{ steps.plan.outputs.how }}
     steps:
       - id: plan
         env:
           SYSTEMS: ${{ inputs.systems }}
           GROUPS_: ${{ inputs.groups }}
+          HOW: ${{ inputs.how }}
           DAMAGE: ${{ inputs.damage }}
         run: |
           [[ "$SYSTEMS" =~ ^[a-z0-9,-]+$ && "$GROUPS_" =~ ^[a-z,]*$ && "$DAMAGE" =~ ^[a-z,-]*$ ]] || { echo "::error::only names and commas"; exit 1; }
@@ -63,6 +71,7 @@ jobs:
              "arm": {name: "arm", os: "windows-11-arm", built: "arm"}, "arm-x64": {name: "arm-x64", os: "windows-11-arm", built: "x64"}} as $all
             | $s | map($all[.] // error("unknown system"))')" | tee -a "$GITHUB_OUTPUT"
           echo "groups=$(list "$GROUPS_")" | tee -a "$GITHUB_OUTPUT"
+          echo "how=$(list "$HOW")" | tee -a "$GITHUB_OUTPUT"
 
   build:
     needs: plan
@@ -134,7 +143,7 @@ jobs:
       fail-fast: false
       matrix:
         system: ${{ fromJSON(needs.plan.outputs.systems) }}
-        how: ${{ fromJSON(inputs.only_tray && '["tray"]' || '["watch","tray"]') }}
+        how: ${{ fromJSON(needs.plan.outputs.how) }}
     name: soak ${{ matrix.system.name }} ${{ matrix.how }}
     runs-on: ${{ matrix.system.os }}
     timeout-minutes: 350
@@ -146,4 +155,5 @@ jobs:
         env:
           MINUTES: ${{ inputs.soak }}
           HOW: ${{ matrix.how }}
-        run: timeout $((MINUTES * 60 + 1200)) ./rough.exe soak --lagcam lagcam.exe --minutes "$MINUTES" --how "$HOW"
+          EVERY: ${{ inputs.every }}
+        run: timeout $((MINUTES * 60 + 1200)) ./rough.exe soak --lagcam lagcam.exe --minutes "$MINUTES" --how "$HOW" --every "$EVERY"

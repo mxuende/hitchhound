@@ -146,6 +146,8 @@ pub enum Said {
     Wrong(String),
     /// Nothing within the time limit, or a reason why it kept quiet.
     Silent(String),
+    /// It saw the freeze, left the computer alone on purpose and said so.
+    Left,
 }
 
 pub fn judge(line: &str, who: &str) -> Said {
@@ -167,6 +169,7 @@ pub struct Sum {
     pub unsure: u32,
     pub wrong: u32,
     pub silent: u32,
+    pub left: u32,
     /// Freezes of a second or more in the window in front without any answer: people would feel that.
     pub missed: u32,
     pub slowest: u64,
@@ -178,6 +181,7 @@ impl Sum {
         match s {
             Said::Right => self.right += 1,
             Said::Unsure => self.unsure += 1,
+            Said::Left => self.left += 1,
             Said::Wrong(w) => {
                 self.wrong += 1;
                 self.notes.push(format!("{what}: {w}"));
@@ -193,6 +197,7 @@ impl Sum {
         self.unsure += x.unsure;
         self.wrong += x.wrong;
         self.silent += x.silent;
+        self.left += x.left;
         self.missed += x.missed;
         self.slowest = self.slowest.max(x.slowest);
         self.notes.extend(x.notes);
@@ -202,7 +207,7 @@ impl Sum {
     }
     pub fn text(&self) -> String {
         let notes = self.notes.iter().take(6).cloned().collect::<Vec<_>>().join("; ");
-        format!("right={} unsure={} WRONG={} silent={} missed={} slowest_ms={} {notes}", self.right, self.unsure, self.wrong, self.silent, self.missed, self.slowest)
+        format!("right={} unsure={} WRONG={} silent={} left_alone={} missed={} slowest_ms={} {notes}", self.right, self.unsure, self.wrong, self.silent, self.left, self.missed, self.slowest)
     }
 }
 
@@ -433,6 +438,7 @@ impl Watch {
     }
     pub fn said(&self, t: &Truth, limit: u64, sum: &mut Sum, what: &str) -> Said {
         let s = match self.answer(t, limit) {
+            Some(l) if value(&l, "", "why").is_some_and(|w| l.contains("\"t\":\"skip\"") && w.starts_with("seen, not looked into")) => Said::Left,
             Some(l) if l.contains("\"t\":\"skip\"") => Said::Silent(value(&l, "", "why").unwrap_or_default()),
             Some(l) => {
                 let after = number(&l, "", "verdict_after_ms");

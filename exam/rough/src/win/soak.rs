@@ -14,13 +14,17 @@ struct Minute {
     recording_kb: u64,
 }
 
-pub fn run(lagcam: &str, how: &str, minutes: usize) -> bool {
+/// `how`: "watch" the test command, "tray" the installed program without its limits, "home" exactly as a user has it.
+/// `every`: at most one freeze in so many seconds, 0 = one after the other.
+pub fn run(lagcam: &str, how: &str, minutes: usize, every: u64) -> bool {
     urgent();
     no_privileges();
     let mut r = Report { passed: 0, failed: 0, started: Instant::now() };
     let mut s = Stage::new(lagcam);
     s.sweep();
-    let mut w = match s.program(how, &[]) {
+    let home = how == "home";
+    s.no_limit = !home;
+    let mut w = match s.program(if home { "tray" } else { how }, &[]) {
         Ok(w) => w,
         Err(e) => {
             r.check("soak", false, e);
@@ -54,13 +58,15 @@ pub fn run(lagcam: &str, how: &str, minutes: usize) -> bool {
                     }
                 }
             }
-            let c = causes[n % causes.len()];
+            let (c, begun) = (causes[n % causes.len()], Instant::now());
             n += 1;
             let t = s.freeze(&mut v, c, 600, &format!("culprit{}.exe", n % 7), 2000);
             let old = sum.unsure;
             w.said(&t, 6000, &mut sum, &format!("minute {m} {load} {c}"));
             unsure[(n - 1) % causes.len()].1 += sum.unsure - old;
             sleep(6000);
+            let rest = (begun + Duration::from_secs(every)).min(end);
+            sleep(rest.saturating_duration_since(Instant::now()).as_millis() as u64);
         }
         drop(p);
         sleep(end.saturating_duration_since(Instant::now()).as_millis() as u64);
@@ -75,7 +81,7 @@ pub fn run(lagcam: &str, how: &str, minutes: usize) -> bool {
         all.push(x);
     }
     r.check("soak-alive", w.alive() && all.len() == minutes, format!("minutes={}", all.len()));
-    r.check("soak-never-wrong", sum.wrong == 0 && sum.missed == 0 && sum.answered() as usize >= n * 9 / 10, format!("freezes={n} {}", sum.text()));
+    r.check("soak-never-wrong", sum.wrong == 0 && sum.missed == 0 && (sum.answered() + sum.left) as usize >= n * 9 / 10 && sum.answered() as usize >= if home { minutes / 4 } else { n * 9 / 10 }, format!("freezes={n} {}", sum.text()));
     // The second round against the last one: by then everything has been used once. In a run of hours, hours are compared.
     let round = if minutes >= 180 { 60 } else { ROUND };
     let rounds = all.len() / round;

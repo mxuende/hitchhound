@@ -2,7 +2,7 @@
 //!   rough fuzz --seconds N [--first N] [--jobs N] [--samples DIR]   damaged recordings
 //!   rough case N [--samples DIR] [--keep FILE]                      one of them again
 //!   rough run GROUP --lagcam FILE                                   one group of checks on Windows, as administrator
-//!   rough soak --how watch|tray --minutes N --lagcam FILE           the long run
+//!   rough soak --how watch|tray|home --minutes N --every SECONDS --lagcam FILE           the long run
 //!   rough holes [--worlds N] [--seed N] [--cause NAME]              events missing: less certain, never wrong
 //!   rough told-less [--worlds N] [--seed N]                         less said, or an older story: never a wrong name
 mod fuzz;
@@ -50,7 +50,7 @@ fn main() {
         #[cfg(windows)]
         Some("run") => win::checks::group(args.get(1).map_or("", |s| s), option(&args, "--lagcam").unwrap_or("lagcam.exe")),
         #[cfg(windows)]
-        Some("soak") => win::soak::run(option(&args, "--lagcam").unwrap_or("lagcam.exe"), option(&args, "--how").unwrap_or("watch"), num("--minutes", 60) as usize),
+        Some("soak") => win::soak::run(option(&args, "--lagcam").unwrap_or("lagcam.exe"), option(&args, "--how").unwrap_or("watch"), num("--minutes", 60) as usize, num("--every", 0)),
         _ => {
             println!("see the first lines of src/main.rs");
             false
