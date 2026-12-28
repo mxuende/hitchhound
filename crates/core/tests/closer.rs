@@ -530,3 +530,45 @@ fn a_copier_during_a_shortage_is_no_part_of_it() {
     let v = shortage(9_000, "copier.exe", true, false);
     assert!(name(&v.culprit) == "copier.exe" || v.sure == Unsure, "{v:#?}");
 }
+
+/// app.exe opens a file and waits 4 s for it in `drivers`; a thread of Windows (or `waker`) ends the wait. `disk`: threads of
+/// Windows wait for the disk of this computer meanwhile.
+fn far(drivers: &[&'static str], waker: &str, disk: bool) -> Verdict {
+    let mut p = play();
+    let system = p.d.kernel("System");
+    let by = if waker == "System" { system } else { p.d.program(waker) };
+    let odd = p.d.program("agent.exe");
+    p.d.run(1, system, 990.0, 990.5, WAIT).run(2, odd, 995.0, 995.5, WAIT);
+    // agent.exe talks to Windows meanwhile, as programs do
+    for i in 0..30 {
+        let t = 1100.0 + 100.0 * i as f64;
+        p.d.interrupt(t, odd).run(2, odd, t + 0.1, t + 0.5, WAIT).wake(t + 0.4, system, odd).run(1, system, t + 0.5, t + 0.8, WAIT);
+        if disk {
+            p.d.disk(system, t + 0.6, t + 90.0, 64);
+        }
+    }
+    p.d.interrupt(5000.0, by).run(1, by, 5000.1, 5000.5, WAIT).wake(5000.4, p.app, by).run(0, p.app, 5000.6, 5010.0, WAIT);
+    p.end = 5000.6;
+    let mut stack: Vec<(&'static str, PartOf)> = drivers.iter().map(|m| (*m, Windows)).collect();
+    stack.extend([NTDLL, BASE, P]);
+    p.stack(5000.6, "NtCreateFile", &stack).ask()
+}
+
+#[test]
+fn a_wait_for_a_file_on_another_computer_shows_in_the_stack() {
+    const MUP: &str = "\\SystemRoot\\System32\\drivers\\mup.sys";
+    const FLT: &str = "\\SystemRoot\\System32\\drivers\\FLTMGR.SYS";
+    for drivers in [&[MUP, FLT, "C:\\Windows\\System32\\drivers\\dfsc.sys", MUP, FLT][..], &[FLT, MUP, FLT], &["C:\\Windows\\System32\\drivers\\mrxsmb20.sys", MUP], &["rdbss.sys"]] {
+        let v = far(drivers, "System", false);
+        assert!(v.culprit == Network && v.sure == Certain, "{drivers:?} {v:#?}");
+        // The threads of Windows waited for a disk of this computer all the time: the folder may be on this one.
+        let v = far(drivers, "System", true);
+        assert!(v.sure == Unsure, "{drivers:?} {v:#?}");
+        // a program ended it: whatever that is, it is not known to be the network
+        assert!(far(drivers, "guard.exe", false).culprit != Network, "{drivers:?}");
+    }
+    // another driver has the request: a virus scanner before it, or a disk of this computer
+    for drivers in [&["C:\\Windows\\System32\\drivers\\WdFilter.sys", FLT, MUP][..], &["ntfs.sys", FLT], &[FLT], &[]] {
+        assert!(far(drivers, "System", false).culprit != Network, "{drivers:?}");
+    }
+}

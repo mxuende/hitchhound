@@ -617,6 +617,16 @@ impl<'a> Blame<'a> {
             // let it look again, and it is not known who has it.
             return self.lost_track(at, len(a, b));
         }
+        // the closer look saw it wait inside the part of Windows that fetches files from other computers
+        if q.depth == 0 && q.owner == NOBODY && (by >= SPECIAL || ix.sort(by) == Sort::Kernel) && self.stack_of_wait(th, tw).is_some_and(|s| self.far_file(s)) {
+            let was = self.guessing;
+            self.guessing |= self.full(g0, tw);
+            self.guessing |= self.system_was_held_up(g0, tw);
+            let n = self.step(at, Actor::Network, How::SlowAnswer);
+            self.charge(n, NOBODY, len(a, b));
+            self.guessing = was;
+            return;
+        }
         // a page came back from disk during this wait
         let k = me.faults.partition_point(|f| f.1 <= g0);
         let fault = me.faults[k..].iter().take_while(|f| f.0 < tw || f.1 <= tw).take(256).find(|f| f.1.min(tw).saturating_sub(f.0.max(g0)).saturating_mul(2) >= tw.saturating_sub(g0));
@@ -1170,6 +1180,28 @@ impl<'a> Blame<'a> {
         let all = &ix.trace.stacks;
         let k = all.partition_point(|s| s.t < at);
         all[k..].iter().take_while(|s| s.t == at).find(|s| ix.by_tid.get(&s.tid) == Some(&th))
+    }
+
+    /// Did the thread wait in the driver for files on other computers? FLTMGR.SYS only passes the request on to it; any other
+    /// driver above it has the request itself. (The reader leaves these drivers out if they may lead to this computer.)
+    fn far_file(&self, s: &Stack) -> bool {
+        let name = |m: &crate::model::Module| self.ix.text(m.file).rsplit(['\\', '/']).next().unwrap_or("").to_ascii_lowercase();
+        s.modules.iter().map(name).find(|n| n != "fltmgr.sys").is_some_and(|n| n == "mup.sys" || n == "rdbss.sys" || n.starts_with("mrxsmb") && n.ends_with(".sys"))
+    }
+
+    /// Did a thread of Windows itself wait for a disk for a good part of this time, all in all? Then the files may be on this
+    /// computer after all (\\localhost), and the disk is what took so long.
+    fn system_was_held_up(&self, a: Ns, b: Ns) -> bool {
+        let ix = self.ix;
+        let k = ix.ios.partition_point(|x| x.a.saturating_add(60_000 * MS) < a);
+        let mut parts: Vec<(Ns, Ns)> = ix.ios[k..].iter().take_while(|x| x.a < b).filter(|x| x.b > a && x.th < SPECIAL && ix.sort(x.th) == Sort::Kernel).map(|x| (x.a.max(a), x.b.min(b))).collect();
+        parts.sort_unstable();
+        let (mut sum, mut at) = (0.0, a);
+        for (x, y) in parts {
+            sum += len(x.max(at), y);
+            at = at.max(y);
+        }
+        sum > 0.2 * len(a, b)
     }
 
     /// Is it known what this wait was? A window that waits for messages goes on with the same wait after each one.
