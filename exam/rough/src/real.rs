@@ -102,3 +102,42 @@ pub fn holes(file: &str, victim: Tid, from: u64, to: u64, truth: &str, rounds: u
     }
     Ok((format!("events={} lost={} full={} {:?} | {rounds} holes: right={} unsure={} WRONG={} {}", r.trace.events.len(), r.trace.lost, holes::name(&full.culprit), full.sure, sum.right, sum.unsure, sum.wrong + sum.wrong_before, examples.join("; ")), sum))
 }
+
+/// The end of the file is missing: a copy that stopped, a disk that was full. Windows numbers its buffers, but behind the
+/// last one there is no gap to see. Every length is tried: whole buffers less, and half a buffer less.
+/// Also says whether the head of the file knows how long it should be.
+pub fn cut_off(file: &str, victim: Tid, from: u64, to: u64, truth: &str) -> Result<(String, u32, u32), String> {
+    let bytes = std::fs::read(file).map_err(|e| e.to_string())?;
+    let known = known(&std::fs::read_to_string(format!("{file}.names")).unwrap_or_default());
+    let size = bytes.get(..4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap())) as usize;
+    if size < 1024 {
+        return Err(format!("buffers of {size} bytes"));
+    }
+    let all = bytes.len().div_ceil(size);
+    let (mut right, mut unsure, mut wrong, mut unreadable) = (0, 0, 0, 0);
+    let mut examples = vec![];
+    let mut written = 0;
+    for cut in 0..(all - 1) * 2 {
+        let part = &bytes[..bytes.len() - cut * size / 2];
+        let Ok(r) = lagcam_etl::read_with(part, &known) else {
+            unreadable += 1;
+            continue;
+        };
+        written = r.info.buffers_written;
+        let s = Stall { victim: r.thread_at(victim, r.ns(to)), from: r.ns(from), to: r.ns(to) };
+        let v = std::panic::catch_unwind(|| explain(&r.trace, &s)).map_err(|_| format!("crash, {cut} halves less"))?;
+        let end = r.trace.events.last().map_or(0, |e| e.t);
+        if v.sure == Sure::Unsure || s.from < r.whole_from || end < s.to {
+            // as in the program itself, which wants the recording to reach over the whole freeze
+            unsure += 1;
+        } else if holes::name(&v.culprit).eq_ignore_ascii_case(truth) {
+            right += 1;
+        } else {
+            wrong += 1;
+            if examples.len() < 3 {
+                examples.push(format!("{:.1} buffers less, lost {}, the recording ends {} ms after the freeze: {} {:?} {:?}", cut as f64 / 2.0, r.trace.lost, r.trace.events.last().map_or(0, |e| e.t as i64 - s.to as i64) / 1_000_000, holes::name(&v.culprit), v.how, v.sure));
+            }
+        }
+    }
+    Ok((format!("the_head_says={written} buffers_in_the_file={all} | every length: right={right} unsure={unsure} WRONG={wrong} unreadable={unreadable} {}", examples.join("; ")), right, wrong))
+}

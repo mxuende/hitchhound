@@ -111,7 +111,7 @@ pub fn run(lagcam: &str, how: &str, minutes: usize, every: u64) -> bool {
         println!("  {}", (row * 10..row * 10 + 10).map(|k| format!("{}/{}/{} ({}/{}/{})", part(30, k, &|x| at(&x.0, 0)), part(30, k, &|x| at(&x.0, 1)), part(30, k, &|x| at(&x.0, 2)), part(30, k, &|x| at(&x.1, 0)), part(30, k, &|x| at(&x.1, 1)), part(30, k, &|x| at(&x.1, 2)))).collect::<Vec<_>>().join(" "));
     }
     let (a, b) = (part(rounds, 1, &|x| at(&x.0, 2)), part(rounds, rounds - 1, &|x| at(&x.0, 2)));
-    r.check("soak-memory-in-use", own.len() >= n / 2 && a > 0 && b <= a * 11 / 10, format!("lines={} start={a} end={b} allowed={}", own.len(), a * 11 / 10));
+    r.check("soak-memory-in-use", own.len() * 2 >= sum.answered() as usize && a > 0 && b <= a * 11 / 10, format!("lines={} of {} looks start={a} end={b} allowed={}", own.len(), sum.answered(), a * 11 / 10));
     let mut same = |name: &str, f: &dyn Fn(&Minute) -> u64, extra: f64, part: f64| {
         let (a, b) = (mean(1, f), mean(rounds - 1, f));
         let most = a * (1.0 + part) + extra;

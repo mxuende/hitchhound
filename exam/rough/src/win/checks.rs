@@ -750,12 +750,14 @@ fn loss(s: &mut Stage, r: &mut Report) {
         let file = format!("{}\\real-{c}.etl", s.dir);
         // Without a sure answer to begin with, holes cannot make it wrong and the check proves nothing: try again.
         let mut last = Err(String::new());
+        let mut made: Option<Truth> = None;
         for _ in 0..4 {
             let Ok(mut p) = Player::start(&s.lagcam, &["record", "--seconds", "5", "--out", &file]) else { continue };
             p.line("ready", 10_000);
             sleep(1000); // a recording that begins with the freeze is rightly never sure
             let t = s.freeze(&mut v, c, 700, "guilty.exe", 8000);
             p.ended(20_000);
+            made = Some(t.clone());
             last = crate::real::holes(&file, t.tid, t.from, t.to, &t.who, 1300).map_err(|e| format!("{e}; the recorder said: {}", p.rest()));
             match &last {
                 Ok((_, x)) if x.right > 0 => break,
@@ -770,6 +772,12 @@ fn loss(s: &mut Stage, r: &mut Report) {
                     }
                 }
                 Err(_) => break,
+            }
+        }
+        if let Some(t) = &made {
+            match crate::real::cut_off(&file, t.tid, t.from, t.to, &t.who) {
+                Ok((text, right, wrong)) => r.check(&format!("cut-off-real-recording-{c}"), right > 0 && wrong == 0, text),
+                Err(e) => r.check(&format!("cut-off-real-recording-{c}"), false, e),
             }
         }
         match last {
