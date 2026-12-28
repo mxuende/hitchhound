@@ -1937,7 +1937,7 @@ fn the_mouse_answers_no_question_wherever_it_comes_from() {
                 // (4 ms of work in every 8 would be its own doing)
                 for work in [0.1, if every < 10.0 { 0.5 } else { 1.5 }, if every < 10.0 { 1.0 } else { 4.0 }] {
                     let v = the_mouse_moves(from, first, every, work);
-                    assert!(v.sure == Unsure || name(&v.culprit) == "hung.exe", "{from:?} {first} {every} {work} {v:#?}");
+                    assert!(v.sure == Unsure || name(&v.culprit) == "hung.exe" && v.sure == Likely, "{from:?} {first} {every} {work} {v:#?}");
                     named += (v.sure > Unsure) as u32;
                 }
             }
@@ -2010,7 +2010,7 @@ fn whoever_comes_back_in_the_middle_is_not_to_blame() {
                         let v = somebody_comes_back(seed, first, rest, work, extra);
                         all += 1;
                         named += (v.sure > Unsure) as u32;
-                        if v.sure > Unsure && name(&v.culprit) != "hung.exe" {
+                        if v.sure > Unsure && name(&v.culprit) != "hung.exe" || v.sure == Certain {
                             wrong.push(format!("{seed} {first} {rest} {work} {extra} {:?} {:?}", v.culprit, v.sure));
                         }
                     }

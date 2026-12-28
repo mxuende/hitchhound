@@ -162,6 +162,9 @@ const INPUT: [&str; 2] = ["msctf.dll", "imm32.dll"];
 
 /// The switch for `keeps_coming`: with `false` such a window gets "not sure" as before. It has not proven itself on real Windows yet.
 const KEEPS_COMING: bool = true;
+/// The one who ends the wait of a window last may be named (`Likely` at most) although others woke the window before that and
+/// nothing shows a question to him. Not yet counted on real Windows; `false` makes it "not sure".
+const LAST_OF_SEVERAL: bool = true;
 
 /// Why a thread that was ready could have had a processor, although it did not get one.
 enum Held {
@@ -203,6 +206,10 @@ pub struct Blame<'a> {
     /// Who clearly took most of the memory lately.
     grower: Option<Prog>,
     swapping: Map<Prog, bool>,
+    /// How long the windows waited for somebody who was only the last of several to wake them (`LAST_OF_SEVERAL`).
+    pub last_of_several: f64,
+    /// How long a wait went on past somebody who keeps coming (`KEEPS_COMING`).
+    pub kept_coming: f64,
     /// Which of the programs that were started a moment ago have been reading their files ever since?
     starting: std::cell::RefCell<Map<Pid, bool>>,
     pub steps: Vec<Step>,
@@ -258,7 +265,10 @@ impl<'a> Blame<'a> {
             to,
             paging_programs: None,
             grower: crate::biggest(ix.trace, 0).and_then(|n| ix.programs.iter().position(|p| p.name.eq_ignore_ascii_case(&n))).map(|p| p as Prog),
-            swapping: Map::default(), starting: Default::default(),
+            swapping: Map::default(),
+            last_of_several: 0.0,
+            kept_coming: 0.0,
+            starting: Default::default(),
             steps: vec![Step { up: 0, who: Actor::Prog(me), how: How::Unknown, own: 0.0, guess: 0.0, soft: 0.0 }],
             child: Map::default(),
             hands: Map::default(),
@@ -444,6 +454,9 @@ impl<'a> Blame<'a> {
             // a closer look shows every single pause of the frozen thread
             let seen = known && q.depth == 0 && q.owner == NOBODY && by >= SPECIAL && self.seen(th, by, a, tw.min(b), tw);
             let real = if known && !seen { self.goes_on(th, k) } else { None };
+            if why == Why::Window && real.as_ref().is_some_and(|r| r.sure) && self.keeps_coming(th, by) {
+                self.kept_coming += len(a, tw.min(b));
+            }
             let real = if real.is_none() && known && why == Why::Window { self.goes_on_after_ours(th, by, g0, tw) } else { real };
             if let Some(real) = real {
                 // only a poke: the wait went on afterwards
@@ -716,7 +729,14 @@ impl<'a> Blame<'a> {
     fn waiting(&mut self, th: Th, why: Why, by: Th, g0: Ns, tw: Ns, a: Ns, b: Ns, at: usize, q: Quest) {
         let was = self.guessing;
         let usual = why == Why::Window && by < SPECIAL && self.usually_asks(th, by);
-        self.guessing |= why == Why::Window && self.may_not_be_the_answer(th, by, usual, g0, tw);
+        if why == Why::Window {
+            let (doubtful, others_before) = self.may_not_be_the_answer(th, by, usual, g0, tw);
+            self.guessing |= doubtful;
+            self.guessing |= others_before && !LAST_OF_SEVERAL;
+            if others_before && !doubtful {
+                self.last_of_several += len(a, b);
+            }
+        }
         self.waited(th, why, by, g0, tw, a, b, at, q);
         self.guessing = was;
     }
@@ -1148,7 +1168,8 @@ impl<'a> Blame<'a> {
     /// asked it, or often does (then somebody else must have ended a noticeable part of the waiting afterwards to cast a doubt), or it is the
     /// only one that woke `th` from there on, and did so once: an answer comes once, whoever comes again is on a visit.
     /// (That `th` had turned to `by` earlier proves nothing: that may have been a note, or an answer.)
-    fn may_not_be_the_answer(&self, th: Th, by: Th, usual: bool, g0: Ns, tw: Ns) -> bool {
+    /// The second answer: did others wake `th` during this wait, before `by` did, and nothing shows a question to `by`?
+    fn may_not_be_the_answer(&self, th: Th, by: Th, usual: bool, g0: Ns, tw: Ns) -> (bool, bool) {
         let ix = self.ix;
         let me = &ix.threads[th as usize];
         let run = |k: usize| me.runs.get(k).map(|r| ix.runs[*r as usize]);
@@ -1161,14 +1182,16 @@ impl<'a> Blame<'a> {
             me.wakes[n..].iter().map(|w| ix.wakes[*w as usize]).take_while(move |w| r.is_some_and(|r| w.t <= r.b)).map(|w| ix.prog(w.target)).filter(move |p| Some(*p) != guest)
         };
         let p = if by < SPECIAL { Some(ix.prog(by)) } else { None };
+        let another = |w: Option<Wake>| w.is_none_or(|w| w.by >= SPECIAL || of(Some(w)) != p && !self.ours.contains(&ix.prog(w.by)));
         let first = me.runs.partition_point(|r| ix.runs[*r as usize].b <= tw);
         let began = me.runs.partition_point(|r| ix.runs[*r as usize].b < g0);
         // from the run in which the waiting began to the one that `by` started
-        let (mut asked, mut visits) = (usual, 0);
+        let (mut asked, mut visits, mut others) = (usual, 0, false);
         for k in (began..first).rev().take(2_000) {
             let Some(r) = run(k) else { break };
             asked |= p.is_some() && told(k, r.b.saturating_sub(MS / 2)).any(|x| Some(x) == p);
             visits += (k > began && p.is_some() && of(woken(k)) == p) as u32;
+            others |= k > began && run(k - 1).is_some_and(|r| r.end != End::Ready) && another(woken(k));
         }
         // (and before that, as long as it did nothing but wait for a window)
         for k in (0..=began).rev().take(2_000) {
@@ -1178,9 +1201,11 @@ impl<'a> Blame<'a> {
                 break;
             }
             visits += (before.end != End::Ready && p.is_some() && of(woken(k)) == p) as u32;
+            others |= before.end != End::Ready && another(woken(k));
         }
+        let others = others && !asked;
         if !asked && visits > 0 {
-            return true;
+            return (true, others);
         }
         let much = if asked { (2e6f64).max(0.02 * len(self.from, self.to)) } else { 0.0 };
         let mut open: Vec<Prog> = vec![];
@@ -1209,10 +1234,10 @@ impl<'a> Blame<'a> {
             }
             more += waited;
             if more > 0.0 && more >= much {
-                return true;
+                return (true, others);
             }
         }
-        false
+        (false, others)
     }
 
     /// Did `th` wake a thread shortly before or during this wait of which the recording does not say whose it is?

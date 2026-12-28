@@ -218,6 +218,13 @@ fn judge(ix: &Index, b: &Blame, victim: Th, nobody: Verdict, stall: &Stall, note
     for s in steps.iter().take(6) {
         let _ = write!(notes, "; {} on {} {:?} {}, guess {} soft {}", label(ix, b.steps[s.up].who), label(ix, s.who), s.how, whole(s.own), whole(s.guess), whole(s.soft));
     }
+    if b.kept_coming >= 0.05 * took {
+        let _ = write!(notes, "; keeps coming: {}", whole(b.kept_coming));
+    }
+    if b.last_of_several >= 0.05 * took {
+        sure = sure.min(Sure::Likely);
+        let _ = write!(notes, "; last of several: {}", whole(b.last_of_several));
+    }
     if ix.trace.lost > 0 || torn >= 2 || !covered || ix.sort(victim) != Sort::User || chain.is_empty() {
         sure = Sure::Unsure;
     }
