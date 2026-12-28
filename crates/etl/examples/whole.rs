@@ -39,9 +39,11 @@ mod windows {
         menu: *const u16,
         name: *const u16,
     }
-    #[repr(C)]
+    /// 40 bytes, or Windows takes no notice of it.
+    #[repr(C, align(8))]
     struct Mouse {
         kind: u32,
+        gap: u32,
         x: i32,
         y: i32,
         data: u32,
@@ -49,6 +51,8 @@ mod windows {
         time: u32,
         extra: usize,
     }
+
+    const _: () = assert!(size_of::<Mouse>() == 40);
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -165,8 +169,9 @@ mod windows {
 
     /// Moves the mouse a little to the side.
     fn nudge(x: i32) {
-        let m = Mouse { kind: 0, x, y: 0, data: 0, flags: 1, time: 0, extra: 0 };
-        unsafe { SendInput(1, &m, size_of::<Mouse>() as i32) };
+        let m = Mouse { kind: 0, gap: 0, x, y: 0, data: 0, flags: 1, time: 0, extra: 0 };
+        let sent = unsafe { SendInput(1, &m, size_of::<Mouse>() as i32) };
+        assert_eq!(sent, 1, "the mouse cannot be moved: {}", std::io::Error::last_os_error());
     }
 
     /// Windows lets only the one that made the last input change the window in front, and Windows 11 sometimes shows a window of
@@ -186,7 +191,7 @@ mod windows {
                     0 => {
                         SetCursorPos(200, 250);
                         for flags in [2, 4] {
-                            SendInput(1, &Mouse { kind: 0, x: 0, y: 0, data: 0, flags, time: 0, extra: 0 }, size_of::<Mouse>() as i32);
+                            SendInput(1, &Mouse { kind: 0, gap: 0, x: 0, y: 0, data: 0, flags, time: 0, extra: 0 }, size_of::<Mouse>() as i32);
                         }
                     }
                     1 if them != 0 && them != me => {
