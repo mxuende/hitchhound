@@ -182,8 +182,18 @@ fn what_does_not_fit_together_is_left_out() {
     assert_eq!(recording(&inside(), |b| { b.switch(3000, 0, TID, 0, 0); b.stack(3010, 3000, PID, TID, &whole); b.stack(3020, 3000, PID, TID, &whole); }).1, 0);
     // The switch or the sample is missing.
     assert_eq!(recording(&inside(), |b| b.stack(3010, 3000, PID, TID, &whole)).1, 0);
-    // Program and core mixed up.
-    assert_eq!(recording(&inside(), |b| { b.switch(3000, 0, TID, 0, 0); b.stack(3010, 3000, PID, TID, &[SLEEP, CORE, START]); }).1, 0);
+    let one = |all: &[u64]| {
+        let (r, n) = recording(&inside(), |b| { b.switch(3000, 0, TID, 0, 0); b.stack(3010, 3000, PID, TID, all); });
+        assert_eq!(n, 1);
+        (seen(&r)[0].2.clone(), seen(&r)[0].3)
+    };
+    // The core calls the program back, for a hook or a message that was sent: always through ntdll.dll.
+    let back = files(&[("ntdll.dll", Windows), ("hook.dll", Others), ("ntdll.dll", Windows), ("editor.exe", TheProgram), ("ntdll.dll", Windows)]);
+    assert_eq!(one(&[SLEEP, DLL, SLEEP, CORE, CORE + 8, EXE, START]), (back, true));
+    // Anything else is mixed up: only what came before counts.
+    assert_eq!(one(&[SLEEP, EXE, CORE, START]), (files(&[("ntdll.dll", Windows), ("editor.exe", TheProgram)]), false));
+    assert_eq!(one(&[SLEEP, 1 << 50, EXE, START]), (files(&[("ntdll.dll", Windows)]), false));
+    assert!(!one(&[SLEEP, EXE, START, CORE]).1);
     // Two files at the same place: whatever was there, we do not know it.
     let mut two = inside();
     two.loaded.push(Loaded { from: DLL & !0xffff, to: DLL + 0x1000, file: APP.into() });
@@ -247,7 +257,7 @@ fn damaged_ones() {
     assert!(wrong.is_empty(), "{wrong:?}");
 }
 
-/// Pieces of real recordings (Server 2025, and Windows 11 on ARM): P what happened, process, thread, from, to; E time,
+/// Pieces of real recordings (Server 2025, the hook Server 2022, and Windows 11 on ARM): P what happened, process, thread, from, to; E time,
 /// processor, event, its bytes; F a file in the program's memory. Made by crates/win/examples/closer.rs.
 #[test]
 fn real_pieces() {
@@ -256,6 +266,7 @@ fn real_pieces() {
         ("sleeper.dll sleeps in many short pieces", r"C:\planted\sleeper.dll"),
         ("a thread of cruncher.dll computes, the window waits", r"C:\planted\cruncher.dll"),
         ("a foreign file in System32 sleeps", r"C:\Windows\System32\hhplant.ime"),
+        ("hook.dll, brought in by another program, sleeps", r"C:\planted\hook.dll"),
     ];
     let mut facts = |f: &str| Facts { by_windows: f.starts_with(r"C:\Windows\") && !f.ends_with(".ime"), company: String::new() };
     let (mut pieces, mut damaged) = (0, 0);
@@ -306,5 +317,5 @@ fn real_pieces() {
             }
         }
     }
-    assert!(pieces == 6 && damaged > 100, "{pieces} {damaged}");
+    assert!(pieces == 7 && damaged > 100, "{pieces} {damaged}");
 }

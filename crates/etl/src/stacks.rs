@@ -9,6 +9,7 @@ const SAMPLE: u16 = 0x0f2e;
 const STACK: u16 = 0x1820;
 /// Programs live below, Windows' core above.
 const PROGRAMS_END: u64 = 1 << 47;
+const CORE_BEGINS: u64 = 0xffff_8000_0000_0000;
 /// A call into Windows is a handful of instructions, and the way back leads into the middle of them.
 const CALL_BYTES: u64 = 0x20;
 /// A thread that came back and waits again within this time has not left Windows' core.
@@ -96,6 +97,13 @@ impl<'a> Names<'a> {
     fn files(&mut self, addresses: &[u64]) -> (Vec<(&'a str, PartOf)>, bool) {
         let mut out: Vec<(&str, PartOf)> = vec![];
         for at in addresses {
+            if *at >= CORE_BEGINS {
+                // The core has called the program: hooks, and windows that get a message sent. It always comes in through ntdll.dll.
+                if out.last().is_none_or(|o| !o.0.to_ascii_lowercase().ends_with("\\ntdll.dll")) {
+                    return (out, false);
+                }
+                continue;
+            }
             let Some(l) = self.file(*at) else { return (out, false) };
             let part_of = &mut self.part_of;
             let Some(p) = *self.asked.entry(&l.file).or_insert_with(|| part_of(&l.file)) else { return (out, false) };
@@ -166,7 +174,7 @@ impl Recording {
             }
         })?;
 
-        let whole = |p: &&Parts| p.times == 1 && p.program.iter().all(|a| *a < PROGRAMS_END);
+        let whole = |p: &&Parts| p.times == 1;
         let moment = (self.qpc_freq / 1_000_000 * MOMENT_US).max(1);
         // time, thread, addresses, does the innermost one say what was called?
         let mut found: Vec<(u64, Tid, &[u64], bool)> = vec![];
