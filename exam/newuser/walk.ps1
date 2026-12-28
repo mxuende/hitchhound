@@ -76,7 +76,8 @@ function Click($h, $button) {
   [U]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); [U]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
   $script:clicks++; return $true
 }
-function Ours { [U]::FindWindowW($script:class, $null) }
+function Ours { [U]::FindWindowW($script:class, [NullString]::Value) }
+function Quit { [void][U]::PostMessageW((Ours), 16, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 4 } # as Quit in the menu does
 function Pending { @((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').PendingFileRenameOperations | Where-Object { $_ -match 'hitchhound' }) }
 function Tasks { @(schtasks /query /fo csv /nh 2>$null | Where-Object { $_ -match 'Hitchhound' }) }
 # Double-click: the shell opens it, with all its questions, and the caller does not wait for the answers.
@@ -116,6 +117,11 @@ $icon = [Drawing.Icon]::ExtractAssociatedIcon($Exe).ToBitmap()
 $colours = @(0..31 | ForEach-Object { $x = $_; 0..31 | ForEach-Object { $icon.GetPixel($x, $_).ToArgb() } } | Select-Object -Unique).Count
 Check 'file-has-an-icon' ($colours -gt 8) "colours=$colours"
 
+# Nobody has ever used the browser on these computers, and its own welcome would cover everything.
+foreach ($k in 'Microsoft\Edge', 'Google\Chrome') {
+  New-Item -Force "HKLM:\SOFTWARE\Policies\$k" | Out-Null
+  Set-ItemProperty "HKLM:\SOFTWARE\Policies\$k" HideFirstRunExperience 1 -Type DWord
+}
 $down = "$env:USERPROFILE\Downloads"; New-Item -Force -ItemType Directory $down | Out-Null
 Copy-Item $Exe "$down\Hitchhound.exe"
 Set-Content "$down\Hitchhound.exe" -Stream Zone.Identifier "[ZoneTransfer]`r`nZoneId=3`r`nHostUrl=https://github.com/mxuende/hitchhound/releases"
@@ -133,7 +139,7 @@ Say 'STEP a program freezes for 3 s'
 $before = [U]::All()
 $f = Start-Process $Freeze -ArgumentList '--ms', '3000', '--count', '1', '--input' -PassThru
 $t = Get-Date; $note = $null
-while (((Get-Date) - $t).TotalSeconds -lt 40 -and !$note) { $note = News $before | Where-Object { $_ -match 'Hitchhound' -and $_ -notmatch $page } | Select-Object -First 1; Start-Sleep -Milliseconds 200 }
+while (((Get-Date) - $t).TotalSeconds -lt 40 -and !$note) { $note = News $before | Where-Object { $_ -match '\|Hitchhound[^|\\]*\|' -or ($_ -match '\|[^|]*Note[^|]*\|') } | Select-Object -First 1; Start-Sleep -Milliseconds 200 }
 Start-Sleep 1; Picture 'note'
 Say ("STEP the note after {0:0.0} s: {1}: {2}" -f ((Get-Date) - $t).TotalSeconds, $note, $(if ($note) { Words ([IntPtr][int64]($note -split '\|')[0]) }))
 $data = "$env:ProgramFiles\Hitchhound\data\$sid"
@@ -153,7 +159,7 @@ $r = Walk 'older' "$down\Hitchhound.exe"
 $now = (Get-Item $installed).VersionInfo.ProductVersion
 Check 'older-file-asks-nothing' (!$r.box -and $r.page -and $now -eq '0.2.0') "installed=$now question=$($r.box)"
 
-[void][U]::PostMessageW((Ours), 16, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 5 # as Quit in the menu does
+Quit
 Check 'quit' (!(Get-Process hitchhound -ErrorAction SilentlyContinue)) "still running: $(@(Get-Process hitchhound -ErrorAction SilentlyContinue).Count)"
 $r = Walk 'start-menu' $lnk
 Check 'started-from-the-start-menu' ($r.page -and !$r.box -and (Get-Process hitchhound -ErrorAction SilentlyContinue)) "question=$($r.box) seconds=$([int]$r.s)"
@@ -180,6 +186,7 @@ $word = ConvertTo-SecureString ('Aa1!' + [Guid]::NewGuid()) -AsPlainText -Force
 New-Item -Force -ItemType Directory C:\walk | Out-Null; Copy-Item $Exe C:\walk\Hitchhound.exe; icacls C:\walk /grant '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
 foreach ($who in 'walkguest', 'walksecond') { New-LocalUser $who -Password $word | Out-Null; Add-LocalGroupMember -SID S-1-5-32-545 -Member $who -ErrorAction SilentlyContinue }
 Add-LocalGroupMember -SID S-1-5-32-544 -Member walksecond
+Quit # or he would be shown the page of the one that is running on the same screen
 $before = [U]::All()
 $p = Start-Process C:\walk\Hitchhound.exe -Credential (New-Object pscredential 'walkguest', $word) -WorkingDirectory C:\walk -PassThru
 $w = Await $before '#32770' 20; Start-Sleep 1; Picture 'no-rights'
@@ -189,10 +196,39 @@ if ($w) { [void](Click $w.h '^OK$') }
 Start-Sleep 1; if (!$p.HasExited) { Stop-Process $p -Force }
 
 $mine = Tasks
-$p = Start-Process C:\walk\Hitchhound.exe -ArgumentList install -Credential (New-Object pscredential 'walksecond', $word) -WorkingDirectory C:\walk -PassThru
-[void]$p.WaitForExit(30000); if (!$p.HasExited) { Stop-Process $p -Force }
+$before = [U]::All()
+$p = Start-Process C:\walk\Hitchhound.exe -Credential (New-Object pscredential 'walksecond', $word) -WorkingDirectory C:\walk -PassThru
+$w = Await $before '#32770' 20
+if ($w) { Start-Sleep 1; Picture 'second-user'; Say "the second user is asked: $(Words $w.h)"; [void](Click $w.h '^OK$') }
+Start-Sleep 20; Picture 'second-user-after'
+Say "windows then: $((News $before) -join ' ;; ')" # his task cannot start here, because he is not logged in: only that it is there counts
+Get-Process hitchhound -ErrorAction SilentlyContinue | Stop-Process -Force
 $both = Tasks
 Check 'second-user-keeps-his-own' ($mine.Count -eq 1 -and $both.Count -eq 2) "before=$($mine.Count) after=$($both.Count)"
 Remove 'remove-for-all-users'
+
+# Two users at one computer. Another user takes the screen: our recording must end, and begin again when we have it back.
+function Recording { @(logman query -ets | Where-Object { $_ -match 'Hitchhound Recorder' }).Count }
+function As-System($name, $program, $arguments) {
+  Register-ScheduledTask -Force -TaskName $name -User 'SYSTEM' -RunLevel Highest -Action (New-ScheduledTaskAction -Execute $program -Argument $arguments) | Out-Null
+  Start-ScheduledTask $name
+}
+$r = Walk 'for-two-users' "$down\Hitchhound.exe"; Start-Sleep 3; $with = Recording
+$my = (Get-Process -Id $PID).SessionId
+tsdiscon $my; Start-Sleep 4; $gone = Recording
+As-System 'walk back' "$env:WINDIR\System32\tscon.exe" "$my /dest:console"; Start-Sleep 6; $back = Recording
+Check 'another-user-takes-the-screen' ($with -eq 1 -and $gone -eq 0 -and $back -eq 1) "recordings: before=$with meanwhile=$gone afterwards=$back"
+Quit
+# Two users with a screen each, as on a server: the second program must not make the first one deaf.
+$one = Start-Process $Exe -ArgumentList 'watch', '--log', 'C:\walk\one.jsonl', '--detector', 'win32k', '--seconds', '50', '--always' -PassThru -WindowStyle Hidden
+Start-Sleep 6
+As-System 'walk two' 'C:\walk\Hitchhound.exe' 'watch --log C:\walk\two.jsonl --seconds 40 --always'
+Start-Sleep 14
+$f = Start-Process $Freeze -ArgumentList '--ms', '1500', '--count', '3', '--every', '5000', '--input' -PassThru
+[void]$one.WaitForExit(60000); Start-Sleep 2; Stop-Process $f -Force -ErrorAction SilentlyContinue
+$heard = @(Get-Content C:\walk\one.jsonl | Where-Object { $_ -match '"by":"win32k"' }).Count
+Check 'two-screens-at-once' ($heard -ge 2 -and (Test-Path C:\walk\two.jsonl)) "heard by the first one=$heard of 3; second one ran=$(Test-Path C:\walk\two.jsonl)"
+Get-Content C:\walk\one.jsonl | Select-Object -Last 6 | ForEach-Object { Say "one: $($_.Substring(0, [Math]::Min(300, $_.Length)))" }
+Remove 'remove-at-the-end'
 Write-Host "WALK $($script:bad) of the checks failed"
 exit [Math]::Min($script:bad, 1)

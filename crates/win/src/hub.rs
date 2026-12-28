@@ -103,6 +103,8 @@ struct Shared {
     /// Time to ask the window in front.
     ask: Handle,
     paused: AtomicBool,
+    /// Another user has the screen. His own program records then: Windows has room for few recordings, and ours have one name.
+    switched: AtomicBool,
     busy: AtomicBool,
     /// awake_clock_ms at the last resume from sleep, 0 = never.
     resumed: AtomicU64,
@@ -166,6 +168,11 @@ impl Sessions {
     /// Other tools can end our sessions. Starts again what is missing; says what that was.
     fn revive(&mut self, cfg: &Cfg) -> Result<[bool; 2], String> {
         let gone = [etw::stats(&cfg.sessions[0]).is_none(), cfg.win32k && etw::stats(&cfg.sessions[1]).is_none()];
+        // Two users with a screen each, on a server: the program that came later has put its own reports in the place of ours.
+        // Ending those would begin a fight without end, so we read along.
+        if !gone[1] && self.reader.as_ref().is_some_and(|r| r.is_finished()) {
+            self.reader = Some(etw::listen(&cfg.sessions[1])?);
+        }
         if gone[0] {
             let new = Session::recorder(&cfg.sessions[0], cfg.ring)?;
             // Dropping the old one would end the new one: they have the same name.
@@ -195,6 +202,7 @@ impl Hub {
             bell: new_event(),
             ask: new_event(),
             paused: AtomicBool::new(false),
+            switched: AtomicBool::new(false),
             busy: AtomicBool::new(false),
             pace: AtomicU64::new(0),
             resumed: AtomicU64::new(0),
@@ -237,6 +245,11 @@ impl Hub {
     }
     pub fn pause(&self, on: bool) {
         self.s.paused.store(on, Relaxed);
+        unsafe { SetEvent(self.s.wake.0) };
+    }
+    /// The screen now belongs to another user, or is ours again.
+    pub fn switched(&self, away: bool) {
+        self.s.switched.store(away, Relaxed);
         unsafe { SetEvent(self.s.wake.0) };
     }
     /// A test gives back the room it kept. The installed program keeps it, the disk may be full at the next start.
@@ -339,7 +352,7 @@ struct Watch {
     /// The thread that hangs right now and since when.
     hung: Option<(u32, u64)>,
     /// What Windows had lost when we last looked.
-    lost: u64,
+    lost: Losses,
     /// When we last made sure that both sessions still run.
     checked: Option<u64>,
 }
@@ -349,7 +362,7 @@ impl Watch {
         let mut limits = Limits::default();
         limits.off = hub.cfg.no_limit;
         let closer = sessions.as_ref().and_then(|_| closer(&hub.cfg));
-        Watch { hub, hwnd, closer, looking: 0, gave: None, sessions, state: State::Away, last: 0, beats: 0, fronts: vec![], asked: 0, done: vec![], waiting: vec![], limits, second: None, notes: vec![], free: VecDeque::new(), note_us: 0, hung: None, lost: 0, checked: None }
+        Watch { hub, hwnd, closer, looking: 0, gave: None, sessions, state: State::Away, last: 0, beats: 0, fronts: vec![], asked: 0, done: vec![], waiting: vec![], limits, second: None, notes: vec![], free: VecDeque::new(), note_us: 0, hung: None, lost: Losses::default(), checked: None }
     }
 
     fn run(mut self) {
@@ -412,14 +425,14 @@ impl Watch {
     }
 
     fn follow_pause(&mut self) {
-        match (self.hub.paused(), self.sessions.is_some()) {
+        match (self.hub.paused() || self.hub.s.switched.load(Relaxed), self.sessions.is_some()) {
             (true, true) => {
                 (self.closer, self.looking) = (None, 0);
                 self.sessions = None;
             }
             (false, false) => match Sessions::start(&self.hub.cfg) {
                 Ok(s) => {
-                    (self.sessions, self.lost) = (Some(s), 0);
+                    (self.sessions, self.lost) = (Some(s), Losses::default());
                     if self.closer.is_none() {
                         self.closer = closer(&self.hub.cfg);
                     }
@@ -442,7 +455,7 @@ impl Watch {
             Ok([false, false]) => return,
             Ok([rec, delays]) => {
                 if rec {
-                    self.lost = 0;
+                    self.lost = Losses::default();
                 }
                 if let (true, Some(d)) = (delays, &s.delays) {
                     d.flush_every(if self.state == State::Away { etw::AWAY_FLUSH_S } else { 1 });
@@ -704,6 +717,9 @@ impl Watch {
                 if let Some(before) = self.gave.take() {
                     self.hub.s.room.take_back(before);
                 }
+                if let Some(s) = etw::stats(&self.hub.cfg.sessions[0]) {
+                    self.lost.failed(qpc(), s.unwritten);
+                }
                 return unexplained(&self.hub, self.hwnd, &found, &e);
             }
         };
@@ -718,7 +734,8 @@ impl Watch {
         QUEUE.lock().unwrap_or_else(|e| e.into_inner()).extend(later);
         let new = self.felt_ones(new);
         self.wait(queue(&mut found, new));
-        let lost = [std::mem::replace(&mut self.lost, stats.lost), stats.lost];
+        let first = found.iter().map(|f| f.from).min().unwrap_or(0);
+        let lost = self.lost.saved(first, stats.lost, stats.unwritten);
         let (hub, hwnd, copy) = (self.hub.clone(), self.hwnd, found.clone());
         let gave = self.gave.take();
         let closer = self.closer.as_ref().map(Arc::downgrade); // it ends with the watch, not with a look

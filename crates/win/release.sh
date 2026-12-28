@@ -29,5 +29,8 @@ export CARGO_ENCODED_RUSTFLAGS="-Ctarget-feature=+crt-static"$'\x1f'"--remap-pat
 cargo +$rust build --release --locked --target $target -p lagcam-win --bin lagcam
 cp "${CARGO_TARGET_DIR:-target}/$target/release/lagcam.exe" "$out/hitchhound-$kind.exe"
 if grep -qaF -e 'C:\Users' -e "$home" -e "$tree" "$out/hitchhound-$kind.exe"; then echo "a folder of this computer is in the file"; exit 1; fi
+needs=$(dumpbin.exe //nologo //dependents "$(cygpath -w "$out/hitchhound-$kind.exe")" | tr -d '\r' | grep -ioE '[a-z0-9_-]+\.(dll|drv)' | tr 'A-Z' 'a-z' | grep -v '^hitchhound' | sort -u | tr '\n' ' ')
+echo "libraries it needs: $needs"
+case "$needs" in *vcruntime*|*msvcp*|*ucrtbase*|*api-ms-win-crt*|'') echo "needs a runtime that a fresh Windows may not have"; exit 1;; esac
 echo "$(cargo +$rust -V), linker $(link.exe //? 2>&1 | grep -om1 'Version [0-9.]*'), tools $VCToolsVersion, Windows SDK ${WindowsSDKVersion:-?}"
 cd "$out" && sha256sum hitchhound-*.exe | tee SHA256SUMS.txt

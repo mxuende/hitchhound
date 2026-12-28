@@ -86,7 +86,10 @@ pub struct Stats {
     pub buffers: u32,
     pub buffer_kb: u32,
     pub written: u32,
+    /// Everything together, as the file counts it.
     pub lost: u64,
+    /// Of these: buffers that could not be written into a file.
+    pub unwritten: u64,
 }
 
 /// None = no such session.
@@ -94,7 +97,7 @@ pub fn stats(name: &str) -> Option<Stats> {
     let mut x = props();
     let rc = control(name, &mut x, EVENT_TRACE_CONTROL_QUERY);
     let p = &x.p;
-    (rc == 0).then_some(Stats { buffers: p.NumberOfBuffers, buffer_kb: p.BufferSize, written: p.BuffersWritten, lost: p.EventsLost as u64 })
+    (rc == 0).then_some(Stats { buffers: p.NumberOfBuffers, buffer_kb: p.BufferSize, written: p.BuffersWritten, lost: p.EventsLost as u64 + p.LogBuffersLost as u64 + p.RealTimeBuffersLost as u64, unwritten: p.LogBuffersLost as u64 })
 }
 
 /// Stops when dropped. A session outlives its process, so the panic hook and the next start clean up too.

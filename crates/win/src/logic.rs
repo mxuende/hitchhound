@@ -283,6 +283,33 @@ pub enum No {
     Never(&'static str),
 }
 
+/// What Windows has lost of our recording. It counts from the start of the recording, which may be weeks ago; one bad moment
+/// must not make us unsure for ever.
+#[derive(Debug, Default)]
+pub struct Losses {
+    all: u64,
+    unwritten: u64,
+    failed: Option<(u64, u64)>,
+}
+
+impl Losses {
+    /// Saving failed at `at`, because the disk was full. What could not be written then is still in the ring: it is missing in that
+    /// file, not in the next. All else that was lost until now still counts at the next look.
+    pub fn failed(&mut self, at: u64, unwritten: u64) {
+        let before = self.failed.map_or(0, |f| f.1);
+        self.failed = Some((at, before + unwritten.saturating_sub(self.unwritten)));
+        self.unwritten = unwritten;
+    }
+
+    /// A recording is saved: what was lost before the time that matters, and what is lost now. `first`: the beginning of the first
+    /// freeze. If it began before a save failed, we do not rely on what that left in the ring.
+    pub fn saved(&mut self, first: u64, all: u64, unwritten: u64) -> [u64; 2] {
+        let forgiven = self.failed.take().map_or(0, |(at, n)| if first >= at { n } else { 0 });
+        self.unwritten = unwritten;
+        [std::mem::replace(&mut self.all, all) + forgiven, all]
+    }
+}
+
 /// Freezes that wait for a look, the longest sixteen. One look explains all of them. Returns those there is no room for.
 pub fn queue(waiting: &mut Vec<Found>, new: Vec<Found>) -> Vec<Found> {
     waiting.extend(new);
@@ -721,6 +748,22 @@ mod tests {
     }
     fn verdict(ms: u64, sure: Sure) -> Verdict {
         Verdict { culprit: Culprit::Program { name: "A \"b\".exe".into(), pid: 7 }, how: How::HeldLock, sure, chain: vec![], shares: vec![], took: ms * 1_000_000 }
+    }
+
+    #[test]
+    fn a_save_that_failed_does_not_make_us_unsure_for_ever() {
+        let mut l = Losses::default();
+        assert_eq!(l.saved(10, 0, 0), [0, 0]);
+        l.failed(100, 2);
+        assert_eq!(l.saved(150, 2, 2), [2, 2], "the disk has room again");
+        assert_eq!(l.saved(250, 2, 2), [2, 2]);
+        l.failed(300, 3);
+        l.failed(310, 5);
+        assert_eq!(l.saved(305, 5, 5), [2, 5], "this freeze began before a save that failed");
+        assert_eq!(l.saved(400, 5, 5), [5, 5]);
+        l.failed(500, 6);
+        assert_eq!(l.saved(600, 10, 6), [6, 10], "four events were lost as well, and they count");
+        assert_eq!(l.saved(700, 11, 7), [10, 11], "a buffer that is missing in this very file counts");
     }
 
     #[test]

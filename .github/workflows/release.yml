@@ -51,8 +51,6 @@ jobs:
           $f = Get-Item out/hitchhound-${{ matrix.kind }}.exe
           $f.VersionInfo | Format-List FileDescription, ProductName, ProductVersion, FileVersion, CompanyName, LegalCopyright, OriginalFilename
           "size: $($f.Length)"
-          $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($f))
-          if ($text -match '(?i)vcruntime|msvcp|ucrtbase|api-ms-win-crt') { throw 'needs a runtime that a fresh Windows may not have' }
           if ($f.Length -gt 3MB) { throw 'larger than 3 MB' }
           & $f check | Select-Object -First 20
           if ($LASTEXITCODE) { throw "its own check fails: $LASTEXITCODE" }

@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -343,6 +344,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_TRAY if l as u32 == WM_LBUTTONUP => open_page(""),
         WM_FRESH => fresh(hwnd),
         WM_CHOICE => chosen(),
+        WM_WTSSESSION_CHANGE => {
+            match w as u32 {
+                WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => drop(with(|a| a.hub.switched(false))),
+                WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => drop(with(|a| a.hub.switched(true))),
+                _ => {}
+            }
+        }
         // Windows does not wait for us after this message, so stop recording inside it.
         WM_ENDSESSION if w != 0 => {
             with(|a| a.hub.quit()); // first, or it would notice the end and start again
@@ -384,6 +392,7 @@ pub fn run(cfg: Cfg) -> Result<(), String> {
     for m in [show, taskbar, WM_TRAY] {
         unsafe { ChangeWindowMessageFilterEx(hwnd, m, MSGFLT_ALLOW, null_mut()) };
     }
+    unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) };
     // First the recording: the icon needs an answer from Explorer, and Explorer may be the one that hangs.
     let running = hub.run(hwnd);
     with(|a| a.broken = running.is_err());
