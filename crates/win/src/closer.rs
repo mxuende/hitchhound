@@ -5,7 +5,7 @@ use crate::etw::{self, control, props};
 use crate::setup::Folder;
 use crate::sys::*;
 use lagcam_core::model::{Kind, Off, PartOf, Pid, Refused, Tid, Trace};
-use lagcam_etl::{refusals, strangers, whose, Facts, Held, Inside, Loaded, Proof, Recording};
+use lagcam_etl::{refusals, strangers, swap_files, whose, Facts, Held, Inside, Loaded, Proof, Recording};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::io::{Read, Write};
@@ -76,6 +76,8 @@ struct State {
     over: bool,
     /// The last few, newest at the end.
     looks: Vec<Look>,
+    /// The files Windows swaps memory to, once we know them: they stay the same until the computer is switched off.
+    swap: Vec<(u64, String)>,
 }
 
 struct Shared {
@@ -181,7 +183,7 @@ impl Closer {
     pub fn hand_over(&self, etl: &str, most: Duration) {
         let s = self.0.state();
         let (s, _) = self.0.bell.wait_timeout_while(s, most, |s| s.over && s.busy > 0).unwrap_or_else(|e| e.into_inner());
-        let mut text = String::new();
+        let mut text: String = s.swap.iter().map(|f| format!("swap\t{}\t{}\n", f.0, f.1)).collect();
         for l in &s.looks {
             text += &format!("look\t{}\t{}\t{}\t{}\nnote\t{}\n", l.pid, l.tid, l.inside.at, l.exe, l.note.trim_end_matches("; "));
             l.inside.loaded.iter().for_each(|f| text += &format!("file\t{}\t{}\t{}\n", f.from, f.to, f.file));
@@ -569,10 +571,15 @@ fn with_letter(path: &str, letters: &[(String, String)]) -> String {
 struct Opens<'a>(&'a str);
 
 impl<'a> Opens<'a> {
-    fn start(name: &'a str, file: &str) -> Result<Opens<'a>, String> {
+    /// `names`: also which file has which key. Some Windows tell all of them at the end (0.05 s more), others each one when it
+    /// is used for the first time; when memory is short, that is the swap file.
+    fn start(name: &'a str, file: &str, names: bool) -> Result<Opens<'a>, String> {
         let mut x = props();
         x.p.LogFileMode = EVENT_TRACE_FILE_MODE_SEQUENTIAL | EVENT_TRACE_SYSTEM_LOGGER_MODE | EVENT_TRACE_STOP_ON_HYBRID_SHUTDOWN;
         x.p.EnableFlags = EVENT_TRACE_FLAG_FILE_IO | EVENT_TRACE_FLAG_FILE_IO_INIT;
+        if names {
+            x.p.EnableFlags |= EVENT_TRACE_FLAG_DISK_IO | EVENT_TRACE_FLAG_DISK_FILE_IO;
+        }
         (x.p.BufferSize, x.p.MinimumBuffers, x.p.MaximumBuffers, x.p.MaximumFileSize) = (64, 16, 64, FILES_MB);
         x.p.LogFileNameOffset = std::mem::offset_of!(etw::Props, file) as u32;
         x.file.iter_mut().zip(wide(file)).for_each(|(to, c)| *to = c);
@@ -599,7 +606,8 @@ fn files(s: &Shared, pid: Pid, tid: Tid, began: Instant) -> Result<(), String> {
     if free_bytes(&file).is_some_and(|b| b < 4 * ((FILES_MB as u64) << 20)) {
         return Err("the system disk is nearly full".into());
     }
-    let opens = Opens::start(&s.names[FILES], &file)?;
+    let named = !s.state().swap.is_empty();
+    let opens = Opens::start(&s.names[FILES], &file, !named)?;
     s.note(began, "files on");
     let letters = letters();
     let mut held = Held::default();
@@ -625,8 +633,13 @@ fn files(s: &Shared, pid: Pid, tid: Tid, began: Instant) -> Result<(), String> {
         }
     }
     drop(opens); // or the folder cannot go
-    drop(folder);
     s.note(began, "files off");
+    if !named {
+        let swap = std::fs::read(&file).map(|b| swap_files(&b)).unwrap_or_default();
+        s.note(began, &format!("{} swap files known", swap.len()));
+        s.state().swap = swap;
+    }
+    drop(folder);
     Ok(())
 }
 
@@ -665,11 +678,22 @@ fn beside(etl: &str) -> String {
     format!("{}\\closer.txt", etl.rsplit_once('\\').map_or(".", |p| p.0))
 }
 
+/// The files Windows swaps memory to, by their key, if a closer look has learned them: for `Known::files`, before the recording
+/// `etl` is read. Only then can a page out of them be told from others.
+pub fn swapped_to(etl: &str) -> Vec<(u64, String)> {
+    let text = std::fs::read_to_string(beside(etl)).unwrap_or_default();
+    let lines = text.lines().filter_map(|l| l.strip_prefix("swap\t")?.split_once('\t'));
+    lines.filter_map(|(key, name)| Some((key.parse().ok()?, name.to_string()))).collect()
+}
+
 /// Puts what a closer look has seen into the recording `r`, read from `bytes`. Does nothing if there was none.
 /// Says for the log what was done, and how long it took.
 pub fn fill(r: &mut Recording, bytes: &[u8], etl: &str) -> String {
     let began = Instant::now();
-    let Ok(text) = std::fs::read_to_string(beside(etl)) else { return String::new() };
+    let text = std::fs::read_to_string(beside(etl)).unwrap_or_default();
+    if !text.contains("look\t") {
+        return String::new();
+    }
     let mut notes = String::new();
     let mut programs: Vec<(Inside, &str)> = vec![];
     for look in text.split("look\t").skip(1) {

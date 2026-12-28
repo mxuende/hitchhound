@@ -138,7 +138,7 @@ impl<'a> Data<'a> {
 }
 
 /// UTF-16 up to the terminator or the end.
-fn wide_text(b: &[u8]) -> String {
+pub(crate) fn wide_text(b: &[u8]) -> String {
     let units = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0);
     char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect()
 }

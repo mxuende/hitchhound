@@ -15,6 +15,7 @@ fn main() {
 
 #[cfg(windows)]
 mod real {
+    use lagcam_core::model::{Kind, Off, Waker};
     use std::collections::{BTreeMap, HashMap, HashSet};
     use std::io::{BufRead, BufReader, Write};
     use std::os::windows::io::AsRawHandle;
@@ -363,8 +364,11 @@ mod real {
         let healthy = ["own, large files", "programs start", "own", "mapped", "copied"].map(|w| (0..rounds).map(move |r| (r, w)));
         for (round, what) in healthy.into_iter().flatten().chain((0..rounds).map(|r| (r, "own, by eating"))) {
             {
-                memory_list(3);
-                memory_list(4);
+                // A healthy computer throws nothing away.
+                if !matches!(what, "own, large files" | "programs start") {
+                    memory_list(3);
+                    memory_list(4);
+                }
                 let mut victim = (what != "programs start").then(|| Other::new(what));
                 let [tid, base, len] = victim.as_mut().map(|v| v.hears()).unwrap_or_default().map(|w| w.parse::<u64>().unwrap_or(0));
                 let mut eater = None;
@@ -378,7 +382,7 @@ mod real {
                     }
                     None => String::new(),
                 };
-                let rc = start(PAGES, "pages.etl", 1 | 2 | 0x100 | 0x200 | 0x2000 | 0x1000_0000);
+                let rc = start(PAGES, "pages.etl", 1 | 2 | 0x10 | 0x800 | 0x100 | 0x200 | 0x2000 | 0x1000_0000);
                 let took = match &mut victim {
                     Some(v) => v.does("back")[0].clone(),
                     None => {
@@ -423,6 +427,38 @@ mod real {
                 let kb = mine.iter().map(|f| f.bytes as u64).sum::<u64>() >> 10;
                 let of_swap: u32 = reads.iter().filter(|r| now.get(r.0).is_some_and(|n| is_swap(n))).map(|r| r.1).sum();
                 println!("    {took} ms, {kb} KB of {} read in; everybody else {elsewhere:?}; reads of the disk {} of them of the swap file {of_swap}; {away}; start {rc} stop {end} lost {lost}", len >> 10, reads.values().sum::<u32>());
+                // Who else fetched pages out of the swap file, and who ended the long waits of our program?
+                let Ok(r) = lagcam_etl::read(&std::fs::read("pages.etl").unwrap_or_default()) else { continue };
+                let program = |tid: u32| {
+                    let pid = r.threads.get(&tid).map_or(0, |t| t.pid);
+                    r.processes.get(&pid).map_or(format!("program {pid}"), |p| p.name.clone())
+                };
+                let mut who: BTreeMap<String, u32> = BTreeMap::new();
+                faults.iter().filter(|f| now.get(&f.key).is_some_and(|n| is_swap(n))).for_each(|f| *who.entry(program(f.tid)).or_default() += 1);
+                let mut who: Vec<_> = who.into_iter().collect();
+                who.sort_by_key(|w| std::cmp::Reverse(w.1));
+                let (mut off, mut by, mut waits) = (None, String::new(), BTreeMap::<String, (u32, u64)>::new());
+                for e in &r.events {
+                    match e.kind {
+                        Kind::Switch { prev, off: Off::Wait(why), .. } if prev as u64 == tid => (off, by) = (Some((e.t, why)), "nobody seen".into()),
+                        Kind::Wake { target, by: b, .. } if target as u64 == tid => {
+                            by = match b {
+                                Waker::Thread(t) => program(t),
+                                other => format!("{other:?}").split('(').next().unwrap_or("").to_string(),
+                            }
+                        }
+                        Kind::Switch { next, .. } if next as u64 == tid => {
+                            if let Some((t, why)) = off.take() {
+                                let w = waits.entry(format!("{why:?} ended by {by}")).or_default();
+                                *w = (w.0 + 1, w.1 + e.t - t);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let mut waits: Vec<_> = waits.into_iter().map(|w| (w.0, w.1 .0, w.1 .1 / 1_000_000)).collect();
+                waits.sort_by_key(|w| std::cmp::Reverse(w.2));
+                println!("    out of the swap file by {:?}; its waits, how many, ms: {:?}", &who[..who.len().min(5)], &waits[..waits.len().min(4)]);
                 let mut keys: BTreeMap<u64, u32> = BTreeMap::new();
                 mine.iter().for_each(|f| *keys.entry(f.key).or_default() += 1);
                 println!("    asked again: {asked} swap files; told in the recording itself {told:x?}; keys of its pages {:x?}", keys.iter().take(3).collect::<Vec<_>>());

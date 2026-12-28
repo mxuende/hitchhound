@@ -443,6 +443,26 @@ fn file_names() {
     }
 }
 
+#[test]
+fn which_files_are_swapped_to() {
+    let mut e = etl(true);
+    e.buf(0, |b| {
+        b.file(2000, 32, 0xf1, r"\Device\HarddiskVolume3\PageFile.sys"); // at the first use
+        b.file(2001, 36, 0xf2, r"\Device\HarddiskVolume4\swapfile.sys"); // from the list at the end
+        b.file(2002, 36, 0xf3, r"\Device\HarddiskVolume3\old\pagefile.sys");
+        b.file(2003, 36, 0xf4, r"\Device\HarddiskVolume3\mypagefile.sys");
+        b.file(2004, 0, 0xf5, r"\Device\HarddiskVolume5\pagefile.sys");
+        b.file(2005, 35, 0xf5, r"\Device\HarddiskVolume5\pagefile.sys"); // closed
+        b.file(2006, 36, 0xf6, r"\Device\HarddiskVolume6\pagefile.sys");
+        b.file(2007, 32, 0xf6, r"\Device\HarddiskVolume6\new.txt"); // the key belongs to another one now
+        b.file(2008, 36, 0xf1, r"\Device\HarddiskVolume3\PageFile.sys"); // told twice
+    });
+    let mut all = lagcam_etl::swap_files(&e.bytes());
+    all.sort();
+    assert_eq!(all, [(0xf1, r"\Device\HarddiskVolume3\PageFile.sys".to_string()), (0xf2, r"\Device\HarddiskVolume4\swapfile.sys".to_string())]);
+    assert_eq!(lagcam_etl::swap_files(b"no recording"), []);
+}
+
 /// The recording has no names, but somebody has asked before which file is the swap file.
 #[test]
 fn files_known_before() {

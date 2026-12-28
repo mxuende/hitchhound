@@ -125,6 +125,29 @@ pub fn raw(bytes: &[u8], mut f: impl FnMut(Raw<'_>)) -> Result<(), Error> {
     Ok(())
 }
 
+/// The files Windows swaps memory to, by their key: for `Known::files`. From a recording with file names. The key stays the
+/// same until the computer is switched off.
+///
+/// "swapfile.sys" is another one than "pagefile.sys": apps from the store are put there even if memory is not short.
+pub fn swap_files(bytes: &[u8]) -> Vec<(u64, String)> {
+    let mut all: Vec<(u64, String)> = vec![];
+    let _ = raw(bytes, |e| {
+        let Some(key) = e.data.get(..8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes) else { return };
+        if !matches!(e.hook, 0x0400 | 0x0420 | 0x0423 | 0x0424) {
+            return;
+        }
+        all.retain(|f| f.0 != key);
+        let name = kernel::wide_text(&e.data[8..]);
+        // At the top of a disk: \Device\HarddiskVolume3\pagefile.sys. A copy in some folder is a file like any other.
+        let parts: Vec<&str> = name.split('\\').collect();
+        let swap = parts.len() == 4 && parts[0].is_empty() && ["pagefile.sys", "swapfile.sys"].iter().any(|s| s.eq_ignore_ascii_case(parts[3]));
+        if swap && e.hook != 0x0423 {
+            all.push((key, name));
+        }
+    });
+    all
+}
+
 /// Two years. A later time can only be damage; whoever adds up times must not overflow because of it.
 const LATEST: Ns = 1 << 56;
 
