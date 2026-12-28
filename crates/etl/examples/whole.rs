@@ -103,7 +103,7 @@ mod windows {
         fn SetCursorPos(x: i32, y: i32) -> i32;
         fn SetWindowPos(h: isize, after: isize, x: i32, y: i32, w: i32, height: i32, flags: u32) -> i32;
         fn SetForegroundWindow(h: isize) -> i32;
-        fn keybd_event(key: u8, scan: u8, flags: u32, extra: usize);
+        fn PeekMessageW(msg: *mut [u64; 6], window: isize, first: u32, last: u32, remove: u32) -> i32;
         fn GetForegroundWindow() -> isize;
         fn GetWindowThreadProcessId(h: isize, pid: *mut u32) -> u32;
         fn AttachThreadInput(one: u32, other: u32, on: i32) -> i32;
@@ -165,34 +165,36 @@ mod windows {
         unsafe { SendInput(1, &m, size_of::<Mouse>() as i32) };
     }
 
-    /// Windows lets only the one that made the last input change the window in front; Alt helps where that is not enough.
-    /// Windows 11 sometimes shows a window of its own ("Microsoft account") that keeps the front until somebody clicks elsewhere.
+    /// Windows lets only the one that made the last input change the window in front, and Windows 11 sometimes shows a window of
+    /// its own ("Microsoft account") that does not give way. So: a click on our own window, above all others, read by the
+    /// thread of the window; then as one input queue with the one in front. (Found out by exam/rough.)
     fn to_front(h: isize) {
-        unsafe {
-            nudge(0);
-            SetForegroundWindow(h);
-            if GetForegroundWindow() != h {
-                // above all others, without moving it (1 | 2) but shown (0x40); then a click on it
+        for _ in 0..12 {
+            unsafe {
+                let other = GetForegroundWindow();
+                if other == h {
+                    return;
+                }
+                nudge(0);
+                // above all others, without moving it (1 | 2) but shown (0x40)
                 SetWindowPos(h, -1, 0, 0, 0, 0, 0x43);
-                SetCursorPos(360, 260);
+                SetCursorPos(200, 250);
                 for flags in [2, 4] {
                     SendInput(1, &Mouse { kind: 0, x: 0, y: 0, data: 0, flags, time: 0, extra: 0 }, size_of::<Mouse>() as i32);
                 }
-                Sleep(100);
-            }
-            let other = GetForegroundWindow();
-            if other != h && other != 0 {
-                // As one input queue with the one in front, we may hand the front on.
                 let (me, them) = (GetCurrentThreadId(), GetWindowThreadProcessId(other, std::ptr::null_mut()));
-                AttachThreadInput(me, them, 1);
-                BringWindowToTop(h);
+                if them != 0 && them != me {
+                    AttachThreadInput(me, them, 1);
+                    BringWindowToTop(h);
+                    SetForegroundWindow(h);
+                    AttachThreadInput(me, them, 0);
+                }
                 SetForegroundWindow(h);
-                AttachThreadInput(me, them, 0);
-            }
-            if GetForegroundWindow() != h {
-                keybd_event(0x12, 0, 0, 0);
-                keybd_event(0x12, 0, 2, 0);
-                SetForegroundWindow(h);
+                let mut m = [0; 6];
+                while PeekMessageW(&mut m, 0, 0, 0, 1) != 0 {
+                    DispatchMessageW(&m);
+                }
+                Sleep(60);
             }
         }
     }
@@ -444,23 +446,20 @@ mod windows {
             Frozen { p, window: n[0] as isize, tid: n[1] as u32, pid: n[2] as u32 }
         }
         fn to_front(&self) -> bool {
-            (0..10).any(|i| {
+            (0..4).any(|i| {
                 unsafe { PostMessageW(self.window, 0x8003, 0, 0) };
-                std::thread::sleep(Duration::from_millis(200));
-                if unsafe { GetForegroundWindow() } != self.window {
-                    to_front(self.window);
+                let there = || unsafe { GetForegroundWindow() } == self.window;
+                let until = Instant::now() + Duration::from_millis(1500);
+                while !there() && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(50));
                 }
-                std::thread::sleep(Duration::from_millis(100));
-                // Windows' own full screen window goes only if somebody puts it away.
-                let other = unsafe { GetForegroundWindow() };
-                if other != self.window && other != 0 && i > 0 {
-                    println!("puts away: {}", front());
-                    unsafe { ShowWindowAsync(other, 6) };
-                    std::thread::sleep(Duration::from_millis(500));
-                    to_front(self.window);
-                    std::thread::sleep(Duration::from_millis(100));
+                if !there() {
+                    println!("{} is in front{}", front(), if i > 0 { ", puts it away" } else { "" });
+                    if i > 0 {
+                        unsafe { ShowWindowAsync(GetForegroundWindow(), 6) };
+                    }
                 }
-                unsafe { GetForegroundWindow() == self.window }
+                there()
             })
         }
     }
@@ -686,7 +685,7 @@ mod windows {
                     println!("          A DLL THAT PASSES CALLS ON COULD BE NAMED");
                 }
                 let list = |key: &str| l.split_once(&format!("\"{key}\":")).map_or("", |x| x.1.split(']').next().unwrap_or(""));
-                println!("          {} {} {} {}; {} ms later; chain {}; shares {}; closer: {}", of("culprit"), of("name"), of("how"), of("sure"), value(l, "{", "verdict_after_ms"), list("chain"), list("shares"), of("closer"));
+                println!("          {} {} {} {}; {} ms later; chain {}; shares {}; closer: {} why: {}", of("culprit"), of("name"), of("how"), of("sure"), value(l, "{", "verdict_after_ms"), list("chain"), list("shares"), of("closer"), of("why"));
             }
         }
         println!("\n{:52} right / inside / not sure / missed / WRONG", "");

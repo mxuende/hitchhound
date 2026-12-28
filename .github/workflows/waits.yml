@@ -13,6 +13,9 @@ on:
       job:
         description: waits (who ended a wait), stacks (which DLL holds a program up), locked (who holds a file), closer (both, as built in) or whole (the whole program against all of that)
         default: waits
+      scenes:
+        description: "whole: only these scenes, as numbers with commas between (empty = all)"
+        default: ""
 
 permissions:
   contents: read
@@ -25,6 +28,7 @@ defaults:
 env:
   CARGO_TERM_COLOR: never
   ROUNDS: ${{ inputs.rounds }}
+  SCENES: ${{ inputs.scenes }}
 
 jobs:
   waits:
@@ -216,6 +220,11 @@ jobs:
         timeout-minutes: 6
         run: ./closer.exe scenes 'theirs\stacks.exe' 'C:\planted' $ROUNDS --load 2>&1 | cut -c1-700
 
+      - name: Whose code, some switching
+        if: "!cancelled()"
+        timeout-minutes: 6
+        run: ./closer.exe scenes 'theirs\stacks.exe' 'C:\planted' $ROUNDS --some-switching 2>&1 | cut -c1-700
+
       - name: Locked files
         if: "!cancelled()"
         timeout-minutes: 5
@@ -272,7 +281,7 @@ jobs:
       # No pipe: whatever is still alive at the end would keep it open.
       - name: The whole program
         timeout-minutes: 18
-        run: timeout 1000 ./whole.exe "$PWD/lagcam.exe" 'C:\planted' others $ROUNDS || echo "exit code $?" | tee failed
+        run: timeout 1000 ./whole.exe "$PWD/lagcam.exe" 'C:\planted' others $ROUNDS "$SCENES" || echo "exit code $?" | tee failed
 
       - name: Its log, and what is left of it
         if: "!cancelled()"

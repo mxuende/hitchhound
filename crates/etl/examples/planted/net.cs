@@ -20,6 +20,11 @@ public static class Work
 public class Window : System.Windows.Forms.Form
 {
     [System.Runtime.InteropServices.DllImport("user32")] static extern bool SetForegroundWindow(IntPtr w);
+    [System.Runtime.InteropServices.DllImport("user32")] static extern IntPtr GetForegroundWindow();
+    [System.Runtime.InteropServices.DllImport("user32")] static extern bool BringWindowToTop(IntPtr w);
+    [System.Runtime.InteropServices.DllImport("user32")] static extern bool SetCursorPos(int x, int y);
+    [System.Runtime.InteropServices.DllImport("user32")] static extern int GetWindowThreadProcessId(IntPtr w, IntPtr pid);
+    [System.Runtime.InteropServices.DllImport("user32")] static extern bool AttachThreadInput(int one, int other, bool on);
     [System.Runtime.InteropServices.DllImport("user32")] static extern void mouse_event(uint what, uint x, uint y, uint data, UIntPtr extra);
     [System.Runtime.InteropServices.DllImport("kernel32")] static extern int GetCurrentThreadId();
     [System.Runtime.InteropServices.DllImport("sleeper.dll")] static extern int work(int how, int ms, IntPtr back, IntPtr h);
@@ -42,8 +47,22 @@ public class Window : System.Windows.Forms.Form
     {
         if (m.Msg == 0x8003)
         {
-            mouse_event(1, 0, 0, 0, UIntPtr.Zero);
-            SetForegroundWindow(Handle);
+            // As in whole.rs.
+            for (int i = 0; i < 12 && GetForegroundWindow() != Handle; i++)
+            {
+                TopMost = true;
+                SetCursorPos(200, 250);
+                mouse_event(2, 0, 0, 0, UIntPtr.Zero);
+                mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+                int them = GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero);
+                AttachThreadInput(GetCurrentThreadId(), them, true);
+                BringWindowToTop(Handle);
+                SetForegroundWindow(Handle);
+                AttachThreadInput(GetCurrentThreadId(), them, false);
+                SetForegroundWindow(Handle);
+                System.Windows.Forms.Application.DoEvents();
+                Thread.Sleep(60);
+            }
         }
         // Alt opens no menu.
         if (m.Msg == 0x112 && ((int)m.WParam & 0xfff0) == 0xf100) return;

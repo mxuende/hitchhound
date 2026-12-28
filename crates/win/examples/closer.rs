@@ -1,6 +1,6 @@
 //! Tests `src/closer.rs` on real Windows (administrator) with causes we know. See docs/ETL.md.
 //!
-//! closer scenes <stacks.exe> <folder of the planted DLLs> <rounds> [--load | --switching]
+//! closer scenes <stacks.exe> <folder of the planted DLLs> <rounds> [--load | --switching | --some-switching]
 //! closer files <locked.exe> <rounds>
 //! closer killed <stacks.exe> <folder of the planted DLLs>     what stays when we are killed; what the guard costs
 #![allow(dead_code)]
@@ -59,6 +59,7 @@ mod real {
     use std::collections::HashMap;
     use std::io::{BufRead, BufReader, Lines, Write};
     use std::process::{Child, ChildStdout, Command, Stdio};
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
     use std::time::{Duration, Instant};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
     use windows_sys::Win32::System::ProcessStatus::*;
@@ -237,11 +238,42 @@ mod real {
         }
     }
 
+    /// About 17,000 switches a second: with the samples of the busy processors that is above the limit, without them below.
+    fn some_switching() {
+        static WORK: AtomicU32 = AtomicU32::new(2000);
+        for _ in 0..cpus() / 2 {
+            let (a, b) = (std::sync::Arc::new(new_event()), std::sync::Arc::new(new_event()));
+            for (mine, other) in [(a.clone(), b.clone()), (b, a)] {
+                std::thread::spawn(move || loop {
+                    (0..WORK.load(Relaxed)).for_each(|i| drop(std::hint::black_box(i)));
+                    unsafe { SignalObjectAndWait(other.0, mine.0, 1000, 0) };
+                });
+            }
+        }
+        (0..cpus() / 2).for_each(|_| drop(std::thread::spawn(|| loop { std::hint::black_box(qpc()); })));
+        std::thread::spawn(|| {
+            let mut before = closer::Load::now(&None).switches;
+            for i in 0.. {
+                std::thread::sleep(Duration::from_millis(200));
+                let now = closer::Load::now(&None).switches;
+                let rate = now.wrapping_sub(before) as f64 * 5.0;
+                before = now;
+                let limit = 17_000.0 * (cpus().max(4) as f64 / 4.0);
+                WORK.store((WORK.load(Relaxed) as f64 * (rate / limit).clamp(0.8, 1.25)).clamp(10.0, 1e7) as u32, Relaxed);
+                if i % 50 == 20 {
+                    println!("{rate:.0} switches a second");
+                }
+            }
+        });
+        std::thread::sleep(Duration::from_secs(4));
+    }
+
     fn scenes(exe: &str, folder: &str, rounds: usize, load: &str) {
         let busy = !load.is_empty();
         match load {
             "--load" => (0..cpus()).for_each(|_| drop(std::thread::spawn(|| loop { std::hint::black_box(qpc()); }))),
             "--switching" => switching(),
+            "--some-switching" => some_switching(),
             _ => {}
         }
         std::fs::write("locked.txt", "x").unwrap();

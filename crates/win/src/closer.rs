@@ -25,7 +25,8 @@ use windows_sys::Win32::System::ProcessStatus::{K32GetMappedFileNameW, K32GetPro
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::Shell::CSIDL_WINDOWS;
 
-/// Every stack costs 0.02 to 0.05 ms. With so many switches a second that would be felt, so we do not even begin.
+/// Every stack costs 0.02 to 0.05 ms. With so many a second that would be felt, so we do not even begin. For four processors;
+/// more of them share the cost.
 const TOO_BUSY: u64 = 20_000;
 /// So many stacks at most (0.4 KB each): the ring must still hold the beginning of the freeze.
 const MOST: u64 = 15_000;
@@ -267,6 +268,19 @@ impl On {
         Ok(on)
     }
 
+    /// Only what is wanted comes with a stack from now on, and the rest is as it was before.
+    fn only(&self, what: Want) {
+        let (switch, sample) = ([SWITCH], [SAMPLE]);
+        self.stacks_with(if what == Want::Waits { &switch } else { &sample });
+        if let (Want::Waits, Some(m)) = (what, &self.1) {
+            self.record(m);
+        } else if let Some(m) = &self.1 {
+            let mut m = *m;
+            m[0] |= EVENT_TRACE_FLAG_PROFILE;
+            self.record(&m);
+        }
+    }
+
     /// Which events come with a stack.
     fn stacks_with(&self, events: &[CLASSIC_EVENT_ID]) -> u32 {
         unsafe { TraceSetInformation(self.0, TraceStackTracingInfo, events.as_ptr() as *const c_void, size_of_val(events) as u32) }
@@ -293,17 +307,28 @@ extern "system" {
     fn NtQueryInformationFile(file: HANDLE, status: *mut [usize; 2], to: *mut c_void, size: u32, class: i32) -> i32;
 }
 
+/// Windows cannot write the stacks of a single thread only. But one that waits needs none of the samples, and one that computes
+/// none of the switches: on a busy computer we leave out what does not help.
+#[derive(Clone, Copy, PartialEq)]
+enum Want {
+    Both,
+    Waits,
+    Computing,
+}
+
 /// What makes Windows write stacks: thread switches of the whole computer, and a thousand samples a second for every
 /// processor at work.
 #[derive(Clone, Copy)]
-struct Load {
+pub struct Load {
     at: Instant,
-    switches: u32,
+    pub switches: u32,
     busy_ms: u64,
+    /// So long has the frozen thread computed, in steps of 16 ms.
+    thread_ms: Option<u64>,
 }
 
 impl Load {
-    fn now() -> Load {
+    pub fn now(thread: &Option<Handle>) -> Load {
         // SYSTEM_PERFORMANCE_INFORMATION: the switches so far at 296
         let mut b = [0u32; 256];
         let (mut idle, mut kernel, mut user): (FILETIME, FILETIME, FILETIME) = unsafe { zeroed() };
@@ -312,16 +337,30 @@ impl Load {
             GetSystemTimes(&mut idle, &mut kernel, &mut user);
         }
         let ms = |f: FILETIME| ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) / 10_000;
-        Load { at: Instant::now(), switches: b[74], busy_ms: (ms(kernel) + ms(user)).saturating_sub(ms(idle)) }
+        Load { at: Instant::now(), switches: b[74], busy_ms: (ms(kernel) + ms(user)).saturating_sub(ms(idle)), thread_ms: thread.as_ref().and_then(thread_cpu_ms) }
     }
 
     /// Stacks since then.
-    fn since(&self, then: &Load) -> u64 {
-        self.switches.wrapping_sub(then.switches) as u64 + self.busy_ms.saturating_sub(then.busy_ms)
+    fn since(&self, then: &Load, want: Want) -> u64 {
+        let (switches, samples) = (self.switches.wrapping_sub(then.switches) as u64, self.busy_ms.saturating_sub(then.busy_ms));
+        match want {
+            Want::Both => switches + samples,
+            Want::Waits => switches,
+            Want::Computing => samples,
+        }
     }
 
-    fn too_much(&self, then: &Load) -> bool {
-        self.since(then) * 1000 / (self.at - then.at).as_millis().max(1) as u64 > TOO_BUSY
+    fn too_much(&self, then: &Load, want: Want) -> bool {
+        let limit = TOO_BUSY * std::thread::available_parallelism().map_or(4, |n| n.get() as u64).max(4) / 4;
+        self.since(then, want) * 1000 / (self.at - then.at).as_millis().max(1) as u64 > limit
+    }
+
+    /// What helps with this thread: did it compute most of the time?
+    fn needed(&self, then: &Load) -> Want {
+        match self.thread_ms.zip(then.thread_ms) {
+            Some((now, before)) if 2 * now.saturating_sub(before) > (self.at - then.at).as_millis() as u64 => Want::Computing,
+            _ => Want::Waits,
+        }
     }
 }
 
@@ -333,13 +372,20 @@ fn is_ours(p: &Handle) -> bool {
 
 fn stacks(s: &Shared, pid: Pid, tid: Tid, began: Instant) -> Result<(), String> {
     let Some(p) = open_process(pid, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ).filter(|p| !is_ours(p)) else { return Ok(()) };
-    let mut start = Load::now();
+    let thread = open_thread(tid);
+    let begin = Load::now(&thread);
+    let mut now = begin;
+    let mut want = Want::Both;
     s.protect()?;
     // A burst passes, a computer that is that busy all the time stays so.
     for i in 1.. {
         std::thread::sleep(SETTLE);
-        let before = std::mem::replace(&mut start, Load::now());
-        if !start.too_much(&before) {
+        let before = std::mem::replace(&mut now, Load::now(&thread));
+        if !now.too_much(&before, want) {
+            break;
+        }
+        if i >= 4 && !now.too_much(&begin, now.needed(&begin)) {
+            want = now.needed(&begin);
             break;
         }
         if i == 10 || s.rest(began, Duration::ZERO) {
@@ -348,26 +394,43 @@ fn stacks(s: &Shared, pid: Pid, tid: Tid, began: Instant) -> Result<(), String> 
     }
     s.note(began, "quiet enough");
     let on = On::new(&s.names[RECORDER])?;
-    s.note(began, "stacks on");
+    if want != Want::Both {
+        on.only(want);
+    }
+    s.note(began, ["stacks on", "stacks on, only of waits", "stacks on, only of computing"][want as usize]);
     let first = loaded(&p);
     s.note(began, &format!("{} files in memory", first.len()));
     s.change(|l| {
         l.inside = Inside { pid, tid, at: qpc(), loaded: first, calls: vec![] };
         l.exe = file_of(&p);
     });
-    let mut seen = vec![start];
-    let mut now = start;
+    let mut seen = vec![now];
+    let (mut last, mut written, mut changes) = (now, 0, 0);
     while !s.rest(began, STEP) {
-        now = Load::now();
+        now = Load::now(&thread);
+        written += now.since(&last, want);
+        last = now;
         // Measured over a quarter of a second.
-        if now.since(&start) > MOST || seen.len() >= 5 && now.too_much(&seen[seen.len() - 5]) {
-            s.note(began, "too much is going on");
+        if let Some(before) = seen.len().checked_sub(5).map(|i| seen[i]) {
+            let needed = now.needed(&before);
+            let too_much = now.too_much(&before, want);
+            if (too_much || want != Want::Both) && needed != want && changes < 3 && !now.too_much(&before, needed) {
+                (want, changes, seen) = (needed, changes + 1, vec![]);
+                on.only(want);
+                s.note(began, if want == Want::Waits { "only of waits" } else { "only of computing" });
+            } else if too_much {
+                s.note(began, "too much is going on");
+                break;
+            }
+        }
+        if written > MOST {
+            s.note(began, "enough");
             break;
         }
         seen.push(now);
     }
     std::thread::sleep(SETTLE);
-    s.note(began, &format!("about {} stacks", now.since(&start)));
+    s.note(began, &format!("about {written} stacks"));
     drop(on);
     s.note(began, "stacks off");
     let more = loaded(&p); // it may have loaded something meanwhile
