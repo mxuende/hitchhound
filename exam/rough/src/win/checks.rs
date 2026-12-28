@@ -14,7 +14,7 @@ const CAUSES: [&str; 4] = ["sleep", "spin", "held", "hog"];
 
 fn run(program: &str, args: &[&str]) -> (i32, String) {
     match Command::new(program).args(args).output() {
-        Ok(o) => (o.status.code().unwrap_or(-1), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).replace(['\r', '\n'], " ").chars().filter(|c| *c != '\0').take(300).collect()),
+        Ok(o) => (o.status.code().unwrap_or(-1), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).replace(['\r', '\n'], " ").chars().filter(|c| *c != '\0').take(20_000).collect()),
         Err(e) => (-1, e.to_string()),
     }
 }
