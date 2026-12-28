@@ -183,7 +183,7 @@ fn own_file_reading_in_many_small_steps() {
 fn network() {
     let mut d = Draw::new(2);
     let (app, busy) = (d.program("app.exe"), d.program("busy.exe"));
-    let net = Waker::Driver(d.text("tcpip.sys"));
+    let net = Waker::Network;
     d.run(1, busy, 0.0, 600.0, READY);
     d.run(0, app, 0.0, 1.0, WAIT).driver(0, 499.9, 500.02, "tcpip.sys").woken_by(500.0, app, net);
     d.run(0, app, 500.05, 501.0, WAIT);
@@ -203,7 +203,7 @@ fn network() {
 fn network_behind_a_helper() {
     let mut d = Draw::new(2);
     let (app, dns) = (d.program("app.exe"), d.program("dnscache.exe"));
-    let net = Waker::Driver(d.text("tcpip.sys"));
+    let net = Waker::Network;
     d.run(0, app, 0.0, 1.0, WAIT).wake(0.9, dns, app);
     d.run(1, dns, 1.0, 1.5, WAIT).driver(1, 499.9, 500.02, "tcpip.sys").woken_by(500.0, dns, net);
     d.run(1, dns, 500.05, 500.5, WAIT).wake(500.4, app, dns);
@@ -298,9 +298,12 @@ fn a_wait_that_ran_into_its_time_limit_is_its_own() {
 }
 
 #[test]
-fn a_wait_ended_by_a_network_driver_is_the_network() {
-    for m in ["ndis.sys", "tcpip.sys", "afd.sys", "NETIO.SYS", "e1i68x64.sys", "rt640x64.sys", "netvsc.sys", "vmbus.sys", "Netwtw10.sys"] {
-        expect(&timed_wait(|d| Waker::Driver(d.text(m))), "network", How::SlowAnswer, Likely);
+fn only_data_that_arrived_proves_the_network() {
+    expect(&timed_wait(|_| Waker::Network), "network", How::SlowAnswer, Likely);
+    // that some routine ran just then does not: on a virtual machine the disk comes the same way as the network
+    for m in ["ndis.sys", "tcpip.sys", "afd.sys", "NETIO.SYS", "e1i68x64.sys", "rt640x64.sys", "netvsc.sys", "vmbus.sys", "Netwtw10.sys", "enp3s0-rx-1", "softirq NET_RX"] {
+        let v = timed_wait(|d| Waker::Driver(d.text(m)));
+        assert!(v.sure == Unsure && v.culprit != Culprit::Network, "{m}: {v:#?}");
     }
 }
 

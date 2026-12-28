@@ -176,6 +176,8 @@ pub struct Blame<'a> {
     me: Prog,
     /// Our own program: it asks every window whether it still answers, and nothing else.
     ours: Vec<Prog>,
+    /// During the stall somebody had to wait until a page of memory was free.
+    no_page: bool,
     from: Ns,
     to: Ns,
     paging_programs: Option<Vec<Prog>>,
@@ -230,6 +232,7 @@ impl<'a> Blame<'a> {
             ix,
             me,
             ours,
+            no_page: ix.runs.iter().any(|r| r.end == End::Wait(Why::NoMemory) && r.b >= from.saturating_sub(MS) && r.b < to),
             from,
             to,
             paging_programs: None,
@@ -552,7 +555,7 @@ impl<'a> Blame<'a> {
         let me = &ix.threads[th as usize];
         let run = |k: usize| ix.runs[me.runs[k] as usize];
         let (before, r) = (run(k.checked_sub(1)?), run(k));
-        let same = matches!((before.end, r.end), (End::Wait(x), End::Wait(y)) if x == y && matches!(x, Why::Object | Why::Queue | Why::Reply | Why::Window | Why::Unknown));
+        let same = matches!((before.end, r.end), (End::Wait(x), End::Wait(y)) if x == y && matches!(x, Why::Object | Why::Queue | Why::Reply | Why::Window | Why::Lock | Why::Unknown));
         if !same || r.b.saturating_sub(r.a) > 2 * MS || k + 1 >= me.runs.len() {
             return None;
         }
@@ -585,6 +588,16 @@ impl<'a> Blame<'a> {
     fn waiting(&mut self, th: Th, why: Why, by: Th, g0: Ns, tw: Ns, a: Ns, b: Ns, at: usize, q: Quest) {
         let ix = self.ix;
         let me = &ix.threads[th as usize];
+        if why == Why::NoMemory {
+            // whoever ended it gave a page back; that there was none is the reason
+            let n = self.step(at, Actor::Memory, How::AteMemory);
+            return self.charge(n, NOBODY, len(a, b));
+        }
+        if why == Why::Quota || why == Why::Lock && by >= SPECIAL {
+            // The system rations its processor time: nobody else robbed it. And only a thread hands over a lock: here the clock
+            // let it look again, and it is not known who has it.
+            return self.lost_track(at, len(a, b));
+        }
         // a page came back from disk during this wait
         let k = me.faults.partition_point(|f| f.1 <= g0);
         let fault = me.faults[k..].iter().take_while(|f| f.0 < tw || f.1 <= tw).take(256).find(|f| f.1.min(tw).saturating_sub(f.0.max(g0)).saturating_mul(2) >= tw.saturating_sub(g0));
@@ -594,7 +607,7 @@ impl<'a> Blame<'a> {
         let sort = if by < SPECIAL { ix.sort(by) } else { Sort::Relay };
         let relay = by == th || matches!(sort, Sort::Relay | Sort::Idle);
         // a disk request that finished just before the wake-up is what it was waiting for
-        if relay && by != TIMER || sort == Sort::Kernel || why == Why::Io {
+        if relay && by != TIMER && by != NETWORK || sort == Sort::Kernel || why == Why::Io && by != NETWORK {
             // a pile of finished requests is worked off one by one, so the news may come late
             let near = if why == Why::Io && relay { (2 * MS).max((tw.saturating_sub(g0)) / 2) } else { MS / 5 };
             let mine = self.finished(&me.ios, g0, tw, near);
@@ -640,7 +653,7 @@ impl<'a> Blame<'a> {
             let was = self.guessing;
             let next = self.next_customer(th, by, q);
             self.guessing |= q.owner != NOBODY || why == Why::Sleep || next;
-            let how = if self.asked(th, by, g0, tw) || self.usually_asks(th, by) { How::SlowAnswer } else { How::HeldLock };
+            let how = if why != Why::Lock && (self.asked(th, by, g0, tw) || self.usually_asks(th, by)) { How::SlowAnswer } else { How::HeldLock };
             // it turned to a thread that nobody can put a name to: was that a question to this one?
             self.guessing |= how == How::HeldLock && sort == Sort::User && self.told_a_stranger(th, g0, tw);
             let n = self.step(at, self.actor(by), how);
@@ -656,13 +669,13 @@ impl<'a> Blame<'a> {
         let was = self.guessing;
         if why == Why::Sleep {
             // only the clock ends a sleep; anything else belongs to a later wait that we did not see begin
-            self.guessing |= (SPECIAL..TIMER).contains(&by) && !matches!(kind_of(ix.text(by - SPECIAL)), Module::Clock)
-                || by == INTERRUPT && (self.routines_at(tw).0 || ix.stray_at(tw));
+            self.guessing |= (SPECIAL..NETWORK).contains(&by) && !matches!(kind_of(ix.text(by - SPECIAL)), Module::Clock)
+                || by == NETWORK || by == INTERRUPT && (self.routines_at(tw).0 || ix.stray_at(tw));
             self.sleep(th, g0, tw, a, b, at, q);
             self.guessing = was;
             return;
         }
-        if why == Why::Io {
+        if why == Why::Io && by != NETWORK {
             // a disk style wait, but no request to show for it: somebody else's request, or the system slowed it down
             return self.lost_track(at, len(a, b));
         }
@@ -894,7 +907,7 @@ impl<'a> Blame<'a> {
             let w = &ix.threads[*x as usize].woken;
             let k = w.partition_point(|w| ix.wakes[*w as usize].t < g0.saturating_sub(MS));
             ix.prog(*x) != ix.prog(th) && ix.sort(*x) == Sort::User
-                && w[k..].iter().map(|w| ix.wakes[*w as usize]).take_while(|w| w.t < tw).take(1000).any(|w| (SPECIAL..TIMER).contains(&w.by) && matches!(kind_of(ix.text(w.by - SPECIAL)), Module::Net))
+                && w[k..].iter().map(|w| ix.wakes[*w as usize]).take_while(|w| w.t < tw).take(1000).any(|w| w.by == NETWORK)
         })
     }
 
@@ -911,8 +924,8 @@ impl<'a> Blame<'a> {
                 return false;
             }
             let Some(w) = self.woken(worker, before.b, r.a, before.a).filter(|w| !w.odd && r.a.saturating_sub(w.t) < 5 * MS) else { return false };
-            if (SPECIAL..TIMER).contains(&w.by) {
-                return matches!(kind_of(ix.text(w.by - SPECIAL)), Module::Net) && self.sender_next_door(th, since, w.t).is_none();
+            if w.by == NETWORK {
+                return self.sender_next_door(th, since, w.t).is_none();
             }
             if w.by >= SPECIAL || ix.sort(w.by) != Sort::Kernel {
                 return false;
@@ -2317,7 +2330,7 @@ impl<'a> Blame<'a> {
     /// disk: a virus scanner, a network drive.
     fn really_paging(&self, th: Th, by: Th, why: Why, file: Option<Str>, g0: Ns, tw: Ns) -> bool {
         let ix = self.ix;
-        if !matches!(why, Why::Object | Why::Queue | Why::Reply | Why::Window | Why::Unknown) || file.is_some_and(|f| is_swap(ix.text(f))) {
+        if !matches!(why, Why::Object | Why::Queue | Why::Reply | Why::Window | Why::Lock | Why::Unknown) || file.is_some_and(|f| is_swap(ix.text(f))) {
             return true;
         }
         if by < SPECIAL && by != th && ix.sort(by) == Sort::User && !self.passes_on(by) {
@@ -2330,12 +2343,16 @@ impl<'a> Blame<'a> {
     /// Was memory short during the stall? `None`: nobody looked, or it is neither clearly short nor clearly plenty.
     /// Windows itself reports low memory below 32 MB for every 4 GB, but at most 64 MB, and plenty again above three
     /// times that (CreateMemoryResourceNotification). Below the second limit it counts as short here; from a tenth
-    /// of all memory on nothing has to be thrown out that is in use.
+    /// of all memory on nothing has to be thrown out that is in use. While one program takes a lot of memory quickly that is
+    /// no proof: what is free also counts what was thrown out for it a moment ago.
     fn short(&self) -> Option<bool> {
+        if self.no_page {
+            return Some(true);
+        }
         let (free, all) = self.ix.trace.free.filter(|f| f.1 > 0)?;
         let low = 3 * (all / 128).min(64 << 20);
         // a little above the limit it still counts if one program has clearly just taken the memory
-        if free <= low || free <= 2 * low && self.grower.is_some() { Some(true) } else if free >= (all / 10).max(low) { Some(false) } else { None }
+        if free <= low || free <= 2 * low && self.grower.is_some() { Some(true) } else if free >= (all / 10).max(low) && self.grower.is_none() { Some(false) } else { None }
     }
 
     /// Memory is short, and `who` keeps the disk busy with that: Windows writes away what it throws out, the one who took the
@@ -2460,26 +2477,30 @@ impl<'a> Blame<'a> {
         if by == NOBODY {
             return (Outside::Unclear, false);
         }
-        if (SPECIAL..TIMER).contains(&by) {
+        if by == NETWORK {
+            return (Outside::Net, true);
+        }
+        if (SPECIAL..NETWORK).contains(&by) {
             let m = by - SPECIAL;
             return match kind_of(self.ix.text(m)) {
-                Module::Net => (Outside::Net, true),
+                // that the routine of a network card ran just then proves nothing: on a virtual machine the disk comes the same
+                // way, and on a busy network one always runs
+                Module::Net => (Outside::Unclear, false),
                 Module::Clock => (Outside::Timer, false),
                 Module::Disk => (Outside::Unclear, false),
                 Module::Other => (Outside::Device(m), false),
             };
         }
-        // Not said, but perhaps we know which routine was running at that moment. The readers name the hardware whenever they
-        // can, so this is a guess: on a busy network some routine often runs just then.
+        // Not said, but perhaps we know which routine was running at that moment.
         let (net, clock) = self.routines_at(tw);
         if net {
-            return (Outside::Net, false);
+            return (Outside::Unclear, false);
         }
         if clock {
             (Outside::Timer, true)
         } else if self.ix.marks_every_sleep() {
             // it would have been called a sleep
-            (Outside::Net, false)
+            (Outside::Unclear, false)
         } else {
             // most such waits simply ran into their time limit
             (Outside::Timer, false)

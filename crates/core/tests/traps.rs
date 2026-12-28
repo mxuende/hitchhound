@@ -386,7 +386,7 @@ fn a_server_on_the_same_computer_is_not_the_network() {
     // the news comes through the network driver, but it was sent by a program next door
     let mut d = Draw::new(2);
     let (app, server) = (d.program("app.exe"), d.program("server.exe"));
-    let net = Waker::Driver(d.text("softirq NET_RX"));
+    let net = Waker::Network;
     d.run(0, app, 0.0, 1.0, WAIT).woken_by(0.9, server, net).run(1, server, 1.0, 300.0, WAIT);
     d.woken_by(299.9, app, net).run(0, app, 300.0, 301.0, WAIT);
     let v = d.ask(app, 1.0, 300.0);
@@ -395,20 +395,15 @@ fn a_server_on_the_same_computer_is_not_the_network() {
 
 #[test]
 fn linux_device_names_are_understood() {
-    for (irq, who) in [("virtio9-input.0", "network"), ("virtio9-output.0", "network"), ("enp3s0-rx-1", "network"), ("wlp2s0", "network")] {
+    // a disk driver without a request to show for it, or a network card: no strange driver to blame, and not the program either
+    for irq in ["virtio9-input.0", "virtio9-output.0", "enp3s0-rx-1", "wlp2s0", "virtio4-req.0"] {
         let mut d = Draw::new(1);
         let app = d.program("app");
         let by = Waker::Driver(d.text(irq));
         d.run(0, app, 0.0, 1.0, WAIT).woken_by(300.0, app, by).run(0, app, 300.0, 301.0, WAIT);
-        expect(&d.ask(app, 1.0, 300.0), who, How::SlowAnswer, Likely);
+        let v = d.ask(app, 1.0, 300.0);
+        assert!(v.sure == Unsure && name(&v.culprit) == "unknown", "{irq}: {v:#?}");
     }
-    // a disk driver without a request to show for it: not the network, and not the program either
-    let mut d = Draw::new(1);
-    let app = d.program("app");
-    let by = Waker::Driver(d.text("virtio4-req.0"));
-    d.run(0, app, 0.0, 1.0, WAIT).woken_by(300.0, app, by).run(0, app, 300.0, 301.0, WAIT);
-    let v = d.ask(app, 1.0, 300.0);
-    assert!(v.sure == Unsure && name(&v.culprit) == "unknown", "{v:#?}");
 }
 
 // ---- Windows helpers that only pass something on -------------------------------------------
@@ -455,14 +450,18 @@ fn a_hog_that_keeps_csrss_waiting_is_found() {
 
 #[test]
 fn a_driver_routine_on_top_of_a_thread_did_the_waking() {
-    // the network driver interrupted a thread, so the wake-up seems to come from that thread
+    // a driver interrupted a thread, so the wake-up seems to come from that thread; which driver that was tells who did it,
+    // but the routine of a network card is no proof of the network
     for (host, kernel) in [("System", true), ("innocent.exe", false)] {
-        let mut d = Draw::new(2);
-        let app = d.program("app.exe");
-        let sys = if kernel { d.kernel(host) } else { d.program(host) };
-        d.run(0, app, 0.0, 1.0, WAIT).run(1, sys, 100.0, 320.0, WAIT);
-        d.driver(1, 299.8, 300.1, "mana_bus.sys").wake(300.0, app, sys).run(0, app, 300.1, 301.0, WAIT);
-        expect(&d.ask(app, 1.0, 300.0), "network", How::SlowAnswer, Likely);
+        for (routine, who) in [("oddware.sys", "oddware.sys"), ("mana_bus.sys", "unknown"), ("vmbus.sys", "unknown")] {
+            let mut d = Draw::new(2);
+            let app = d.program("app.exe");
+            let sys = if kernel { d.kernel(host) } else { d.program(host) };
+            d.run(0, app, 0.0, 1.0, WAIT).run(1, sys, 100.0, 320.0, WAIT);
+            d.driver(1, 299.8, 300.1, routine).wake(300.0, app, sys).run(0, app, 300.1, 301.0, WAIT);
+            let v = d.ask(app, 1.0, 300.0);
+            assert!(if who == "unknown" { v.sure == Unsure && v.culprit == Culprit::Unknown } else { v.culprit == Culprit::Driver { module: who.into() } }, "{host} {routine} {v:#?}");
+        }
     }
 }
 
@@ -1062,7 +1061,7 @@ fn odd_jobs(rest: Off, more: impl Fn(&mut Draw, Tid, [Tid; 3], Tid)) -> Verdict 
     let mut d = Draw::new(4);
     let (app, w0, agent) = (d.program("app.exe"), d.kernel("System"), d.program("agent.exe"));
     let w = [w0, d.thread(w0), d.thread(w0)];
-    let net = Waker::Driver(d.text("tcpip.sys"));
+    let net = Waker::Network;
     d.driver(3, 900.0, 900.1, "storport.sys");
     for x in w {
         d.run(1, x, 900.0 + x as f64 / 1000.0, 900.0 + x as f64 / 1000.0 + 0.0005, rest);
@@ -1085,7 +1084,7 @@ fn what_the_odd_job_threads_did_before_does_not_matter() {
     // the thread that got the news passed it on to another one
     let mut d = Draw::new(4);
     let (app, w) = (d.program("app.exe"), d.kernel("System"));
-    let (w2, net) = (d.thread(w), Waker::Driver(d.text("tcpip.sys")));
+    let (w2, net) = (d.thread(w), Waker::Network);
     d.driver(3, 900.0, 900.1, "storport.sys").run(1, w, 900.0, 900.1, QUEUE).run(1, w2, 900.2, 900.3, QUEUE);
     d.run(0, app, 1000.0, 1000.2, WAIT).wake(1000.1, w, app).run(1, w, 1000.15, 1000.3, QUEUE);
     d.wake(2000.0, w, w2).woken_by(1999.0, w2, net).run(2, w2, 1999.9, 2000.05, QUEUE).run(1, w, 2000.1, 2000.3, QUEUE).wake(2000.2, app, w).run(0, app, 2000.25, 2005.0, WAIT);
@@ -1125,7 +1124,7 @@ fn a_thread_of_windows_in_the_middle_of_a_job_was_not_at_rest() {
     for first in [WAIT, QUEUE] {
         let mut d = Draw::new(4);
         let (app, w, holder) = (d.program("app.exe"), d.kernel("System"), d.program("holder.exe"));
-        let net = Waker::Driver(d.text("tcpip.sys"));
+        let net = Waker::Network;
         d.driver(3, 900.0, 900.1, "storport.sys").run(1, w, 900.0, 900.1, QUEUE).run(2, holder, 900.0, 8000.1, WAIT);
         d.run(0, app, 1000.0, 1000.2, WAIT).wake(1000.1, w, app).run(1, w, 1000.15, 1000.3, first);
         d.wake(8000.0, w, holder).run(1, w, 8000.05, 8000.3, first).woken_by(9000.0, w, net).run(1, w, 9000.05, 9000.3, QUEUE);
@@ -1136,7 +1135,7 @@ fn a_thread_of_windows_in_the_middle_of_a_job_was_not_at_rest() {
     // the news came long before, and the job of app.exe may have come after it, from anybody
     let mut d = Draw::new(4);
     let (app, w, agent) = (d.program("app.exe"), d.kernel("System"), d.program("agent.exe"));
-    let net = Waker::Driver(d.text("tcpip.sys"));
+    let net = Waker::Network;
     d.driver(3, 900.0, 900.1, "storport.sys").run(1, w, 900.0, 900.1, QUEUE).run(2, agent, 900.0, 900.1, SLEEP);
     d.run(0, app, 1000.0, 1000.2, WAIT).wake(1000.1, w, app).run(1, w, 1000.15, 1000.3, QUEUE);
     d.woken_by(7000.0, agent, Waker::Timer).run(2, agent, 7000.1, 8990.0, WAIT).wake(7000.2, w, agent).run(1, w, 7000.3, 7000.4, QUEUE);
@@ -1150,7 +1149,7 @@ fn news_from_a_program_next_door_is_no_network() {
     // proxy.exe on the same computer computes, then sends: the thread of Windows gets it like a packet from outside
     let v = odd_jobs(QUEUE, |d, _, _, _| {
         let proxy = d.program("proxy.exe");
-        let net = Waker::Driver(d.text("tcpip.sys"));
+        let net = Waker::Network;
         d.woken_by(1000.3, proxy, net).run(3, proxy, 1000.4, 9000.02, WAIT);
     });
     assert!(v.sure == Unsure || name(&v.culprit) == "proxy.exe", "{v:#?}");
@@ -1166,7 +1165,7 @@ fn a_server_in_its_queue_need_not_be_at_rest() {
             for net in [false, true] {
                 let mut d = Draw::new(4);
                 let (app, server, slow) = (d.program("app.exe"), d.program("server.exe"), d.program("slow.exe"));
-                let (second, tcp) = (d.thread(server), Waker::Driver(d.text("tcpip.sys")));
+                let (second, tcp) = (d.thread(server), Waker::Network);
                 d.driver(3, 900.0, 900.1, "storport.sys").run(1, server, 900.0, 900.1, rest).run(1, second, 900.2, 900.3, rest).run(2, slow, 900.0, 900.1, rest);
                 d.run(0, app, 1000.0, 1000.2, ask).wake(1000.1, server, app).run(1, server, 1000.15, 1000.4, rest);
                 let last = if two { second } else { server };
@@ -1355,5 +1354,116 @@ fn an_own_worker_that_ends_after_its_work_kills_nobody() {
             t.events.push(Event { t: ms(900.0 + after), kind: Kind::Wake { target: 1, by: Waker::Interrupt } });
             expect(&explain(&t, &Stall { victim: app, from: ms(1.0), to: ms(901.0) }), "itself", How::OwnWork, Certain);
         }
+    }
+}
+
+/// app.exe waits from 1 to 500; then `by` ends its wait. Data for its program arrives every 40 ms and wakes `reader`.
+fn chatty(by: Waker, reader: bool) -> Verdict {
+    let mut d = Draw::new(3);
+    let (app, holder) = (d.program("app.exe"), d.program("holder.exe"));
+    let other = d.thread(app);
+    d.driver(2, 0.1, 0.2, "storport.sys").run(0, app, 0.0, 1.0, WAIT).run(1, holder, 0.0, 499.8, SLEEP);
+    if reader {
+        for i in 1..12 {
+            let t = 40.0 * i as f64 + 19.6;
+            d.driver(2, t - 0.1, t + 0.1, "tcpip.sys").woken_by(t, other, Waker::Network).run(2, other, t + 0.12, t + 0.5, WAIT);
+        }
+    }
+    if by == Waker::Thread(0) { d.wake(499.7, app, holder) } else { d.woken_by(499.7, app, by) };
+    d.run(0, app, 499.9, 505.0, WAIT);
+    d.ask(app, 1.0, 501.0)
+}
+
+#[test]
+fn data_for_another_thread_is_not_what_the_window_waited_for() {
+    // a chat in the background gets news all the time, one of them just before the window goes on
+    for reader in [true, false] {
+        expect(&chatty(Waker::Thread(0), reader), "holder.exe", How::HeldLock, Likely);
+        for by in [Waker::Interrupt, Waker::Timer, Waker::Unknown] {
+            assert!(chatty(by, reader).culprit != Culprit::Network, "{by:?} {reader}");
+        }
+        expect(&chatty(Waker::Network, false), "network", How::SlowAnswer, Likely);
+    }
+}
+
+#[test]
+fn a_wait_for_a_free_page_proves_that_memory_is_short() {
+    // however much was free when we looked later
+    for free in [Some((8 << 30, 16 << 30)), Some((100 << 20, 16 << 30)), None] {
+        for by in [Waker::Interrupt, Waker::Timer, Waker::Unknown, Waker::Thread(0)] {
+            let mut d = Draw::new(2);
+            let (app, other) = (d.program("app.exe"), d.program("other.exe"));
+            d.trace.free = free;
+            d.driver(1, 0.1, 0.2, "storport.sys").run(0, app, 0.0, 1.0, Off::Wait(Why::NoMemory)).run(1, other, 0.3, 499.8, WAIT);
+            if by == Waker::Thread(0) { d.wake(499.7, app, other) } else { d.woken_by(499.7, app, by) };
+            d.run(0, app, 499.9, 505.0, WAIT);
+            expect(&d.ask(app, 1.0, 501.0), "memory", How::AteMemory, Likely);
+        }
+    }
+}
+
+#[test]
+fn a_ration_is_nobodys_fault_and_a_system_lock_needs_a_holder() {
+    for (why, by) in [(Why::Quota, Waker::Interrupt), (Why::Quota, Waker::Timer), (Why::Quota, Waker::Thread(0)), (Why::Lock, Waker::Timer), (Why::Lock, Waker::Interrupt), (Why::Lock, Waker::Network)] {
+        let mut d = Draw::new(2);
+        let (app, busy) = (d.program("app.exe"), d.program("busy.exe"));
+        d.driver(1, 0.1, 0.2, "storport.sys").run(0, app, 0.0, 1.0, Off::Wait(why)).run(1, busy, 0.3, 499.8, WAIT);
+        if by == Waker::Thread(0) { d.wake(499.7, app, busy) } else { d.woken_by(499.7, app, by) };
+        d.run(0, app, 499.9, 505.0, WAIT);
+        let v = d.ask(app, 1.0, 501.0);
+        assert!(v.sure == Unsure && name(&v.culprit) != "busy.exe" && v.culprit != Culprit::Network, "{why:?} {by:?} {v:#?}");
+    }
+    let mut d = Draw::new(2);
+    let (app, holder) = (d.program("app.exe"), d.program("holder.exe"));
+    d.driver(1, 0.1, 0.2, "storport.sys").run(0, app, 0.0, 1.0, Off::Wait(Why::Lock)).run(1, holder, 0.3, 499.8, WAIT).wake(499.7, app, holder).run(0, app, 499.9, 505.0, WAIT);
+    expect(&d.ask(app, 1.0, 501.0), "holder.exe", How::HeldLock, Likely);
+}
+
+/// Edge starts up while big.exe takes the memory: a service has its own pages read back at the same time, and the disk is busy
+/// with that. A lot is still free when we look.
+fn eaten(grows: bool, free: u64) -> Verdict {
+    let mut d = Draw::new(4);
+    let (app, svc, big) = (d.program("app.exe"), d.program("svchost.exe"), d.program("big.exe"));
+    d.trace.free = Some((free << 20, 16 << 30));
+    let gb = 1u64 << 30;
+    let before = if grows { gb } else { 12 * gb };
+    d.trace.memory = vec![
+        MemoryUse { pid: d.trace.threads[&big].pid, name: "big.exe".into(), now: 12 * gb, before: Some(before) },
+        MemoryUse { pid: d.trace.threads[&app].pid, name: "app.exe".into(), now: gb / 2, before: Some(gb / 2) },
+        MemoryUse { pid: d.trace.threads[&svc].pid, name: "svchost.exe".into(), now: gb / 10, before: Some(gb / 10) },
+    ];
+    d.driver(3, 0.1, 0.2, "storport.sys").run(0, app, 0.0, 1.0, WAIT).run(1, svc, 0.0, 0.5, Off::Wait(Why::PageIn)).run(2, big, 0.0, 400.0, WAIT);
+    // the pages of the service keep the disk busy; the one request of app.exe has to wait behind them
+    for i in 0..60 {
+        d.disk(svc, 0.4 + 5.0 * i as f64, 5.0 * (i + 1) as f64, 65536);
+        d.fault(svc, 0.4 + 5.0 * i as f64, 5.0 * (i + 1) as f64, Some("C:\\Windows\\System32\\thing.dll"));
+    }
+    d.disk(app, 0.9, 302.0, 4096).woken_by(302.0, app, Waker::Interrupt).run(0, app, 302.1, 306.0, WAIT);
+    d.ask(app, 1.0, 303.0)
+}
+
+#[test]
+fn whose_pages_come_back_while_memory_is_eaten_is_no_culprit() {
+    for free in [2608, 4000, 1000, 100] {
+        let v = eaten(true, free);
+        assert!(v.sure == Unsure || matches!(v.culprit, Culprit::Memory { .. }), "{free} MB: {v:#?}");
+    }
+    // nobody grows and a lot is free: then the service reads for itself
+    expect(&eaten(false, 6000), "svchost.exe", How::FloodedDisk, Likely);
+}
+
+#[test]
+fn somebody_who_waits_for_a_free_page_proves_it_for_all() {
+    // app.exe has to fetch its code again; another program waits until a page is free, or it does not
+    for no_page in [true, false] {
+        let mut d = Draw::new(2);
+        let (app, other) = (d.program("app.exe"), d.program("other.exe"));
+        d.free(8000, 16000).driver(1, 0.1, 0.2, "storport.sys");
+        d.run(0, app, 0.0, 1.0, Off::Wait(Why::PageIn)).disk(app, 0.9, 400.0, 64).fault(app, 1.0, 400.0, Some("C:\\app\\app.exe")).interrupt(400.0, app);
+        d.run(1, other, 0.3, 50.0, if no_page { Off::Wait(Why::NoMemory) } else { WAIT }).interrupt(200.0, other).run(1, other, 200.1, 200.5, WAIT);
+        d.run(0, app, 400.1, 405.0, WAIT);
+        let v = d.ask(app, 1.0, 401.0);
+        assert!(!no_page || matches!(v.culprit, Culprit::Memory { .. }) && v.sure == Likely, "{no_page} {v:#?}");
+        assert!(no_page || !matches!(v.culprit, Culprit::Memory { .. }), "{no_page} {v:#?}");
     }
 }

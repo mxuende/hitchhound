@@ -36,6 +36,8 @@ pub const NOBODY: Th = u32::MAX;
 /// An interrupt, but the recording does not say which.
 pub const INTERRUPT: Th = u32::MAX - 1;
 pub const TIMER: Th = u32::MAX - 2;
+/// Data from the network arrived for the program of the woken thread. The only proof of a wait for the network.
+pub const NETWORK: Th = u32::MAX - 3;
 pub const NO_PRIO: i16 = i16::MIN;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -62,7 +64,7 @@ pub struct Wake {
     pub odd: bool,
     pub t: Ns,
     pub target: Th,
-    /// A thread, `NOBODY`, `INTERRUPT`, `TIMER`, or `SPECIAL` plus the name of a driver.
+    /// A thread, `NOBODY`, `INTERRUPT`, `TIMER`, `NETWORK`, or `SPECIAL` plus the name of a driver.
     pub by: Th,
 }
 
@@ -274,8 +276,9 @@ impl<'a> Index<'a> {
                     let by = match by {
                         Waker::Thread(0) | Waker::Interrupt => INTERRUPT,
                         Waker::Timer => TIMER,
-                        Waker::Driver(m) if (m as usize) < trace.strings.len().min(TIMER as usize - SPECIAL as usize) => SPECIAL + m,
+                        Waker::Driver(m) if (m as usize) < trace.strings.len().min(NETWORK as usize - SPECIAL as usize) => SPECIAL + m,
                         Waker::Driver(_) => INTERRUPT,
+                        Waker::Network => NETWORK,
                         Waker::Thread(q) => ix.add_thread(q, &mut names),
                         Waker::Unknown => NOBODY,
                     };
@@ -363,7 +366,7 @@ impl<'a> Index<'a> {
                 continue;
             };
             let found = self.driver_on(run.cpu as usize, w.t.saturating_sub(1), w.t.saturating_add(1)).find(|d| d.0 < w.t && w.t < d.1).map(|d| d.2);
-            if let Some(m) = found.filter(|m| (*m as usize) < self.trace.strings.len().min((TIMER - SPECIAL) as usize)) {
+            if let Some(m) = found.filter(|m| (*m as usize) < self.trace.strings.len().min((NETWORK - SPECIAL) as usize)) {
                 self.wakes[i].by = SPECIAL + m;
                 changed = true;
             }

@@ -237,7 +237,7 @@ impl Sim {
                 Ev::Net(i) => {
                     let module = if self.linux { 3 } else { 0 };
                     let c = self.rng.range(0, self.cpus.len() as u64 - 1) as u16;
-                    self.hardware(i, Waker::Driver(module));
+                    self.hardware(i, Waker::Network);
                     self.trace.events.push(Event { t: self.now + 15 * US, kind: Kind::Driver { cpu: c, took: 35 * US, module } });
                 }
                 Ev::Disk(d, id, i) => self.disk_done(d, id, i),

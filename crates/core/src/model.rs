@@ -52,6 +52,8 @@ pub enum Waker {
     Timer,
     /// Woken while this driver's routine was running (network card, disk, USB ...).
     Driver(Str),
+    /// Data from the network arrived for this very program at that moment, and that is what woke the thread. Recorded, not guessed.
+    Network,
     Unknown,
 }
 
