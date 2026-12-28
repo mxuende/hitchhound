@@ -54,6 +54,9 @@ pub struct Known {
     pub processes: Vec<(Pid, Process)>,
     pub threads: Vec<(Tid, Pid)>,
     pub drivers: Vec<Driver>,
+    /// When programs that still live were started, on the clock of the recording (QueryPerformanceCounter); 0 = before that
+    /// clock began. It may be up to 20 ms too early: Windows notes it with a coarse clock.
+    pub born: Vec<(Pid, u64)>,
 }
 
 #[derive(Clone, Debug, Default)]

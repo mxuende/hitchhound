@@ -485,7 +485,7 @@ fn programs_and_threads() {
                 (99, Process { name: "known.exe".into(), path: None, parent: 1 }),
             ],
             threads: vec![(400, 99), (990, 99)],
-            drivers: vec![],
+            ..Default::default()
         };
         let t = read_with(&e.bytes(), &known).unwrap().trace;
         let p = |pid: Pid| {
@@ -528,7 +528,7 @@ fn reused_numbers() {
     let late = Known {
         processes: vec![(40, Process { name: "late.exe".into(), path: Some("late".into()), parent: 1 })],
         threads: vec![(400, 99), (404, 44)],
-        drivers: vec![],
+        ..Default::default()
     };
     let r = read_with(&e.bytes(), &late).unwrap();
     let t = &r.trace;
@@ -597,6 +597,50 @@ fn when_programs_were_started() {
     let (all, r) = file(&[1, 2], 0);
     assert!(r.trace.lost == 0 && r.whole_from > 0, "{} {}", r.trace.lost, r.whole_from);
     assert_eq!(all, [None, None, None, known(4000), None]);
+}
+
+/// Windows' own list of those that still live fills the gaps, and only the gaps.
+#[test]
+fn programs_that_still_live() {
+    let read = |gone: bool, born: &[(Pid, u64)]| {
+        let mut e = etl(true);
+        e.header_time = 1000;
+        e.buf(0, |b| b.process(2000, 1, 40, 4, "old.exe", ""));
+        e.buf(1, |b| b.ready(2100, 50, 1));
+        e.buf(0, |b| b.ready(600_000, 50, 1));
+        e.buf(1, |b| b.ready(600_100, 50, 1));
+        e.buf(0, |b| {
+            b.process(700_000, 1, 41, 4, "seen.exe", "");
+            b.process(700_010, 1, 42, 4, "gone.exe", "");
+            b.process(700_020, 2, 42, 4, "gone.exe", "");
+        });
+        e.buf(0, |b| b.ready(3_000_000, 50, 1));
+        if gone {
+            e.bufs.remove(1);
+        }
+        let known = Known { born: born.to_vec(), ..Default::default() };
+        let r = read_with(&e.bytes(), &known).unwrap();
+        assert_eq!((r.trace.lost, r.whole_from > 0), (0, gone));
+        [40, 41, 42, 43].map(|p| r.trace.started.get(&p).map(|t| if *t < 2 { *t } else { t / 100 + r.qpc_zero }))
+    };
+    let known = Some;
+    // One tick is 0.1 us. Program 40 has a new owner whose start is lost, 41 was noted 15 ms too early, 42 lives again but
+    // not in here, 43 was there before.
+    let born = [(40, 400_000), (41, 550_000), (42, 900_000), (43, 0)];
+    assert_eq!(read(true, &[]), [None, known(700_000), known(700_010), None]);
+    assert_eq!(read(true, &born), [known(400_000), known(700_000), known(700_010), known(0)]);
+    // Nothing is missing: then the recording knows better.
+    assert_eq!(read(false, &born), [known(2000), known(700_000), known(700_010), None]);
+    // Born after the end: the number belonged to somebody else.
+    assert_eq!(read(true, &[(43, 3_000_001)])[3], None);
+    // Windows' note is too early by up to 20 ms, so shortly before the beginning is not certainly before.
+    let mut e = etl(true);
+    e.header_time = 1_000_000;
+    e.events_lost = 1;
+    e.buf(0, |b| b.ready(1_000_500, 50, 1));
+    let known = Known { born: vec![(43, 799_000), (44, 801_000)], ..Default::default() };
+    let r = read_with(&e.bytes(), &known).unwrap();
+    assert_eq!([43, 44].map(|p| r.trace.started[&p]), [0, 1]);
 }
 
 /// The end of the old owner was not recorded: then nobody knows whose the old events are.

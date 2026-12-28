@@ -45,7 +45,7 @@ fn main() {
     std::process::exit(end);
 }
 
-/// Lines of "p pid parent name path", "t tid pid" and "d base size name", separated by tabs.
+/// Lines of "p pid parent name path", "b pid born", "t tid pid" and "d base size name", separated by tabs.
 fn names(path: &str) -> Known {
     let mut k = Known::default();
     for l in std::fs::read_to_string(format!("{path}.names")).unwrap_or_default().lines() {
@@ -53,6 +53,7 @@ fn names(path: &str) -> Known {
         let n = |i: usize| f.get(i).and_then(|s| s.parse::<u64>().ok());
         match (f[0], n(1), n(2)) {
             ("p", Some(pid), Some(parent)) if f.len() > 3 => k.processes.push((pid as u32, Process { name: f[3].into(), path: None, parent: parent as u32 })),
+            ("b", Some(pid), Some(born)) => k.born.push((pid as u32, born)),
             ("t", Some(tid), Some(pid)) => k.threads.push((tid as u32, pid as u32)),
             ("d", Some(base), Some(size)) if f.len() > 3 => k.drivers.push(Driver { base, size, name: f[3].into() }),
             _ => {}

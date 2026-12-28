@@ -1129,6 +1129,15 @@ pub fn build(file: &mut File<'_>, known: &Known) -> Recording {
             b.started.entry(*pid).or_insert(0);
         }
     }
+    // Windows remembers it for those that still live. Whoever ended here, or was born after the end, is somebody else.
+    let end = b.out.last().map_or(0, |e| e.t);
+    for &(pid, born) in known.born.iter().filter(|_| whole > 0 || lost > 0) {
+        let t = if born == 0 || born.saturating_add(b.us(20_000)) <= zero { 0 } else { b.ns(born).max(1) };
+        // A start that was recorded is exact, unless the number has a new owner since.
+        if t <= end && !b.ended.contains(&pid) && b.started.get(&pid).is_none_or(|s| s.saturating_add(50_000_000) < t) {
+            b.started.insert(pid, t);
+        }
+    }
     // Better no name than a wrong one.
     b.processes.values_mut().filter(|p| is_garbled(&p.name)).for_each(|p| p.name.clear());
     Recording {
