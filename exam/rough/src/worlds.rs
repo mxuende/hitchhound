@@ -36,6 +36,9 @@ pub fn to_etl(t: &Trace, buffer: usize, extra: &dyn Fn(&mut builder::Buf)) -> (V
                     Off::Wait(Why::Io) => (5, 0),
                     Off::Wait(Why::PageIn) => (5, 2),
                     Off::Wait(Why::Object) => (5, 6),
+                    Off::Wait(Why::Queue) => (5, 15),
+                    Off::Wait(Why::Reply) => (5, 17),
+                    Off::Wait(Why::Window) => (5, 13),
                     Off::Wait(Why::Exited) => (4, 22),
                     Off::Wait(Why::Unknown) => (5, 60),
                 };
