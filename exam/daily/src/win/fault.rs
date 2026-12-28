@@ -3,7 +3,6 @@
 use super::evidence::Chains;
 use super::sys::*;
 use std::os::windows::process::CommandExt;
-use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::System::Diagnostics::Debug::*;
 use windows_sys::Win32::System::LibraryLoader::*;
 use windows_sys::Win32::System::Threading::*;
@@ -37,39 +36,34 @@ pub fn guard() {
     unsafe { SetUnhandledExceptionFilter(Some(crashed)) };
 }
 
-/// What crashed 25 of 28 people, step by step, each in a new process: two threads open their first session at the same moment
-/// (how many got none?), and somebody closes a session he never got.
-fn first_steps(what: &str) -> i32 {
-    if what == "close-none" {
-        unsafe { CloseThreadWaitChainSession(std::ptr::null()) };
-        return 0;
-    }
+/// What crashed 25 of 28 people, in a new process each time: two threads open their first session, together or one after the
+/// other, and then the sessions are closed, one after the other.
+fn first_steps(together: bool) -> i32 {
     let line = std::sync::Barrier::new(2);
-    let open = || unsafe {
+    let open = |wait: u32| {
         line.wait();
-        let c = OpenThreadWaitChainSession(0, None);
-        if c.is_null() {
-            println!("error {}", GetLastError());
-        }
-        i32::from(c.is_null())
+        sleep(wait);
+        unsafe { OpenThreadWaitChainSession(0, None) as usize }
     };
-    std::thread::scope(|s| {
-        let (a, b) = (s.spawn(open), s.spawn(open));
-        10 + a.join().unwrap_or(5) + b.join().unwrap_or(5)
-    })
+    let both = std::thread::scope(|s| [s.spawn(|| open(0)), s.spawn(|| open(if together { 0 } else { 100 }))].map(|t| t.join().unwrap_or(0)));
+    for c in both {
+        unsafe { CloseThreadWaitChainSession(c as *const _) };
+        sleep(30);
+    }
+    0
 }
 
 /// Two threads at a time, as in the watcher, open their wait chains and ask about every window, again and again, while programs
 /// come and go. Ends with 6 when that crashes.
 pub fn chains(what: &str) -> i32 {
-    if what.starts_with(char::is_alphabetic) {
-        return first_steps(what);
+    if what == "together" || what == "one-by-one" {
+        return first_steps(what == "together");
     }
-    let alone = |what: &str| std::env::current_exe().ok().and_then(|me| std::process::Command::new(me).args(["chains", what]).creation_flags(NORMAL).output().ok()).map_or((None, String::new()), |o| (o.status.code(), String::from_utf8_lossy(&o.stdout).replace("::error::", "").trim().to_string()));
-    let both: Vec<_> = (0..20).map(|_| alone("both-open")).collect();
-    let none = both.iter().filter(|b| b.0 != Some(10)).count();
-    println!("chains: in {none} of 20 new programs one of two threads that began at the same moment got no session {:?}", both.iter().find(|b| b.0 != Some(10)));
-    println!("chains: closing a session one never got ends with {:?}", alone("close-none"));
+    for way in ["together", "one-by-one"] {
+        let ends: Vec<_> = (0..20).filter_map(|_| std::process::Command::new(std::env::current_exe().ok()?).args(["chains", way]).creation_flags(NORMAL).output().ok()).collect();
+        let crash = ends.iter().find(|o| o.status.code() != Some(0)).map_or(String::new(), |o| String::from_utf8_lossy(&o.stdout).replace("::error::", "").chars().take(140).collect());
+        println!("chains: first sessions opened {way}: {} of {} new programs crash when they are closed. {crash}", ends.iter().filter(|o| o.status.code() != Some(0)).count(), ends.len());
+    }
     let seconds = what.parse().unwrap_or(15);
     let end = qpc() + seconds * freq();
     let mut asked = 0;
