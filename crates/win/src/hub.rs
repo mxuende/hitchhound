@@ -347,6 +347,7 @@ struct Watch {
     /// Found, but we may not look yet.
     waiting: Vec<Found>,
     limits: Limits,
+    shortage: Shortage,
     /// Test only: what is looked at a second time, and when.
     second: Option<(Vec<Found>, u64)>,
     /// Who had how much memory, the last two notes, and how long the last one took.
@@ -367,7 +368,7 @@ impl Watch {
         let mut limits = Limits::default();
         limits.off = hub.cfg.no_limit;
         let closer = sessions.as_ref().and_then(|_| closer(&hub.cfg));
-        Watch { hub, hwnd, closer, looking: 0, gave: None, sessions, state: State::Away, last: 0, beats: 0, fronts: vec![], asked: 0, done: vec![], waiting: vec![], limits, second: None, notes: vec![], free: VecDeque::new(), note_us: 0, hung: None, lost: Losses::default(), checked: None }
+        Watch { hub, hwnd, closer, looking: 0, gave: None, sessions, state: State::Away, last: 0, beats: 0, fronts: vec![], asked: 0, done: vec![], waiting: vec![], limits, shortage: Shortage::default(), second: None, notes: vec![], free: VecDeque::new(), note_us: 0, hung: None, lost: Losses::default(), checked: None }
     }
 
     fn run(mut self) {
@@ -502,7 +503,11 @@ impl Watch {
         // Something may be going on. Otherwise once a second must do: these two were a fifth of what we cost.
         let uneasy = late >= BEAT_MS / 2 || self.owed_ms() >= BEAT_MS / 2;
         if uneasy || self.beats % 10 == 0 {
-            self.free.push_back((qpc(), free_memory().0));
+            let (free, total) = free_memory();
+            if self.shortage.due(now) && !self.shortage.add(now, tables::written_out(), free, total) {
+                self.limits.memory_is_back();
+            }
+            self.free.push_back((qpc(), free));
             self.free.drain(..self.free.len().saturating_sub(600));
         }
         // Windows' report has the true beginning, and the front window has a side of its own when everything stood
@@ -731,6 +736,7 @@ impl Watch {
         let (memory, names) = tables::memory(true); // now, because whoever took it may soon be gone
         let first = found.iter().map(|f| f.from).min().unwrap_or(0);
         let (now, total) = free_memory();
+        let short = self.shortage.add(awake_clock_ms(), tables::written_out(), now, total);
         self.free.push_back((qpc(), now));
         let since = first.saturating_sub(ms_qpc(2_000, freq()));
         let free: Vec<_> = self.free.iter().copied().filter(|f| f.0 >= since).collect();
@@ -755,7 +761,7 @@ impl Watch {
             let _ = std::fs::write(f.file("memory.txt"), memory); // if it fails there is no list, and nobody is named
         }
         let (saved, note_us) = ((started, qpc()), self.note_us);
-        self.limits.burden(awake_clock_ms(), qpc_ms(saved.1.saturating_sub(started), freq()), memory_is_short(now, total));
+        self.limits.burden(awake_clock_ms(), qpc_ms(saved.1.saturating_sub(started), freq()), short);
         // Freezes in a row: what ended before we began to save is in this recording as well, though it was reported only
         // now. A late heartbeat waits for the report of the window that belongs to it, as always.
         let new = std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|e| e.into_inner()));

@@ -289,7 +289,7 @@ pub(crate) mod tests {
         every.iter_mut().step_by(20).for_each(|h| h.verdict.took = 9_000_000_000);
         every.extend(names::every_driver().iter().map(|d| words::tests::hiccup("", Culprit::Driver { module: d.to_string() }, words::tests::HOWS[6], Sure::Certain, &[])));
         every.extend(names::every().iter().map(|n| words::tests::hiccup("WeChat.exe", words::tests::program(n), words::tests::HOWS[0], Sure::Certain, &[])));
-        for unrecorded in [Unrecorded::NoRoom, Unrecorded::Memory, Unrecorded::Disk, Unrecorded::Often, Unrecorded::WokeUp] {
+        for unrecorded in [Unrecorded::NoRoom, Unrecorded::Memory, Unrecorded::Disk, Unrecorded::Often, Unrecorded::WokeUp, Unrecorded::TooLate] {
             every.push(Hiccup { complete: false, unrecorded, ..words::tests::hiccup("WeChat.exe", Culprit::Unknown, words::tests::HOWS[9], Sure::Unsure, &[]) });
         }
         every.push(Hiccup { complete: false, unrecorded: Unrecorded::NoRoom, ..words::tests::hiccup("WeChat.exe", Culprit::Itself, words::tests::HOWS[7], Sure::Likely, &[]) });

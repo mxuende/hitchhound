@@ -98,6 +98,7 @@ unsure.spared_memory = We saw this freeze but did not look into it: memory was n
 unsure.spared_disk = We saw this freeze but did not look into it: the disk could not keep up, and looking would have made it worse. So we name nobody.
 unsure.spared_often = We saw this freeze but did not look into it: there were so many within an hour that we only look into the longer ones. So we name nobody.
 unsure.spared_woke = We saw this freeze but did not look into it: the computer had just woken up, and then it is always slow. So we name nobody.
+unsure.too_late = We saw this freeze, but the computer was so busy that our look came too late: the recording no longer had it. So we name nobody.
 # "it" is the program that froze.
 clue.processor = the processor had no time to spare
 clue.disk = the disk was very busy
@@ -112,6 +113,7 @@ clue.spared_memory = memory was nearly gone, so we did not look into it
 clue.spared_disk = the disk could not keep up, so we did not look into it
 clue.spared_often = there were too many freezes within an hour to look into every one
 clue.spared_woke = the computer had just woken up, so we did not look into it
+clue.too_late = our look came too late, the recording no longer had it
 
 # When the trouble was inside the frozen program. We cannot see whether the program did it or an add-on in it, so please
 # do not blame the program. {what} is one of the four below.
@@ -309,6 +311,7 @@ next.spared_memory = Close programs or browser tabs you do not need right now. A
 next.spared_disk = There is nothing you need to do. As soon as the disk has caught up, we look into freezes again.
 next.spared_often = Have a look at the freezes before this one: they were looked into. When it gets quieter, the short ones are looked into again too.
 next.spared_woke = There is nothing you need to do. Ten seconds after waking up we look into freezes again.
+next.too_late = There is nothing you need to do. The next freeze is examined from scratch.
 
 # The drawing: one bar for each program, with its name above and one of these below. Keep them short.
 bar.stood_still = stood still

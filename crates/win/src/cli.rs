@@ -7,7 +7,7 @@ use crate::setup::Folder;
 use crate::sys::*;
 use crate::{closer, cost, logic, setup, tables, tray};
 use lagcam_core::model::Kind;
-use lagcam_face::{Hiccup, PRODUCT};
+use lagcam_face::{Hiccup, Unrecorded, PRODUCT};
 use std::io::Write;
 use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 use std::sync::Mutex;
@@ -171,7 +171,7 @@ fn analyze(args: &[String]) -> Result<Vec<String>, String> {
             (_, name) => name.into(),
         };
         let ago = qpc().saturating_sub(a.to) / freq();
-        let h = Hiccup { at: local_now() - ago as i64, victim, verdict: x.verdict.clone(), complete: x.complete, unrecorded: Default::default() };
+        let h = Hiccup { at: local_now() - ago as i64, victim, verdict: x.verdict.clone(), complete: x.complete, unrecorded: Unrecorded::from_log(&x.notes) };
         out.push(format!("H\t{n}\t{}", h.to_line()));
     }
     Ok(out)

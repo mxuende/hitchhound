@@ -112,6 +112,13 @@ fn entry(b: &[u8], pid: u32) -> Option<&[u8]> {
     }
 }
 
+/// Pages of programs that Windows had to write out so far to make room for others (SystemPerformanceInformation, at 96).
+pub fn written_out() -> u32 {
+    let mut b = [0u64; 128];
+    let ok = unsafe { NtQuerySystemInformation(2, b.as_mut_ptr().cast(), 1024, std::ptr::null_mut()) } >= 0;
+    if ok { b[12] as u32 } else { 0 }
+}
+
 /// How short memory is: what programs could have at once and what all were promised, in MB; pages read back from the disk so far, and
 /// pages of programs written out to make room. SystemPerformanceInformation: available at 44, promised at 48, read at 80, written at 96.
 pub fn pressure() -> [u64; 4] {

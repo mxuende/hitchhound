@@ -92,6 +92,7 @@ unsure.spared_memory = Wir haben diesen Hänger bemerkt, aber nicht untersucht: 
 unsure.spared_disk = Wir haben diesen Hänger bemerkt, aber nicht untersucht: Die Festplatte kam nicht mehr nach, und eine Untersuchung hätte es schlimmer gemacht. Deshalb nennen wir niemanden.
 unsure.spared_often = Wir haben diesen Hänger bemerkt, aber nicht untersucht: Es waren so viele in einer Stunde, dass wir nur die längeren untersuchen. Deshalb nennen wir niemanden.
 unsure.spared_woke = Wir haben diesen Hänger bemerkt, aber nicht untersucht: Der Computer war gerade erst aufgewacht, und dann ist er immer langsam. Deshalb nennen wir niemanden.
+unsure.too_late = Wir haben diesen Hänger bemerkt, aber der Computer war so beschäftigt, dass wir zu spät nachgesehen haben: Er war nicht mehr in der Aufzeichnung. Deshalb nennen wir niemanden.
 # "it" is the program that froze.
 clue.processor = Der Prozessor war voll ausgelastet
 clue.disk = Die Festplatte war stark beschäftigt
@@ -106,6 +107,7 @@ clue.spared_memory = Der Arbeitsspeicher war fast aufgebraucht, deshalb nicht un
 clue.spared_disk = Die Festplatte kam nicht mehr nach, deshalb nicht untersucht
 clue.spared_often = Es waren zu viele Hänger in einer Stunde, um jeden zu untersuchen
 clue.spared_woke = Der Computer war gerade erst aufgewacht, deshalb nicht untersucht
+clue.too_late = Wir haben zu spät nachgesehen, er war nicht mehr in der Aufzeichnung
 
 # When the trouble was inside the frozen program. We cannot see whether the program did it or an add-on in it, so please
 # do not blame the program. {what} is one of the four below.
@@ -301,6 +303,7 @@ next.spared_memory = Schließen Sie Programme oder Browser-Tabs, die Sie gerade 
 next.spared_disk = Sie müssen nichts tun. Sobald die Festplatte wieder nachkommt, untersuchen wir Hänger wieder.
 next.spared_often = Sehen Sie sich die Hänger davor an: Die haben wir untersucht. Wenn es weniger werden, untersuchen wir auch die kurzen wieder.
 next.spared_woke = Sie müssen nichts tun. Zehn Sekunden nach dem Aufwachen untersuchen wir Hänger wieder.
+next.too_late = Sie müssen nichts tun. Der nächste Hänger wird ganz neu untersucht.
 
 # The drawing: one bar for each program, with its name above and one of these below. Keep them short.
 bar.stood_still = stand still

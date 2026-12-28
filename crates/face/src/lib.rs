@@ -48,6 +48,8 @@ pub enum Unrecorded {
     Often,
     /// The computer had just woken up from sleep.
     WokeUp,
+    /// Our look came so late that the recording no longer had it.
+    TooLate,
 }
 
 /// How these reasons begin in the program's log.
@@ -56,11 +58,12 @@ pub const NO_MEMORY: &str = "seen, not looked into: memory is nearly gone";
 pub const SLOW_DISK: &str = "seen, not looked into: the disk is at its limit";
 pub const TOO_OFTEN: &str = "seen, not looked into: we looked often in the past hour";
 pub const WOKE_UP: &str = "seen, not looked into: the computer had just woken up";
+pub const TOO_LATE: &str = "looked too late: the recording no longer had it";
 
 impl Unrecorded {
     /// From the reason in the program's log.
     pub fn from_log(why: &str) -> Unrecorded {
-        let all = [(NO_ROOM, Self::NoRoom), (NO_MEMORY, Self::Memory), (SLOW_DISK, Self::Disk), (TOO_OFTEN, Self::Often), (WOKE_UP, Self::WokeUp)];
+        let all = [(NO_ROOM, Self::NoRoom), (NO_MEMORY, Self::Memory), (SLOW_DISK, Self::Disk), (TOO_OFTEN, Self::Often), (WOKE_UP, Self::WokeUp), (TOO_LATE, Self::TooLate)];
         all.into_iter().find(|w| why.starts_with(w.0)).map_or(Self::Recorded, |w| w.1)
     }
 
@@ -73,10 +76,11 @@ impl Unrecorded {
             Self::Disk => Some("spared_disk"),
             Self::Often => Some("spared_often"),
             Self::WokeUp => Some("spared_woke"),
+            Self::TooLate => Some("too_late"),
         }
     }
 
-    /// We could have recorded it, but did not want to.
+    /// It was felt and could have been recorded, but nothing is known about it except how long it took.
     pub fn spared(self) -> bool {
         !matches!(self, Self::Recorded | Self::NoRoom)
     }

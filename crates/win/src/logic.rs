@@ -360,8 +360,34 @@ pub struct Limits {
 }
 
 /// So little memory is left that programs lose theirs to each other. What we write and read then takes some from all of them.
-pub fn memory_is_short(free: u64, total: u64) -> bool {
-    free < (total / 16).max(512 << 20) && total > 0
+/// The amount that is "available" says little: Windows was writing out 1,700 to 3,800 pages a second with 2.1 GB of 16 available. The
+/// pages themselves say it: none are written out on a healthy computer, also not while a compiler starts and a disk is searched.
+#[derive(Default)]
+pub struct Shortage {
+    /// Time in ms, pages written out until then.
+    seen: VecDeque<(u64, u32)>,
+    until: u64,
+}
+/// More than 0.4 MB a second.
+const WRITTEN_A_SECOND: u64 = 100;
+const SHORTAGE_SPAN_MS: u64 = 10_000;
+
+impl Shortage {
+    /// Is it time to count again?
+    pub fn due(&self, now_ms: u64) -> bool {
+        self.seen.back().is_none_or(|s| now_ms >= s.0 + 1_000)
+    }
+    /// Is memory short, or was it within the last 10 s?
+    pub fn add(&mut self, now_ms: u64, written: u32, free: u64, total: u64) -> bool {
+        self.seen.retain(|s| s.0 + SHORTAGE_SPAN_MS > now_ms);
+        self.seen.push_back((now_ms, written));
+        let (at, before) = self.seen[0];
+        let much = written.wrapping_sub(before) as u64 * 1_000 > WRITTEN_A_SECOND * (now_ms - at).max(1_000);
+        if much || free < (total / 16).max(512 << 20) && total > 0 {
+            self.until = now_ms + SHORTAGE_SPAN_MS;
+        }
+        now_ms < self.until
+    }
 }
 
 impl Limits {
@@ -382,7 +408,7 @@ impl Limits {
             return Err(No::Later);
         }
         // The ring would not hold the freeze until then, so there is no use in waiting. One that is much worse is looked at all the same.
-        if now_ms < self.rest.0 && took_ms < (4 * self.rest.1).max(2_000) {
+        if now_ms < self.rest.0 && (self.short || took_ms < (4 * self.rest.1).max(2_000)) {
             return Err(No::Never(if self.short { NO_MEMORY } else { SLOW_DISK }));
         }
         if took_ms < self.need_ms() {
@@ -398,11 +424,19 @@ impl Limits {
     }
 
     /// After a look: how long did saving take, and is memory short? On a disk at its limit others wait for our 24 MB, so we write
-    /// for a tenth of the time at most. When memory is short a look takes some from everybody, and the next freeze has the same cause.
+    /// for a tenth of the time at most. When memory is short a look takes some from everybody and causes the next freeze itself:
+    /// measured on four computers, 16 minutes together for each way: 0 freezes without us, 14 with the usual looks, 5 with one look in
+    /// 20 s. So one look tells the cause, and there is no other until memory is back; where it never comes back, one in ten minutes.
     pub fn burden(&mut self, now_ms: u64, save_ms: u64, short: bool) {
-        let rest = (10 * save_ms).max(if short { 20_000 } else { 0 }).min(60_000);
+        let rest = if short { 600_000 } else { (10 * save_ms).min(60_000) };
         if rest > LOOK_EVERY_MS && !self.off {
             (self.rest.0, self.short) = (now_ms + rest, short);
+        }
+    }
+
+    pub fn memory_is_back(&mut self) {
+        if std::mem::take(&mut self.short) {
+            self.rest.0 = 0;
         }
     }
 }
@@ -826,6 +860,27 @@ mod tests {
     }
 
     #[test]
+    fn memory_is_short_when_pages_are_written_out() {
+        const GB: u64 = 1 << 30;
+        let mut m = Shortage::default();
+        assert!(!m.add(1_000, 4_294_000_000, 2 * GB, 16 * GB), "it counts from the start of the computer");
+        assert!(!m.due(1_900) && m.due(2_000));
+        assert!(!m.add(2_000, 4_294_000_090, 2 * GB, 16 * GB), "a few are nothing");
+        // 100,000 a second, past the end of 32 bits.
+        let written = |s: u32| 4_294_000_090u32.wrapping_add(100_000 * s);
+        assert!((1..=20).all(|s| m.add(2_000 + 1_000 * s as u64, written(s), 2 * GB, 16 * GB)));
+        // It stops: short for as long as some of it lies within 10 s, and for 10 s more.
+        let still = (21..60).take_while(|s| m.add(2_000 + 1_000 * s, written(20), 2 * GB, 16 * GB)).count();
+        assert!((15..=20).contains(&still), "{still}");
+        assert!(m.add(90_000, written(20), GB - 1, 16 * GB) && !m.add(101_000, written(20), GB, 16 * GB));
+        assert!(!m.add(200_000, written(20), 600 << 20, 4 * GB) && m.add(201_000, written(20), 500 << 20, 4 * GB));
+        assert!(!Shortage::default().add(1, 0, 0, 0), "Windows does not say it");
+        // A burst within less than a second counts as one second's worth.
+        let mut m = Shortage::default();
+        assert!(!m.add(0, 0, 9 * GB, 16 * GB) && !m.add(100, 60, 9 * GB, 16 * GB) && m.add(200, 101, 9 * GB, 16 * GB));
+    }
+
+    #[test]
     fn a_look_that_was_a_burden_is_followed_by_a_rest() {
         let mut l = Limits::default();
         assert!(l.allow(0, 500, 0, 0).is_ok());
@@ -835,15 +890,19 @@ mod tests {
         assert_eq!(l.allow(27_000, 500, 2_000, 0), Err(No::Never(SLOW_DISK)), "24 s after a save of 2.4 s");
         assert!(l.allow(28_000, 500, 2_000, 0).is_ok());
         l.burden(28_100, 100, true);
-        assert_eq!(l.allow(48_000, 1_900, 2_000, 0), Err(No::Never(NO_MEMORY)));
-        assert!(l.allow(48_000, 2_000, 2_000, 0).is_ok(), "but this one is much worse");
-        l.burden(48_100, 100, true);
-        assert!(matches!(l.allow(60_000, 7_900, 2_000, 0), Err(No::Never(_))), "and this one is not worse than that");
+        assert_eq!(l.allow(60_000, 500, 2_000, 0), Err(No::Never(NO_MEMORY)));
+        assert_eq!(l.allow(61_000, 60_000, 2_000, 0), Err(No::Never(NO_MEMORY)), "one look, then none, however long it was");
+        l.memory_is_back();
+        assert!(l.allow(62_000, 500, 2_000, 0).is_ok());
+        l.burden(62_100, 100, true);
+        assert_eq!(l.allow(662_000, 500, 2_000, 0), Err(No::Never(NO_MEMORY)));
+        assert!(l.allow(662_100, 500, 2_000, 0).is_ok(), "ten minutes later once more");
+        l.burden(662_200, 3_000, false);
+        l.memory_is_back();
+        assert_eq!(l.allow(670_000, 500, 2_000, 0), Err(No::Never(SLOW_DISK)), "the disk is another matter");
         let mut test = Limits { off: true, ..Limits::default() };
         test.burden(0, 9_000, true);
         assert!(test.allow(1, 200, 0, 0).is_ok());
-        assert!(memory_is_short(900 << 20, 16 << 30) && !memory_is_short(1_100 << 20, 16 << 30));
-        assert!(memory_is_short(500 << 20, 4 << 30) && !memory_is_short(600 << 20, 4 << 30) && !memory_is_short(0, 0));
     }
 
     #[test]

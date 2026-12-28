@@ -1,7 +1,8 @@
 //! From a saved recording to verdicts. Needs no Windows, so a recording from any machine can be examined anywhere.
 use crate::logic::{known_read, option, qpc_ms, read_stalls, ring_kb, verdict_json, Asked, MIN_MS};
-use lagcam_core::model::{Kind, Ns, Off, Pid, Stall, Sure, Tid, Trace, Verdict, Waker, Why};
+use lagcam_core::model::{Culprit, How, Kind, Ns, Off, Pid, Stall, Sure, Tid, Trace, Verdict, Waker, Why};
 use lagcam_etl::{read_with, Known, Recording};
+use lagcam_face::TOO_LATE;
 use std::collections::{HashMap, HashSet};
 
 pub struct Answer {
@@ -180,7 +181,14 @@ pub fn answer(l: &Look, a: &Asked, us: Pid) -> Answer {
     let victim = l.r.thread_at(a.tid, to);
     let stall = Stall { victim, from: since(l, victim, l.r.ns(a.from)), to };
     let covered = a.from >= l.r.qpc_zero && stall.from >= l.whole && l.r.trace.events.last().is_some_and(|e| e.t >= stall.to);
-    let (mut verdict, notes) = lagcam_core::explain_with_notes(&l.r.trace, &stall, us);
+    let (mut verdict, mut notes) = lagcam_core::explain_with_notes(&l.r.trace, &stall, us);
+    if l.r.ns(a.to) <= l.whole || a.to <= l.r.qpc_zero {
+        // Whatever the engine makes of it, it has not seen this freeze.
+        verdict = Verdict { culprit: Culprit::Unknown, how: How::Unknown, sure: Sure::Unsure, chain: vec![], shares: vec![], took: 0 };
+        notes = if l.whole == Ns::MAX { "the recording is empty" } else { TOO_LATE }.into();
+    } else if !covered && notes.is_empty() {
+        notes = "a part of this freeze is missing in the recording".into();
+    }
     if !covered {
         verdict.sure = Sure::Unsure; // the cause may lie in the part we do not have
         verdict.took = (a.to.saturating_sub(a.from) as u128 * 1_000_000_000 / l.r.qpc_freq.max(1) as u128) as Ns; // but we know how long it was
@@ -517,6 +525,9 @@ mod tests {
         let early = ask(4_000, 8_000);
         assert!(!early.complete && early.verdict.sure == Sure::Unsure);
         assert!(!ask(6_000, 9_500).complete, "ends after the recording");
+        assert!(!ask(6_000, 9_500).notes.is_empty() && !early.notes.is_empty(), "never without a reason");
+        let late = ask(1_000, 3_000);
+        assert_eq!((late.notes.as_str(), late.complete, late.verdict.sure, late.verdict.shares.len(), late.verdict.took), (TOO_LATE, false, Sure::Unsure, 0, 2_000_000_000));
         let before = answer(&l, &Asked { pid: 1, tid: 2, from: 50, to: 100 + 8_000_000_000 }, 0);
         assert!(!before.complete);
         assert_eq!(before.verdict.took, 8_000_000_050, "the length is known all the same");
