@@ -388,8 +388,8 @@ messages sent to a window.
 mup.sys gets only paths of the form `\\name\folder`, so a thread that waits in there waits for another computer. Seen on
 Server 2022: one wait of 22.1 seconds, `NtCreateFile` through mup.sys and dfsc.sys, 2 of 2 (run 52242098248). If a driver is
 loaded that answers such paths from this computer (Linux in Windows, VMware, VirtualBox, Parallels, WinFsp, Dokan, CBFS,
-WebDAV), these names are left out and nothing is concluded. In run 52286187600 mup.sys was missing for this reason on both
-servers, so all 9 freezes stayed "not sure"; the same goes for every computer with Linux in Windows. There is another sign,
+WebDAV), these names are left out and nothing is concluded. In run 52286187600 mup.sys was missing on both servers
+(on 2025 for this reason; on 2022 probably too, the list of drivers was not looked at), so all 9 freezes stayed "not sure"; the same goes for every computer with Linux in Windows. There is another sign,
 which the reader does not use yet: Windows' own connection to port 445 or 139 of the other computer. It was tried again after
 1, 3, 7 and 15 seconds (event 0x0610) and given up (0x060d) about 1 ms before the wait ended, once each on Server 2022 and
 2025 (run 52286890377). The stack comes with the end of the wait: if the freeze ends before the wait does, there is none.
