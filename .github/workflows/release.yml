@@ -61,3 +61,18 @@ jobs:
           path: out/
           retention-days: 7
           if-no-files-found: error
+
+  wrong-file:
+    # Somebody with an ARM computer takes the file for the others: Windows translates it while it runs. Does it still work?
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: windows-11-arm
+    timeout-minutes: 6
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        timeout-minutes: 3
+        with:
+          name: hitchhound-x64-windows-2025
+      - name: The file for x64 on an ARM computer
+        timeout-minutes: 2
+        run: timeout 100 ./hitchhound-x64.exe check

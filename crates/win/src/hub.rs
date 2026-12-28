@@ -54,8 +54,9 @@ const QUIET_MS: u64 = 30_000;
 /// hangs this long: perhaps it never comes back.
 const HUNG_MS: u64 = 30_000;
 
-/// A window that has not answered for so long gets a closer look while it still hangs.
-const CLOSER_MS: u64 = 300;
+/// A window that has not answered for so long gets a closer look while it still hangs. In effect 0.3 s: we only see it at a
+/// heartbeat, the third one comes a trifle before 300 ms, and the fourth would lose another 100 ms.
+const CLOSER_MS: u64 = 250;
 
 /// How closely we watch. Only `Busy` has a timer of ours.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -619,6 +620,7 @@ impl Watch {
             was_front: self.was_front(f),
             age_ms: process.as_ref().and_then(process_age_ms).map(|a| a.saturating_sub(since + f.ms(freq()))),
             debugged: process.as_ref().is_some_and(debugged),
+            others: !f.desktop() && of_another_user(f.pid),
             input_ago_ms: if self.hub.cfg.always { 0 } else { nobody_for_ms().saturating_sub(since) },
             awake_ms: (resumed != 0).then(|| awake_clock_ms().saturating_sub(resumed)),
         }

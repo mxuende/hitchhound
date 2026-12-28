@@ -16,6 +16,7 @@ public static class U {
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string c, string t);
   [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, IntPtr e);
@@ -80,14 +81,27 @@ function Ours { [U]::FindWindowW($script:class, [NullString]::Value) }
 function Quit { [void][U]::PostMessageW((Ours), 16, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 4 } # as Quit in the menu does
 function Pending { @((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').PendingFileRenameOperations | Where-Object { $_ -match 'hitchhound' }) }
 function Tasks { @(schtasks /query /fo csv /nh 2>$null | Where-Object { $_ -match 'Hitchhound' }) }
-# Double-click: the shell opens it, with all its questions, and the caller does not wait for the answers.
-function Open($file) { $script:shell = Start-Process powershell -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-Command', "(New-Object -ComObject Shell.Application).ShellExecute('$file')" }
+# A real double-click with the mouse in the window of the folder: who is clicked may come to the front, who is only started may not.
+function DoubleClick($file) {
+  $folder = Split-Path $file; $name = [IO.Path]::GetFileNameWithoutExtension($file); $before = [U]::All()
+  Start-Process explorer "`"$folder`""
+  $w = Await $before "CabinetWClass" 15
+  if (!$w) { Say "the folder does not open: $folder"; return }
+  Start-Sleep 2; [void][U]::SetForegroundWindow($w.h); $script:folder = $w.h
+  $all = [Windows.Automation.AutomationElement]::FromHandle($w.h)
+  $i = $all.FindFirst('Descendants', (New-Object Windows.Automation.OrCondition (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty, $name)), (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty, (Split-Path -Leaf $file)))))
+  if (!$i) { Say "not found in the folder: $name"; return }
+  try { $i.GetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView(); Start-Sleep -Milliseconds 300 } catch {}
+  $r = $i.Current.BoundingRectangle
+  [void][U]::SetCursorPos([int]($r.X + [Math]::Min(60, $r.Width / 2)), [int]($r.Y + $r.Height / 2)); Start-Sleep -Milliseconds 200
+  foreach ($n in 1, 2) { [U]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); [U]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 60 }
+}
 $page = 'Hitchhound.*(Edge|Chrome|Firefox|Internet Explorer|Mozilla)|freezes'
 
 # One double-click on a file and all that follows: Windows' own questions, ours, until our page is there.
 function Walk($name, $file, $expect) {
-  $before = [U]::All(); $script:clicks = 1; $t = Get-Date; $box = $null
-  Open $file
+  $script:clicks = 1; $box = $null; $hidden = 0
+  DoubleClick $file; $before = @([U]::All() | Where-Object { $_ -notmatch '#32770|SmartScreen' }); $t = Get-Date
   while (((Get-Date) - $t).TotalSeconds -lt 60) {
     $w = News $before | Where-Object { $_ -match '\|#32770\||SmartScreen|Windows protected|Security Warning|\|Shell_Dialog' } | Select-Object -First 1
     if ($w) {
@@ -95,7 +109,7 @@ function Walk($name, $file, $expect) {
       $h = [IntPtr][int64]($w -split '\|')[0]; $words = Words $h
       Say "STEP $name, a window after $([int]((Get-Date) - $t).TotalSeconds) s: $(($w -split '\|')[2..3] -join ' | '): $words"
       Picture "$name-question-$($script:clicks)"
-      if ($words -match '^Hitchhound|Hitchhound') { $box = $words }
+      if ($w -match '#32770\|Hitchhound') { $box = $words; if ([U]::GetForegroundWindow() -ne $h) { $hidden++ } }
       $before += $w
       foreach ($b in 'More info', 'Run anyway', '^Run$', '^OK$', '^Yes$') { if (Click $h $b) { if ($b -ne 'More info') { break }; Start-Sleep -Milliseconds 700 } }
     }
@@ -106,7 +120,12 @@ function Walk($name, $file, $expect) {
   $s = ((Get-Date) - $t).TotalSeconds
   Say ("STEP {0}: {1} clicks, {2:0.0} s until our page: {3}" -f $name, $script:clicks, $s, $p)
   Start-Sleep 3; Picture "$name-page"
+  if ($p -and [U]::GetForegroundWindow() -ne [IntPtr][int64]($p -split '\|')[0]) { $hidden++ }
+  Check "$name-in-front" ($hidden -eq 0) "windows of ours that came up behind others=$hidden"
   if ($p) { $w = Words ([IntPtr][int64]($p -split '\|')[0]); Say "the page says: $($w.Substring(0, [Math]::Min(1500, $w.Length)))" }
+  # He reads it and closes it, and the folder too.
+  foreach ($h in @($script:folder) + @(if ($p) { [IntPtr][int64]($p -split '\|')[0] })) { [void][U]::PostMessageW($h, 16, [IntPtr]::Zero, [IntPtr]::Zero) }
+  Start-Sleep 2
   return @{ page = [bool]$p; box = $box; s = $s }
 }
 
@@ -125,7 +144,6 @@ foreach ($k in 'Microsoft\Edge', 'Google\Chrome') {
 $down = "$env:USERPROFILE\Downloads"; New-Item -Force -ItemType Directory $down | Out-Null
 Copy-Item $Exe "$down\Hitchhound.exe"
 Set-Content "$down\Hitchhound.exe" -Stream Zone.Identifier "[ZoneTransfer]`r`nZoneId=3`r`nHostUrl=https://github.com/mxuende/hitchhound/releases"
-Start-Process explorer $down; Start-Sleep 4; Picture 'downloads'
 
 $r = Walk 'install' "$down\Hitchhound.exe"
 Start-Sleep 2
@@ -137,9 +155,9 @@ Check 'start-menu' ($to -eq $installed) "target=$to"
 
 Say 'STEP a program freezes for 3 s'
 $before = [U]::All()
-$f = Start-Process $Freeze -ArgumentList '--ms', '3000', '--count', '1', '--input' -PassThru
+$f = Start-Process $Freeze -ArgumentList '--ms', '3000', '--every', '15000', '--count', '1', '--input' -PassThru
 $t = Get-Date; $note = $null
-while (((Get-Date) - $t).TotalSeconds -lt 40 -and !$note) { $note = News $before | Where-Object { $_ -match '\|Hitchhound[^|\\]*\|' -or ($_ -match '\|[^|]*Note[^|]*\|') } | Select-Object -First 1; Start-Sleep -Milliseconds 200 }
+while (((Get-Date) - $t).TotalSeconds -lt 60 -and !$note) { $note = News $before | Where-Object { $_ -match '\|Hitchhound[^|\\]*\|' -or ($_ -match '\|[^|]*Note[^|]*\|') } | Select-Object -First 1; Start-Sleep -Milliseconds 200 }
 Start-Sleep 1; Picture 'note'
 Say ("STEP the note after {0:0.0} s: {1}: {2}" -f ((Get-Date) - $t).TotalSeconds, $note, $(if ($note) { Words ([IntPtr][int64]($note -split '\|')[0]) }))
 $data = "$env:ProgramFiles\Hitchhound\data\$sid"
@@ -215,7 +233,7 @@ function As-System($name, $program, $arguments) {
 }
 $r = Walk 'for-two-users' "$down\Hitchhound.exe"; Start-Sleep 3; $with = Recording
 $my = (Get-Process -Id $PID).SessionId
-tsdiscon $my; Start-Sleep 4; $gone = Recording
+Say "screens: $((query session 2>&1) -join ' ;; ')"; Say "taking it away: $(tsdiscon $my 2>&1)"; Start-Sleep 4; Say "screens: $((query session 2>&1) -join ' ;; ')"; $gone = Recording
 As-System 'walk back' "$env:WINDIR\System32\tscon.exe" "$my /dest:console"; Start-Sleep 6; $back = Recording
 Check 'another-user-takes-the-screen' ($with -eq 1 -and $gone -eq 0 -and $back -eq 1) "recordings: before=$with meanwhile=$gone afterwards=$back"
 Quit
@@ -227,7 +245,9 @@ Start-Sleep 14
 $f = Start-Process $Freeze -ArgumentList '--ms', '1500', '--count', '3', '--every', '5000', '--input' -PassThru
 [void]$one.WaitForExit(60000); Start-Sleep 2; Stop-Process $f -Force -ErrorAction SilentlyContinue
 $heard = @(Get-Content C:\walk\one.jsonl | Where-Object { $_ -match '"by":"win32k"' }).Count
-Check 'two-screens-at-once' ($heard -ge 2 -and (Test-Path C:\walk\two.jsonl)) "heard by the first one=$heard of 3; second one ran=$(Test-Path C:\walk\two.jsonl)"
+$right = @(Get-Content C:\walk\one.jsonl | Where-Object { $_ -match '"by":"win32k"' -and $_ -match '"culprit":"itself"' }).Count
+$wrong = @(Get-Content C:\walk\two.jsonl | Where-Object { $_ -match '"t":"stall"' }).Count
+Check 'two-screens-at-once' ($heard -ge 2 -and (Test-Path C:\walk\two.jsonl) -and $wrong -eq 0) "heard by the first one=$heard of 3, explained=$right; told by the second one, whose windows they are not=$wrong"
 Get-Content C:\walk\one.jsonl | Select-Object -Last 6 | ForEach-Object { Say "one: $($_.Substring(0, [Math]::Min(300, $_.Length)))" }
 Remove 'remove-at-the-end'
 Write-Host "WALK $($script:bad) of the checks failed"

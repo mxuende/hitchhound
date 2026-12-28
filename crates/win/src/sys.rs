@@ -17,6 +17,7 @@ use windows_sys::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_I
 use windows_sys::Win32::System::Ioctl::IOCTL_STORAGE_QUERY_PROPERTY;
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Memory::*;
+use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::ProcessStatus::*;
 use windows_sys::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount, GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::*;
@@ -141,6 +142,15 @@ pub fn may_be_admin() -> bool {
     let (mut kind, mut n) = (TokenElevationTypeDefault, 0);
     unsafe { GetTokenInformation(t.0, TokenElevationType, &mut kind as *mut _ as *mut c_void, size_of_val(&kind) as u32, &mut n) };
     elevated() || kind == TokenElevationTypeLimited
+}
+
+/// Does this program run on the screen of another user? Not if it has already ended: nobody knows then.
+pub fn of_another_user(pid: u32) -> bool {
+    let screen = |pid| {
+        let mut n = 0;
+        unsafe { (ProcessIdToSessionId(pid, &mut n) != 0).then_some(n) }
+    };
+    screen(pid).is_some_and(|s| Some(s) != screen(std::process::id()))
 }
 
 /// "0.1.0", from the version information of a program.

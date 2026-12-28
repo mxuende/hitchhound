@@ -140,6 +140,8 @@ pub struct Facts {
     /// Age of the program when the freeze began.
     pub age_ms: Option<u64>,
     pub debugged: bool,
+    /// Windows tells us about the windows of all users. Those of others are not ours to look at.
+    pub others: bool,
     /// Last mouse or keyboard input before the end of the freeze.
     pub input_ago_ms: u64,
     /// Time since the computer woke up from sleep.
@@ -163,6 +165,9 @@ pub fn felt(f: &Found, facts: &Facts, freq: u64) -> Result<(), &'static str> {
     }
     if f.desktop() {
         return Ok(());
+    }
+    if facts.others {
+        return Err("on the screen of another user");
     }
     if !f.front && !facts.was_front {
         return Err("not the window in front");
@@ -804,6 +809,7 @@ mod tests {
         assert!(felt(&back, &Facts::default(), F).is_err());
         assert!(felt(&back, &front, F).is_ok());
         assert!(felt(&found(1, 0, 300), &Facts { debugged: true, ..front }, F).is_err());
+        assert!(felt(&found(1, 0, 300), &Facts { others: true, ..front }, F).is_err());
         assert!(felt(&found(1, 0, 300), &Facts { input_ago_ms: AWAY_MS + 301, ..front }, F).is_err());
         assert!(felt(&found(1, 0, 300), &Facts { awake_ms: Some(2000), ..front }, F).is_err());
         assert!(felt(&found(1, 0, 90_000), &Facts { input_ago_ms: AWAY_MS + 60_000, ..front }, F).is_ok());

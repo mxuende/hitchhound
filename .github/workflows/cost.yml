@@ -42,7 +42,7 @@ jobs:
       - name: A compiler
         if: always()
         timeout-minutes: 10
-        run: timeout 540 ./lagcam.exe slowdown --pairs 40 --run "rustc --edition 2021 --crate-type rlib -Copt-level=3 --out-dir compiled crates/core/src/lib.rs" || echo "ended with $?"
+        run: timeout 540 ./lagcam.exe slowdown --pairs 16 --run "rustc --edition 2021 --crate-type rlib -Copt-level=3 --out-dir compiled crates/core/src/lib.rs" || echo "ended with $?"
       - name: A packer that uses all processors
         if: always()
         timeout-minutes: 10

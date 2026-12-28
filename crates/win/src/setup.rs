@@ -15,7 +15,8 @@ use windows_sys::Win32::System::Environment::SetCurrentDirectoryW;
 use windows_sys::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
-use windows_sys::Win32::UI::Shell::{SHGetFolderPathW, ShellExecuteW, CSIDL_COMMON_PROGRAMS, CSIDL_PROGRAM_FILES, CSIDL_WINDOWS};
+use windows_sys::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+use windows_sys::Win32::UI::Shell::{SHGetFolderPathW, ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, CSIDL_COMMON_PROGRAMS, CSIDL_PROGRAM_FILES, CSIDL_WINDOWS};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 /// The task, its folder and its line in Windows' list of programs all carry the product name.
@@ -325,13 +326,13 @@ pub fn older_one() -> Option<String> {
     (numbers(&old) < numbers(env!("CARGO_PKG_VERSION"))).then_some(old)
 }
 
-/// Starts the installed program and shows its page: the icon alone is easily missed. False = it is not installed for this user.
-pub fn start_and_show() -> bool {
+/// Starts the installed program. False = it is not installed for this user.
+pub fn start() -> bool {
     let started = target().exists() && user_sid().is_some_and(|sid| run("schtasks.exe", &["/Run", "/TN", &task(&sid)]).is_ok());
     // "Started" only means that Windows will try.
     started && (0..100).any(|_| {
         std::thread::sleep(std::time::Duration::from_millis(100));
-        crate::tray::poke()
+        !find_running().is_null()
     })
 }
 
@@ -402,7 +403,7 @@ pub fn install() -> Result<(), String> {
     if !shortcut(&exe, &start_menu().to_string_lossy()) {
         note!("no entry in the Start menu");
     }
-    if start_and_show() {
+    if start() {
         Ok(())
     } else {
         Err(format!("Windows did not start {PRODUCT}"))
@@ -445,12 +446,25 @@ pub fn uninstall() -> Result<(), String> {
 /// Starts ourselves again with administrator rights; Windows asks the user. False = the user said no.
 pub fn run_elevated(args: &str) -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
-    let h = unsafe { ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide(&exe.to_string_lossy()).as_ptr(), wide(args).as_ptr(), null(), SW_SHOWNORMAL) };
-    h as isize > 32
+    let (verb, file, args) = (wide("runas"), wide(&exe.to_string_lossy()), wide(args));
+    unsafe {
+        let mut x: SHELLEXECUTEINFOW = std::mem::zeroed();
+        x.cbSize = size_of_val(&x) as u32;
+        x.fMask = SEE_MASK_NOCLOSEPROCESS;
+        (x.lpVerb, x.lpFile, x.lpParameters, x.nShow) = (verb.as_ptr(), file.as_ptr(), args.as_ptr(), SW_SHOWNORMAL);
+        if ShellExecuteExW(&mut x) == 0 {
+            return false;
+        }
+        WaitForSingleObject(Handle(x.hProcess).0, INFINITE);
+    }
+    true
 }
 
 /// Opens a file or an ms-settings: address with the user's normal rights: the running Explorer does it for us.
 /// Starting it directly would start the user's browser as administrator.
 pub fn open(what: &str) {
+    // Whoever was clicked may come to the front, and he may pass that on: to Explorer and from there to the browser. Without it
+    // the page opens behind all other windows.
+    unsafe { AllowSetForegroundWindow(ASFW_ANY) };
     let _ = Command::new(format!("{}\\explorer.exe", windows())).arg(what).spawn();
 }

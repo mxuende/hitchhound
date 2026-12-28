@@ -420,17 +420,20 @@ pub fn pump() {
 /// True when a running LagCam was asked to show its page.
 pub fn poke() -> bool {
     let w = setup::find_running();
-    !w.is_null() && unsafe { PostMessageW(w, show_message(), 0, 0) != 0 }
+    !w.is_null() && unsafe {
+        AllowSetForegroundWindow(ASFW_ANY); // see `setup::open`
+        PostMessageW(w, show_message(), 0, 0) != 0
+    }
 }
 
 /// Somebody double-clicked the file.
 pub fn started_by_hand() -> Result<(), String> {
     let older = setup::older_one();
-    if older.is_none() && (poke() || setup::start_and_show()) {
+    if older.is_none() && (poke() || (setup::start() && poke())) {
         return Ok(());
     }
     let lang = Settings::load().lang;
-    let ask = |text: &str, buttons| unsafe { MessageBoxW(null_mut(), wide(text).as_ptr(), wide(PRODUCT).as_ptr(), buttons | MB_ICONINFORMATION | MB_SETFOREGROUND) == IDOK };
+    let ask = |text: &str, buttons| unsafe { MessageBoxW(null_mut(), wide(text).as_ptr(), wide(PRODUCT).as_ptr(), buttons | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST) == IDOK };
     if !may_be_admin() {
         // The password of another account would not help: the program would then belong to that one.
         ask(&words::no_admin(lang), MB_OK);
@@ -438,7 +441,10 @@ pub fn started_by_hand() -> Result<(), String> {
     }
     let text = older.map_or(words::menu(lang).needs_admin.into(), |old| words::update(lang, &old, env!("CARGO_PKG_VERSION")));
     if ask(&text, MB_OKCANCEL) {
-        setup::run_elevated("install");
+        // The icon alone is easily missed. We show the page, not the installer: it was us who was clicked, so it may come to the front.
+        if setup::run_elevated("install") {
+            poke();
+        }
     }
     Ok(())
 }
