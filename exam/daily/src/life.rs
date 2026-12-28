@@ -48,10 +48,20 @@ pub const TRAITS: &[Trait] = &[
     ("printer", &[("none", 7), ("switched off", 3)]),
     ("users", &[("one", 7), ("two", 3)]),
     ("drive", &[("fast", 7), ("slow", 3)]),
+    // Added on 2026-12-28. People below 3000 do not have them.
+    ("screen", &[("stays", 6), ("docked and undocked", 2), ("the game brings its own size", 2)]),
+    ("power", &[("charger", 7), ("battery", 3)]),
+    ("remote", &[("no", 7), ("remote desktop", 3)]),
+    ("evening", &[("no", 6), ("twenty programs open", 4)]),
+    ("kills", &[("no", 6), ("ends programs in the Task Manager", 4)]),
 ];
 /// How many traits people with this number have.
 fn known(seed: u64) -> usize {
-    if seed < 2000 { 25 } else { TRAITS.len() }
+    match seed {
+        0..2000 => 25,
+        2000..3000 => 34,
+        _ => TRAITS.len(),
+    }
 }
 /// Every known freeze; the trait says which one comes first.
 const KINDS: &[(&str, u64)] = &[
@@ -192,10 +202,13 @@ impl Life {
         if self.level("network") > 0 {
             h.push(("dead-links", 5));
         }
-        for (name, what) in [("thirty", "tabs"), ("game", "game"), ("call", "call"), ("stick", "stick"), ("printer", "print")] {
+        for (name, what) in [("thirty", "tabs"), ("game", "game"), ("call", "call"), ("stick", "stick"), ("printer", "print"), ("remote", "remote"), ("kills", "ends-programs")] {
             if self.level(name) > 0 {
                 h.push((what, 7));
             }
+        }
+        if self.level("screen") == 2 && self.level("game") == 0 {
+            h.push(("game", 7));
         }
         h
     }
@@ -254,6 +267,10 @@ mod tests {
         assert_ne!(Life::drawn(1001, 12).v, Life::drawn(1003, 12).v);
         // People below 2000 stay who they were: written down on 2026-12-27.
         assert!(Life::drawn(1005, 8).text().starts_with("seed=1005 pace=0 keys=1 react=0 work=4 browser=0 tabs=2 windows=1 layout=2 together=0 breaks=0 films=2 office=0 background=1 processors=1 memory=2 disk=2 desktop=1 names=3 network=1 recorder=1 scanner=2 ours=3 trouble=2 length=0 first=13 morning=0"));
+        // So do those below 3000: written down on 2026-12-28.
+        let ends = "screen=0 power=0 remote=0 evening=0 kills=0 minutes=12";
+        assert_eq!(Life::drawn(2007, 12).text(), format!("seed=2007 pace=2 keys=1 react=5 work=0 browser=2 tabs=0 windows=1 layout=0 together=1 breaks=1 films=2 office=0 background=2 processors=1 memory=0 disk=0 desktop=0 names=3 network=0 recorder=1 scanner=1 ours=2 trouble=1 length=1 first=7 morning=1 thirty=0 game=1 call=1 lid=0 stick=1 printer=1 users=0 drive=1 {ends}"));
+        assert_eq!(Life::drawn(2018, 12).text(), format!("seed=2018 pace=1 keys=1 react=2 work=0 browser=0 tabs=0 windows=1 layout=2 together=0 breaks=1 films=1 office=0 background=1 processors=0 memory=0 disk=0 desktop=0 names=0 network=0 recorder=0 scanner=1 ours=0 trouble=0 length=0 first=0 morning=1 thirty=0 game=0 call=0 lid=0 stick=1 printer=0 users=0 drive=0 {ends}"));
         // The text is the person.
         let l = Life::drawn(1005, 12);
         assert_eq!(Life::parse(&l.text(), 12).unwrap(), l);
@@ -261,12 +278,12 @@ mod tests {
     }
     #[test]
     fn looking_for_new_combinations_finds_more_than_chance() {
-        let odd: Vec<u64> = (0..50).map(|i| 2001 + 2 * i).collect();
-        let even: Vec<u64> = (0..50).map(|i| 2000 + 2 * i).collect();
+        let odd: Vec<u64> = (0..50).map(|i| 3001 + 2 * i).collect();
+        let even: Vec<u64> = (0..50).map(|i| 3000 + 2 * i).collect();
         let (a, all) = covered(&odd);
         let (b, _) = covered(&even);
         assert!(a > b + all / 20, "{a} {b} of {all}");
-        let both: Vec<u64> = (2000..2100).collect();
+        let both: Vec<u64> = (3000..3100).collect();
         assert!(covered(&both).0 * 100 > all * 90, "{:?}", covered(&both));
     }
     #[test]

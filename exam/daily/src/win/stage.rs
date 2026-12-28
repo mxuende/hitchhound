@@ -3,7 +3,7 @@
 use super::act::free_mb;
 use super::crew::Crew;
 use super::evidence::Watch;
-use super::play::{say, Player, DOING, FULL};
+use super::play::{say, wild, Player, DOING, FULL};
 use super::sys::*;
 use crate::day;
 use crate::json::Json;
@@ -158,6 +158,12 @@ impl Tested {
             "again" => {
                 // Somebody double-clicks it a second time: the second copy must go away, the first must stay.
                 let log = self.dir.join("second.jsonl");
+                // How long does it take on this computer, right now, to start any program and see it end?
+                let other = std::thread::spawn(|| {
+                    let from = qpc();
+                    let _ = std::process::Command::new("cmd.exe").args(["/c", "exit"]).status();
+                    ms(qpc() - from) / 1000.0
+                });
                 if let Ok(mut c) = self.run(&log) {
                     let (from, mut gone) = (qpc(), false);
                     for _ in 0..600 {
@@ -167,10 +173,11 @@ impl Tested {
                             break;
                         }
                     }
-                    say(&format!("the second copy went away after {:.1} s: {gone}", ms(qpc() - from) / 1000.0));
-                    if ms(qpc() - from) > 10_000.0 {
+                    let (took, usual) = (ms(qpc() - from) / 1000.0, other.join().unwrap_or(0.0));
+                    say(&format!("the second copy went away after {took:.1} s: {gone}; cmd /c exit at the same moment took {usual:.1} s"));
+                    if took > 10.0 + usual {
                         let last = std::fs::read_to_string(&log).unwrap_or_default().lines().rev().take(3).collect::<Vec<_>>().join(" / ");
-                        self.said_wrong.push(format!("a second copy stayed for {:.0} s; its log: {last}", ms(qpc() - from) / 1000.0));
+                        self.said_wrong.push(format!("a second copy stayed for {took:.0} s, cmd /c exit took {usual:.1} s; its log: {last}"));
                         let _ = c.kill();
                     }
                 }
@@ -500,7 +507,14 @@ impl Day {
         let job = Job::new();
         step("starting the household programs", 90);
         let noise = if life.fixed.is_some() { 4 } else { [4, 0, 9][usize::from(life.level("background"))] };
-        let other = life.level("users") > 0 && crate::win::crew::other_user(&dir);
+        let account = life.level("users") + life.level("remote") > 0 && crate::win::crew::other_user(&dir);
+        if life.level("remote") > 0 && account {
+            wild::remote_ready();
+        }
+        if life.level("power") > 0 {
+            wild::battery(true);
+        }
+        let other = life.level("users") > 0 && account;
         if life.level("users") > 0 {
             say(&format!("the other user is there: {other}"));
         }
@@ -526,7 +540,13 @@ impl Day {
             step("morning rush", 200);
             p.everything();
         }
+        if life.level("evening") > 0 {
+            p.evening();
+        }
         p.book();
+        // Taken from the dock and put back again.
+        let mut docks = if life.level("screen") == 1 { vec![0.9, 0.6, 0.3] } else { vec![] };
+        let mut away = false;
         let mut lid = life.level("lid") > 0;
         while qpc() < end {
             step("between two things", 300);
@@ -538,6 +558,12 @@ impl Day {
             if lid && now >= total as f64 * 0.45 {
                 lid = false;
                 lid_closed(&mut tested.off);
+            }
+            if docks.last().is_some_and(|d| now >= total as f64 * d) {
+                docks.pop();
+                away = !away;
+                let size = if away { wild::other_size() } else { None };
+                say(&format!("the screen changes to {size:?}: {}", wild::screen(size)));
             }
             if scans && p.side.active() == 0 {
                 p.scan();
@@ -580,6 +606,13 @@ impl Day {
         p.job.kill();
         drop(p);
         step("cleaning the computer", 200);
+        wild::screen(None);
+        if life.level("remote") > 0 {
+            wild::remote_over();
+        }
+        if life.level("power") > 0 {
+            wild::battery(false);
+        }
         new_again();
 
         // ---- the two lists on one clock ----

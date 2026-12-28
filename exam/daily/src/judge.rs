@@ -38,7 +38,25 @@ pub struct Evidence {
     pub io: f64,
     /// How much of all processors was in use, 0 to 1.
     pub full: Option<f64>,
+    /// `ran` and `own` were counted by the processor itself for exactly this silence, not by looking now and then.
+    pub exact: bool,
+    /// Who really moved data to and from the disk, by Windows' own counters: share of the bytes, share of the requests, most first.
+    pub disk: Vec<(String, f64, f64)>,
+    /// All programs together: MB and requests per second.
+    pub disk_rate: (f64, f64),
     pub text: String,
+}
+impl Evidence {
+    /// The processor's own count for this silence: the frozen thread, and all threads of its program, in processors.
+    pub fn count(&mut self, thread: f64, program: f64) {
+        let thread = thread.clamp(0.0, 1.0);
+        let both = self.ready + self.waited;
+        if both > 0.0 {
+            (self.ready, self.waited) = ((1.0 - thread) * self.ready / both, (1.0 - thread) * self.waited / both);
+        }
+        (self.ran, self.own, self.exact) = (thread, program, true);
+        self.text = format!("counted: it ran {:.0}%, its program {:.0}% of the silence; {}", thread * 100.0, program * 100.0, self.text);
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -81,6 +99,8 @@ pub struct Said {
     pub why: String,
     /// What the time went into, as our program noted it.
     pub cost: String,
+    /// Memory was short: the recording waited so long before it was saved, on purpose.
+    pub held_ms: f64,
     /// Neither a chain nor shares: nothing was recorded or saved.
     pub empty: bool,
     pub hiccup: Hiccup,
@@ -170,6 +190,7 @@ pub fn said(j: &Json, clock: impl Fn(i64) -> f64) -> Said {
             Json::Arr(a) => a.iter().map(Json::str).collect::<Vec<_>>().join("; "),
             w => w.str().into(),
         },
+        held_ms: j.get("held_ms").num(),
         cost: {
             let n = |k: &str| j.get(k).num();
             let steps: Vec<String> = j.get("steps_ms").arr().iter().map(|s| format!("{:.0}", s.num())).collect();
@@ -230,7 +251,8 @@ pub fn mark(t: &Truth, s: &Said, victim: &str) -> Mark {
 /// What the evidence alone says about a natural freeze. Empty = it cannot say.
 pub fn guess(e: &Evidence, victim: &str) -> Vec<String> {
     let total: f64 = e.busy.iter().map(|b| b.1).sum();
-    if e.ran >= 0.7 {
+    // Counted exactly, more than half of the silence is the largest part. Looks now and then have to show more.
+    if e.ran >= if e.exact { 0.5 } else { 0.7 } {
         return vec!["itself".into()];
     }
     if e.ready >= 0.6 {
@@ -240,9 +262,37 @@ pub fn guess(e: &Evidence, victim: &str) -> Vec<String> {
             _ => vec![],
         };
     }
+    let others_hold_it = e.blocker.as_ref().is_some_and(|b| b != victim);
+    if e.io >= 0.6 && e.waited >= 0.6 && !others_hold_it && !e.disk.is_empty() {
+        // It waited for a file. Who moved most of the data meanwhile?
+        let other = |f: fn(&(String, f64, f64)) -> f64| e.disk.iter().filter(|d| d.0 != victim).map(f).sum::<f64>();
+        return match e.disk.iter().find(|d| d.0 != victim && d.1.max(d.2) >= 0.6) {
+            _ if e.disk_rate.0 < 10.0 && e.disk_rate.1 < 200.0 => vec!["disk".into(), "itself".into()],
+            Some(d) => vec![d.0.clone()],
+            None if other(|d| d.1) < 0.3 && other(|d| d.2) < 0.3 => vec!["disk".into(), "itself".into()],
+            None => vec![],
+        };
+    }
+    // The window waited for the other threads of its own program, and they computed.
+    if e.exact && e.own >= 0.6 && e.ready < 0.2 && e.io < 0.2 && !others_hold_it {
+        return vec!["itself".into()];
+    }
     match &e.blocker {
         Some(b) if e.waited >= 0.6 => vec![if b == victim { "itself".into() } else { b.clone() }],
         _ => vec![],
+    }
+}
+
+/// What the rules of 2026-12-28 changed about a natural freeze, so that nobody has to take our word for a better number.
+/// The rules before: "itself" from 70% of the silence, no disk counters, no counting of the program's other threads.
+pub fn changed(e: &Evidence, s: &Said, victim: &str) -> Option<&'static str> {
+    let before = natural(&Evidence { exact: false, disk: vec![], ..e.clone() }, s, victim);
+    match (before, natural(e, s, victim)) {
+        (Mark::Unexplained, Mark::Agrees) if e.ran >= 0.5 => Some("half: it computed 50 to 70% of the silence"),
+        (Mark::Unexplained, Mark::Agrees) if e.io >= 0.6 => Some("disk: by the disk counters"),
+        (Mark::Unexplained, Mark::Agrees) => Some("threads: the other threads of the same program computed"),
+        (Mark::Agrees, Mark::Unexplained) => Some("lost: it agreed by the rules before"),
+        _ => None,
     }
 }
 
@@ -475,6 +525,49 @@ mod tests {
         // The network at the end of Windows' own wait chain agrees with "the network".
         let net = Evidence { waited: 1.0, blocker: Some("network".into()), ..Evidence::default() };
         assert_eq!(natural(&net, &line("network", "", "Certain", 1000, 1600), "x.exe"), Mark::Agrees);
+    }
+    #[test]
+    fn counted_time_says_whose_code_computed() {
+        let mut e = Evidence { ran: 0.2, ready: 0.4, waited: 0.4, ..Evidence::default() };
+        assert!(guess(&e, "x.exe").is_empty());
+        e.count(0.6, 0.6);
+        assert_eq!(guess(&e, "x.exe"), ["itself"]);
+        assert!((e.ready - 0.2).abs() < 1e-9 && (e.waited - 0.2).abs() < 1e-9);
+        e.count(0.4, 0.4);
+        assert!(guess(&e, "x.exe").is_empty());
+        // Its other threads computed while the window waited for them; not if another program held it up.
+        let mut e = Evidence { waited: 1.0, ..Evidence::default() };
+        e.count(0.05, 0.8);
+        assert_eq!(guess(&e, "x.exe"), ["itself"]);
+        e.blocker = Some("y.exe".into());
+        assert_eq!(guess(&e, "x.exe"), ["y.exe"]);
+        // Nobody else looked, and it did not run: nothing can be said.
+        let mut e = Evidence::default();
+        e.count(0.02, 0.02);
+        assert!(guess(&e, "x.exe").is_empty());
+    }
+    #[test]
+    fn disk_counters_say_who_moved_the_data() {
+        let e = |disk: &[(&str, f64, f64)], rate| Evidence { waited: 1.0, io: 0.9, blocker: Some("x.exe".into()), disk: disk.iter().map(|d| (d.0.into(), d.1, d.2)).collect(), disk_rate: rate, ..Evidence::default() };
+        assert_eq!(guess(&e(&[("scan.exe", 0.9, 0.5), ("x.exe", 0.1, 0.5)], (80.0, 900.0)), "x.exe"), ["scan.exe"]);
+        assert_eq!(guess(&e(&[("tiny.exe", 0.1, 0.8), ("x.exe", 0.9, 0.2)], (80.0, 900.0)), "x.exe"), ["tiny.exe"]);
+        assert_eq!(guess(&e(&[("x.exe", 0.9, 0.9)], (80.0, 900.0)), "x.exe"), ["disk", "itself"]);
+        assert_eq!(guess(&e(&[("scan.exe", 1.0, 1.0)], (0.5, 20.0)), "x.exe"), ["disk", "itself"]);
+        assert!(guess(&e(&[("a.exe", 0.5, 0.5), ("b.exe", 0.5, 0.5)], (80.0, 900.0)), "x.exe").is_empty());
+        // What the new rules changed is said, in both directions.
+        let itself = line("itself", "", "Certain", 1000, 1600);
+        let scan = line("program", "scan.exe", "Certain", 1000, 1600);
+        let flood = e(&[("scan.exe", 0.9, 0.5)], (80.0, 900.0));
+        assert!(changed(&flood, &scan, "x.exe").is_some_and(|c| c.starts_with("disk")));
+        assert!(changed(&flood, &itself, "x.exe").is_some_and(|c| c.starts_with("lost")));
+        let mut half = Evidence { ready: 0.5, waited: 0.5, ..Evidence::default() };
+        half.count(0.6, 0.6);
+        assert!(changed(&half, &itself, "x.exe").is_some_and(|c| c.starts_with("half")));
+        half.count(0.8, 0.8);
+        assert_eq!(changed(&half, &itself, "x.exe"), None);
+        // Another program holds it: the chain counts, not the disk.
+        let held = Evidence { blocker: Some("y.exe".into()), ..e(&[("scan.exe", 1.0, 1.0)], (80.0, 900.0)) };
+        assert_eq!(guess(&held, "x.exe"), ["y.exe"]);
     }
     #[test]
     fn a_trouble_for_everybody_must_show() {

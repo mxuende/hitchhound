@@ -151,18 +151,15 @@ impl Day {
         if self.seen.len() > 3 {
             out.push(format!("too many notes: {} in a day", self.seen.len()));
         }
-        // Flat: the last third of its life like the first.
+        // Flat: the lowest value of the last third of its life like that of the first. What is only used for a moment, during
+        // a look, comes and goes; what is lost never comes back, so it lifts the lowest value too.
         for w in self.weight.iter().filter(|w| w.len() >= 9) {
             let third = w.len() / 3;
-            let middle = |f: &dyn Fn(&Weight) -> u64, part: &[Weight]| {
-                let mut v: Vec<u64> = part.iter().map(f).collect();
-                v.sort_unstable();
-                v[v.len() / 2]
-            };
+            let lowest = |f: &dyn Fn(&Weight) -> u64, part: &[Weight]| part.iter().map(f).min().unwrap_or(0);
             for (what, f, more) in [("memory in KB", (|w: &Weight| w.private_kb) as fn(&Weight) -> u64, 1_500), ("handles", |w: &Weight| w.handles.into(), 15), ("windows and drawings", |w: &Weight| w.drawings.into(), 10)] {
-                let (a, b) = (middle(&f, &w[..third]), middle(&f, &w[w.len() - third..]));
+                let (a, b) = (lowest(&f, &w[..third]), lowest(&f, &w[w.len() - third..]));
                 // The first look and the first note load what they need, once. What grows without end grows in every part.
-                let m = middle(&f, &w[third..w.len() - third]);
+                let m = lowest(&f, &w[third..w.len() - third]);
                 if b > a + more && b > m + more / 3 && m > a + more / 3 {
                     out.push(format!("grows: {what} from {a} to {m} to {b}: {}", w.iter().map(|w| f(w).to_string()).collect::<Vec<_>>().join(" ")));
                 }
@@ -203,6 +200,13 @@ impl Day {
             }
             let a = i.map(|i| &self.said[i]);
             let truth = x.truth.as_ref().map_or_else(|| format!("evidence says {:?}", guess(&x.evidence, &x.name)), |t| format!("truth {:?}", t.right));
+            let signs = guess(&x.evidence, &x.name);
+            if let Some(why) = a.filter(|_| x.truth.is_none() && matches!(m, Mark::Agrees | Mark::Unexplained)).and_then(|a| changed(&x.evidence, a, &x.name)) {
+                println!("NEWRULE {why}; {} {:.0} ms {}: {}; {}", time(x.from), x.ms(), x.name, a.map_or(String::new(), Said::who), x.evidence.text);
+            }
+            if m == Mark::Unexplained && !signs.is_empty() {
+                println!("AGAINST {} {:.0} ms {}: we said {}, the watcher's signs say {}; {}", time(x.from), x.ms(), x.name, a.map_or(String::new(), |a| format!("{} {:?} {:?}", a.who(), a.hiccup.verdict.sure, a.hiccup.verdict.how)), signs.join(" or "), x.evidence.text);
+            }
             let part = told(x, &self.said);
             short += usize::from(x.ms() >= 1_000.0 && a.is_some() && part < 0.6);
             println!(
@@ -270,7 +274,8 @@ impl Day {
         let mut whys: BTreeMap<&str, usize> = BTreeMap::new();
         self.said.iter().filter(|s| s.empty).for_each(|s| *whys.entry(if s.why.is_empty() { "no reason given" } else { &s.why }).or_default() += 1);
         whys.iter().for_each(|(w, n)| println!("EMPTY {n} answers: {}", w.chars().take(160).collect::<String>()));
-        let late: Vec<&Said> = self.said.iter().filter(|s| s.after_ms > 5_000.0).collect();
+        let (held, late): (Vec<&Said>, Vec<&Said>) = self.said.iter().filter(|s| s.after_ms > 5_000.0).partition(|s| s.held_ms > 0.0);
+        held.iter().take(40).for_each(|s| println!("HELD {} {} {:.0} ms, answer {:.0} ms after it, waited {:.0} for memory: {}", time(s.from), s.hiccup.victim, s.to - s.from, s.after_ms, s.held_ms, s.cost));
         late.iter().take(40).for_each(|s| println!("LATE {} {} {:.0} ms, answer {:.0} ms after it: {}", time(s.from), s.hiccup.victim, s.to - s.from, s.after_ms, s.cost));
         let after: Vec<f64> = self.said.iter().map(|s| s.after_ms).collect();
         let total = format!(
@@ -373,6 +378,10 @@ mod tests {
         assert_eq!(broke(&|d| d.seen[0].full = 1), ["note over a full screen"]);
         assert_eq!(broke(&|d| (0..3).for_each(|_| d.seen.push(d.seen[0].clone()))), ["too many notes"]);
         assert_eq!(broke(&|d| d.weight = vec![flat(400)]), ["grows", "grows"]);
+        // Person 1001 of 2026-12-28: more only while it looks, and the same memory rising for good.
+        let memory = |d: &mut Day, kb: [u64; 12]| (d.weight = vec![flat(0)], d.weight[0].truncate(12), d.weight[0].iter_mut().zip(kb).for_each(|(w, k)| w.private_kb = k));
+        assert_eq!(broke(&|d| drop(memory(d, [2200, 2212, 3084, 2380, 3204, 2940, 3004, 3464, 3424, 4248, 4248, 2572]))), Vec::<String>::new());
+        assert_eq!(broke(&|d| drop(memory(d, [2200, 2212, 3084, 2380, 3204, 2940, 3004, 3464, 3924, 4248, 4248, 4100]))), ["grows"]);
         // One step up, at the first look, is no growth.
         assert_eq!(broke(&|d| d.weight[0].iter_mut().skip(4).for_each(|w| w.handles += 17)), Vec::<String>::new());
         assert_eq!(broke(&|d| d.cost.private_kb = 11_000), ["heavy"]);

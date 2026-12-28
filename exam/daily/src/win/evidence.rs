@@ -12,6 +12,7 @@ use windows_sys::Wdk::System::SystemInformation::NtQuerySystemInformation;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::Diagnostics::Debug::*;
 use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::System::WindowsProgramming::{QueryProcessCycleTime, QueryThreadCycleTime};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Debug)]
@@ -26,6 +27,8 @@ pub struct Gap {
     pub name: String,
     /// Age of the program when the silence began.
     pub age_ms: u64,
+    /// Counted by the processor for exactly this silence: the frozen thread and its program, in processors.
+    pub counted: Option<(f64, f64)>,
     pub evidence: Evidence,
 }
 
@@ -81,13 +84,16 @@ impl Watch {
             if let Some(e) = seen.get(&x.asked) {
                 x.evidence = e.clone();
             }
+            if let Some((thread, program)) = x.counted {
+                x.evidence.count(thread, program);
+            }
             // The worst moment from just before to just after.
             let near = rooms.iter().filter(|r| r.0 > x.from - freq() / 5 && r.0 < x.to + freq() / 5).map(|r| r.1);
             if let Some(r) = near.reduce(|a, b| Room { free_mb: a.free_mb.min(b.free_mb), free: a.free.min(b.free), promised: a.promised.max(b.promised), ..b }) {
                 let e = &mut x.evidence;
                 e.memory = Some(e.memory.map_or((r.free, r.promised), |m| (m.0.min(r.free), m.1.max(r.promised))));
-                if e.text.is_empty() {
-                    e.text = format!("only the memory was looked at: {:.0} MB free ({:.0}%), {:.0}% promised", r.free_mb, r.free * 100.0, r.promised * 100.0);
+                if !e.text.contains("memory") {
+                    e.text = format!("{}only the memory was looked at: {:.0} MB free ({:.0}%), {:.0}% promised", e.text, r.free_mb, r.free * 100.0, r.promised * 100.0);
                 }
             }
         }
@@ -100,6 +106,7 @@ fn watcher(s: &Shared) {
     let (busy, last_from, last_to) = (wide(BUSY), wide(LAST[0]), wide(LAST[1]));
     let mut last = qpc();
     let mut before = 0;
+    let mut meter = Meter::default();
     while !s.stop.load(Relaxed) {
         sleep(20);
         let now = qpc();
@@ -122,6 +129,8 @@ fn watcher(s: &Shared) {
         let mut from = if says != 0 { says } else { qpc() };
         s.asked.store(w.hwnd, Relaxed);
         s.open.store(from, Relaxed);
+        meter.of(w.tid, w.pid);
+        let count = meter.read();
         let to = if says != 0 {
             while unsafe { GetPropW(h, busy.as_ptr()) } as i64 == says && !s.stop.load(Relaxed) {
                 sleep(5);
@@ -133,6 +142,8 @@ fn watcher(s: &Shared) {
             unsafe { SendMessageTimeoutW(h, WM_NULL, 0, 0, SMTO_NORMAL, 90_000, &mut r) };
             qpc()
         };
+        // A window that says itself that it is busy may have begun before we came: the count must cover nearly all of it.
+        let counted = count.zip(meter.read()).filter(|(a, _)| ms(to - a.at) >= 0.8 * ms(to - from)).and_then(|(a, b)| a.until(&b));
         let asked = from;
         if says == 0 && ms(to - from) >= 100.0 && class_of(h) == CLASS {
             from = from.min(unsafe { GetPropW(h, last_from.as_ptr()) } as i64).max(from - freq() / 10);
@@ -141,9 +152,98 @@ fn watcher(s: &Shared) {
         last = qpc();
         if ms(to - from) >= 100.0 {
             let mut all = s.gaps.lock().unwrap_or_else(|e| e.into_inner());
-            all.push(Gap { w, from, asked, to, input_ago_ms: ago, name: name_of(w.pid), age_ms: age_of(w.pid).saturating_sub(ms(qpc() - from) as u64), evidence: Evidence::default() });
+            all.push(Gap { w, from, asked, to, input_ago_ms: ago, name: name_of(w.pid), age_ms: age_of(w.pid).saturating_sub(ms(qpc() - from) as u64), counted, evidence: Evidence::default() });
         }
     }
+}
+
+// ---- counted by the processor ----
+
+/// The processor's own cycle counters of one thread and its program. Exact, where the usual processor time moves in steps of 16 ms.
+#[derive(Default)]
+pub struct Meter {
+    who: (u32, u32),
+    handles: [isize; 2],
+}
+pub struct Count {
+    at: i64,
+    clock: u64,
+    thread: u64,
+    program: u64,
+}
+impl Count {
+    /// Shares of the time between two counts, in processors.
+    pub fn until(&self, b: &Count) -> Option<(f64, f64)> {
+        let all = b.clock.checked_sub(self.clock).filter(|c| *c > 0)? as f64;
+        Some((b.thread.checked_sub(self.thread)? as f64 / all, b.program.checked_sub(self.program)? as f64 / all))
+    }
+}
+impl Meter {
+    pub fn of(&mut self, tid: u32, pid: u32) {
+        if self.who == (tid, pid) {
+            return;
+        }
+        self.close();
+        self.who = (tid, pid);
+        self.handles = unsafe { [OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, tid) as isize, OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) as isize] };
+    }
+    pub fn read(&self) -> Option<Count> {
+        let (mut thread, mut program) = (0, 0);
+        let good = unsafe { QueryThreadCycleTime(self.handles[0] as HANDLE, &mut thread) != 0 && QueryProcessCycleTime(self.handles[1] as HANDLE, &mut program) != 0 };
+        good.then(|| Count { at: qpc(), clock: unsafe { std::arch::x86_64::_rdtsc() }, thread, program })
+    }
+    fn close(&mut self) {
+        for h in std::mem::take(&mut self.handles) {
+            if h != 0 {
+                unsafe { CloseHandle(h as HANDLE) };
+            }
+        }
+    }
+}
+impl Drop for Meter {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// Do the two counters say what is known? A thread that computes, one that sleeps, one that does both; and 48 MB written to
+/// the disk by ourselves.
+pub fn counters_are_right() -> bool {
+    let mut good = true;
+    for (name, busy, idle, low, high) in [("computes", 400, 0, 0.8, 1.01), ("sleeps", 0, 400, -0.01, 0.02), ("does both", 20, 20, 0.3, 0.7)] {
+        let (tell, told) = std::sync::mpsc::channel();
+        let end = Arc::new(AtomicBool::new(false));
+        let e = end.clone();
+        let t = std::thread::spawn(move || {
+            let _ = tell.send(unsafe { GetCurrentThreadId() });
+            while !e.load(Relaxed) {
+                let from = qpc();
+                while ms(qpc() - from) < f64::from(busy) && !e.load(Relaxed) {}
+                sleep(idle);
+            }
+        });
+        let mut m = Meter::default();
+        m.of(told.recv().unwrap_or(0), std::process::id());
+        sleep(50);
+        let a = m.read();
+        sleep(500);
+        let share = a.zip(m.read()).and_then(|(a, b)| a.until(&b));
+        end.store(true, Relaxed);
+        let _ = t.join();
+        println!("counters: a thread that {name}: {share:.3?}");
+        good &= share.is_some_and(|s| s.0 >= low && s.0 <= high && s.1 >= s.0 - 0.02);
+    }
+    let mut buffer = vec![0u64; 262_144];
+    let me = std::process::id();
+    let moved = |b: &mut Vec<u64>| table(b, 0).and_then(|t| t.disk.get(&me).copied());
+    let a = moved(&mut buffer);
+    let file = std::env::temp_dir().join("daily-counters.bin");
+    let wrote = std::fs::File::create(&file).and_then(|mut f| std::io::Write::write_all(&mut f, &vec![7u8; 48 << 20]).and_then(|()| f.sync_all()));
+    let b = moved(&mut buffer);
+    let _ = std::fs::remove_file(&file);
+    let mb = a.zip(b).map(|(a, b)| ((b.0 - a.0) as f64 / 1048576.0, b.1 - a.1));
+    println!("counters: 48 MB written ({}): Windows counted {mb:.1?} (MB, requests) for us", wrote.is_ok());
+    good && mb.is_some_and(|m| m.0 >= 24.0 && m.0 < 200.0 && m.1 > 0)
 }
 
 // ---- the table of all threads ------------------------------------------------------------
@@ -153,6 +253,8 @@ struct Table {
     at: i64,
     /// pid -> name, processor time in 100 ns, bytes read and written.
     programs: HashMap<u32, (String, i64, i64)>,
+    /// pid -> bytes and requests that really went to a disk. Empty when Windows does not tell.
+    disk: HashMap<u32, (i64, i64)>,
     /// The thread we ask for: processor time in 100 ns, state, reason of the wait.
     thread: Option<(i64, u32, u32)>,
     room: Option<Room>,
@@ -189,15 +291,23 @@ fn fetched(t: &Table) -> u32 {
     t.room.map_or(0, |r| r.fetched)
 }
 
+/// Windows' full table (148) has the disk counters of every program; only an administrator gets it. Else the plain one (5).
+static FULL: AtomicBool = AtomicBool::new(true);
+
 fn table(buffer: &mut Vec<u64>, tid: u32) -> Option<Table> {
     let mut need = 0;
-    for _ in 0..4 {
-        let r = unsafe { NtQuerySystemInformation(5, buffer.as_mut_ptr().cast(), (buffer.len() * 8) as u32, &mut need) };
+    for _ in 0..5 {
+        let r = unsafe { NtQuerySystemInformation(if FULL.load(Relaxed) { 148 } else { 5 }, buffer.as_mut_ptr().cast(), (buffer.len() * 8) as u32, &mut need) };
         if r == 0 {
             break;
         }
-        buffer.resize(need as usize / 8 + 32_768, 0);
+        if r != STATUS_INFO_LENGTH_MISMATCH {
+            FULL.store(false, Relaxed);
+        }
+        buffer.resize(buffer.len().max(need as usize / 8 + 32_768), 0);
     }
+    let full = FULL.load(Relaxed);
+    let size = if full { 0x88 } else { 0x50 }; // of one thread
     let bytes: &[u8] = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast(), buffer.len() * 8) };
     let u32_at = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     let i64_at = |at: usize| bytes.get(at..at + 8).map(|b| i64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]));
@@ -211,10 +321,15 @@ fn table(buffer: &mut Vec<u64>, tid: u32) -> Option<Table> {
         let name = bytes.get(name_at..name_at.wrapping_add(len)).map(|b| String::from_utf16_lossy(&b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>())).unwrap_or_default();
         t.programs.insert(pid, (name.to_lowercase(), i64_at(p + 0x28)? + i64_at(p + 0x30)?, i64_at(p + 0xE8)? + i64_at(p + 0xF0)?));
         for i in 0..threads {
-            let q = p + 0x100 + i * 0x50;
+            let q = p + 0x100 + i * size;
             if i64_at(q + 0x30)? as u32 == tid {
                 t.thread = Some((i64_at(q)? + i64_at(q + 8)?, u32_at(q + 0x44)?, u32_at(q + 0x48)?));
             }
+        }
+        if full {
+            // Behind the threads: bytes read, bytes written, reads, writes, flushes.
+            let q = p + 0x100 + threads * size;
+            t.disk.insert(pid, (i64_at(q)? + i64_at(q + 8)?, i64_at(q + 16)? + i64_at(q + 24)?));
         }
         if next == 0 {
             return Some(t);
@@ -340,7 +455,7 @@ fn asker(s: &Shared) {
                 let mut all = s.gaps.lock().unwrap_or_else(|e| e.into_inner());
                 if ms(to - x.0) >= 150.0 && !all.iter().any(|g| g.w.pid == x.1.pid && g.from < to && g.to > x.0) {
                     let e = Evidence { waited: 1.0, blocker: x.3, text: format!("it had asked another window and waited; chain {}", x.2), ..Evidence::default() };
-                    all.push(Gap { w: x.1, from: x.0, asked: 0, to, input_ago_ms: input_ago(), name: name_of(x.1.pid), age_ms: age_of(x.1.pid).saturating_sub(ms(to - x.0) as u64), evidence: e });
+                    all.push(Gap { w: x.1, from: x.0, asked: 0, to, input_ago_ms: input_ago(), name: name_of(x.1.pid), age_ms: age_of(x.1.pid).saturating_sub(ms(to - x.0) as u64), counted: None, evidence: e });
                 }
                 since = None;
             }
@@ -426,6 +541,18 @@ fn sampler(s: &Shared) {
                     x.1 += io - old.map_or(0, |o| o.2);
                 }
             }
+            let mut real: HashMap<&str, (f64, f64)> = HashMap::new();
+            for (pid, d) in &after.disk {
+                let (old, name) = (b.disk.get(pid).copied().unwrap_or_default(), after.programs.get(pid).map_or("", |p| p.0.as_str()));
+                let x = real.entry(name).or_default();
+                (x.0, x.1) = (x.0 + (d.0 - old.0).max(0) as f64, x.1 + (d.1 - old.1).max(0) as f64);
+            }
+            let sum = real.values().fold((0.0, 0.0), |a, x| (a.0 + x.0, a.1 + x.1));
+            e.disk_rate = (sum.0 / 1048.576 / time, sum.1 * 1000.0 / time);
+            // The kernel writes for everybody: under its name it stands as "system".
+            e.disk = real.into_iter().filter(|x| x.1.0 + x.1.1 > 0.0).map(|(n, x)| (n.to_string(), x.0 / sum.0.max(1.0), x.1 / sum.1.max(1.0))).collect();
+            e.disk.sort_by(|a, b| (b.1 + b.2).total_cmp(&(a.1 + a.2)));
+            e.disk.truncate(6);
             let processors = unsafe { GetActiveProcessorCount(0) }.max(1);
             e.full = Some(busy.values().map(|x| x.0).sum::<f64>() / time / f64::from(processors));
             let mut disk: Vec<_> = busy.iter().map(|(n, x)| (n.to_string(), x.1)).collect();
@@ -436,11 +563,13 @@ fn sampler(s: &Shared) {
             let mut st: Vec<_> = states.iter().collect();
             st.sort_by_key(|x| std::cmp::Reverse(x.1));
             e.text = format!(
-                "states {}; over {time:.0} ms: processors {:.0}% in use, cpu {}; disk {}; memory {:.0} MB free, {:.0}% promised, {} pages fetched; chain {}",
+                "states {}; over {time:.0} ms: processors {:.0}% in use, cpu {}; files {}; disk {:.0} MB/s {:.0} requests/s {}; memory {:.0} MB free, {:.0}% promised, {} pages fetched; chain {}",
                 st.iter().take(3).map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(" "),
                 e.full.unwrap_or(0.0) * 100.0,
                 list.iter().take(5).map(|(n, t)| format!("{n} {t:.0}")).collect::<Vec<_>>().join(" "),
                 disk.iter().take(3).filter(|d| d.1 > 1 << 20).map(|(n, b)| format!("{n} {} MB", b >> 20)).collect::<Vec<_>>().join(" "),
+                e.disk_rate.0, e.disk_rate.1,
+                e.disk.iter().take(3).map(|d| format!("{} {:.0}%/{:.0}%", d.0, d.1 * 100.0, d.2 * 100.0)).collect::<Vec<_>>().join(" "),
                 low.map_or(-1.0, |l| l.free_mb), low.map_or(-1.0, |l| l.promised * 100.0), fetched(&after).wrapping_sub(fetched(b)), chain.0
             );
             e.own = list.iter().find(|x| x.0 == name_of(w.pid)).map_or(0.0, |x| x.1 / time);

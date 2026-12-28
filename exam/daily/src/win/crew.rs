@@ -134,6 +134,14 @@ impl Crew {
             let _ = writeln!(i, "{verb} {from} {to} {} {word}", i32::from(busy)).and_then(|()| i.flush());
         }
     }
+    /// Somebody ends one of the programs that are just there. Those with a part in the troubles stay.
+    pub fn end_one(&mut self, r: &mut Rng) -> Option<String> {
+        let mut there: Vec<&'static str> = self.children.keys().copied().filter(|k| k.starts_with("noise")).collect();
+        there.sort_unstable();
+        let role = *there.get(r.range(0, there.len().max(1) as u64 - 1) as usize)?;
+        let _ = self.children.remove(role)?.kill();
+        Some(self.name(role))
+    }
     pub fn gone(&mut self) -> Vec<String> {
         let names = &self.names;
         self.children.iter_mut().filter_map(|(r, c)| c.try_wait().is_ok_and(|s| s.is_some()).then(|| names[r].clone())).collect()

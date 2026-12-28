@@ -63,7 +63,7 @@ pub fn chains(what: &str) -> i32 {
     if WAYS.contains(&what) {
         return first_steps(what);
     }
-    let mut good = true;
+    let mut good = super::evidence::counters_are_right();
     for way in WAYS {
         let ends: Vec<_> = (0..20).filter_map(|_| std::process::Command::new(std::env::current_exe().ok()?).args(["chains", way]).creation_flags(NORMAL).output().ok()).map(|o| o.status.code()).collect();
         let (mute, crashes) = (ends.iter().filter(|c| **c == Some(7)).count(), ends.iter().filter(|c| !matches!(c, Some(0 | 7))).count());

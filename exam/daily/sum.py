@@ -25,7 +25,7 @@ def ending(lines):
 def main(folder, asked):
     total, people, broke = {}, [], {}
     seen = set()
-    parts = {"wrong answers": [], "rules broken": [], "notes": [], "answers without evidence": [], "only a part of the freeze told": [], "answers later than 5 s": [], "how they ended": []}
+    parts = {"wrong answers": [], "rules broken": [], "notes": [], "judged otherwise by the rules of 2026-12-28 (half, disk, threads: confirmed only by the new rule)": [], "answers the watcher's signs speak against": [], "answers without evidence": [], "only a part of the freeze told": [], "answers later than 5 s": [], "answers that waited until memory was back, on purpose": [], "how they ended": []}
     told = collections.Counter()
     kinds, doubts = collections.defaultdict(collections.Counter), collections.Counter()
     for f in sorted(pathlib.Path(folder).rglob("*.txt")):
@@ -64,6 +64,12 @@ def main(folder, asked):
                 parts["notes"].append(f"{who} {l.strip()}")
             elif l.startswith("LATE "):
                 parts["answers later than 5 s"].append(f"{who} {l[5:]}")
+            elif l.startswith("AGAINST "):
+                parts["answers the watcher's signs speak against"].append(f"{who} {l[8:]}")
+            elif l.startswith("NEWRULE "):
+                parts["judged otherwise by the rules of 2026-12-28 (half, disk, threads: confirmed only by the new rule)"].append(f"{who} {l[8:]}")
+            elif l.startswith("HELD "):
+                parts["answers that waited until memory was back, on purpose"].append(f"{who} {l[5:]}")
             elif l.startswith("EMPTY "):
                 parts["answers without evidence"].append(f"{who} {l[6:]}")
             elif re.match(r"ENDED .* with [^0]", l) or l.startswith("::error::stuck") or l.startswith("##[error]stuck"):

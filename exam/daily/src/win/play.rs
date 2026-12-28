@@ -14,6 +14,9 @@ use std::sync::Mutex;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+#[path = "wild.rs"]
+pub mod wild;
+
 /// 0 = no, 1 = film, 2 = presentation fill the screen.
 pub static FULL: AtomicU32 = AtomicU32::new(0);
 pub static DOING: Mutex<String> = Mutex::new(String::new());
@@ -162,7 +165,7 @@ impl Player {
     /// Tidy people close what they do not need any more.
     fn tidy(&mut self, but: &str) {
         self.windows.retain(|_, (w, _)| alive(w));
-        while self.life.fixed.is_none() && self.life.level("windows") == 0 && self.windows.len() > 4 {
+        while self.life.fixed.is_none() && self.life.level("windows") == 0 && self.life.level("evening") == 0 && self.windows.len() > 4 {
             let Some(k) = self.windows.iter().filter(|(k, _)| *k != but && *k != "book").min_by_key(|(_, x)| x.1).map(|(k, _)| k.clone()) else { return };
             self.shut(&k);
         }
@@ -312,7 +315,14 @@ impl Player {
                 }
             }
             // A game over the whole screen; now and then something else is looked up in between.
+            "remote" => self.remote(),
+            "ends-programs" => self.ends_programs(),
             "game" => {
+                // Old games bring their own screen size; whoever changes to another window gets the usual one back.
+                let own = if self.life.level("screen") == 2 { wild::other_size() } else { None };
+                if own.is_some() {
+                    say(&format!("the game wants {own:?}: {}", wild::screen(own)));
+                }
                 let line = format!("\"{}\" game {}", self.crew.child(), self.path("records.bin"));
                 let exe = self.crew.name("child");
                 let before = windows();
@@ -329,11 +339,20 @@ impl Player {
                         sleep(self.r.range(80, 420) as u32);
                     }
                     press(&[VK_MENU, VK_TAB]);
+                    if own.is_some() {
+                        wild::screen(None);
+                    }
                     sleep(400);
                     FULL.store(0, Relaxed);
                     self.think(1_500, 9_000);
                     press(&[VK_MENU, VK_TAB]);
+                    if own.is_some() {
+                        wild::screen(own);
+                    }
                     sleep(300);
+                }
+                if own.is_some() {
+                    wild::screen(None);
                 }
                 close(&w);
                 sleep(800);

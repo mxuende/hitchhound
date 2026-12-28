@@ -130,14 +130,24 @@ jobs:
           choco install libreoffice-still -y --no-progress --limit-output 2>&1 | tail -4
           ls -l "/c/Program Files/LibreOffice/program/soffice.exe"
       - name: As on a computer at home, the virus scanner is on
+        continue-on-error: true
         timeout-minutes: 4
         shell: pwsh
         run: |
-          Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false -ScanAvgCPULoadFactor 50
-          foreach ($p in (Get-MpPreference).ExclusionPath) { Remove-MpPreference -ExclusionPath $p }
+          # On a new computer the scanner's service may still be starting (0x800106ba). Without it the day is played all the same,
+          # and the log says so.
+          for ($n = 1; $n -le 12; $n++) {
+            try {
+              if ((Get-Service WinDefend).Status -ne 'Running') { Start-Service WinDefend }
+              Set-MpPreference -ErrorAction Stop -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false -ScanAvgCPULoadFactor 50
+              foreach ($p in (Get-MpPreference -ErrorAction Stop).ExclusionPath) { Remove-MpPreference -ErrorAction Stop -ExclusionPath $p }
+              break
+            } catch { "try ${n}: $($_.Exception.Message)"; Start-Sleep 10 }
+          }
           Start-Sleep 8
-          $s = Get-MpComputerStatus
-          "real-time protection $($s.RealTimeProtectionEnabled), on access $($s.OnAccessProtectionEnabled), left out: '$((Get-MpPreference).ExclusionPath)'"
+          try { $s = Get-MpComputerStatus -ErrorAction Stop } catch { "::warning::the virus scanner is NOT on: $($_.Exception.Message)" }
+          "SCANNER real-time protection $($s.RealTimeProtectionEnabled), on access $($s.OnAccessProtectionEnabled), tries $n"
+          exit 0
       - name: The day
         timeout-minutes: 118
         run: |
