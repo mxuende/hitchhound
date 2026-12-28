@@ -518,9 +518,21 @@ fn disk(s: &mut Stage, r: &mut Report) {
 
     // Started while there was room, the program has put a file aside whose place it uses later. Started on a full disk it has not.
     let ballast_file = "C:\\r\\ballast.bin";
-    for (early, sizes) in [(true, &[40u64, 20, 0][..]), (false, &[20, 0])] {
-        let when = if early { "" } else { "-started-late" };
-        r.step(&format!("the disk is full{}", if early { "" } else { " before the program starts" }));
+    let second = free("D:\\") > 1 << 30; // is there a second disk with room at all?
+    println!("  second disk: {second}, {} MB free", free("D:\\") >> 20);
+    for (early, both, sizes) in [(true, false, &[40u64, 20, 0][..]), (false, false, &[20, 0]), (false, true, &[20, 0])] {
+        if !early && !both && !second {
+            continue;
+        }
+        let when = match (early, both) {
+            (true, _) => "",
+            (_, false) => "-started-late",
+            _ => "-started-late-all-disks",
+        };
+        r.step(&format!("the disk is full{when}"));
+        if both && second {
+            println!("  D: filled: {:?}", ballast("D:\\rough-ballast.bin", free("D:\\") - (100 << 20)));
+        }
         let mut running = if early { go(s, r, "disk-full", &[]) } else { None };
         if early {
             sleep(5000);
@@ -550,36 +562,72 @@ fn disk(s: &mut Stage, r: &mut Report) {
             let see = stop.clone();
             let from = free("C:\\") >> 10;
             let watcher = std::thread::spawn(move || {
-                let (mut least, mut most) = (u64::MAX, 0);
+                let (mut least, mut most, mut there) = (u64::MAX, 0, 0);
                 while see.load(std::sync::atomic::Ordering::Relaxed) == 0 {
                     least = least.min(free("C:\\") >> 10);
                     most = most.max(leftovers().iter().map(|f| f.1 >> 10).sum::<u64>());
+                    there = there.max(elsewhere().len()); // the folder and the file in it
                     sleep(1);
                 }
-                (least, most)
+                (least, most, there)
             });
             let said = w.lines().len();
             let a = rounds(s, w, &mut v, &two, 2, 700, &format!("{} MB free", left >> 10));
             stop.store(1, std::sync::atomic::Ordering::Relaxed);
-            let (least, ours) = watcher.join().unwrap_or((0, 0));
+            let (least, ours, there) = watcher.join().unwrap_or((0, 0, 0));
             let told = w.lines().iter().skip(said).filter(|l| l.contains("\"stall\"") && l.contains("disk is full")).count() as u32;
             // 34 MB are needed to write normally and to leave 10 MB alone. The rest of Windows writes a little too, up to 2 MB were seen;
             // a recording of ours would be 13 to 24 MB.
             let spared = if from >= 34 << 10 { least >= 10 << 10 } else { least + (4 << 10) >= from };
-            let good = if early { a.right == 4 } else { ours == 0 && told >= a.unsure && a.answered() == 4 };
+            let good = match (early, both) {
+                (true, _) => a.right == 4,
+                (_, false) => a.right == 4 && ours == 0 && there > 0 && elsewhere().is_empty(),
+                _ => ours == 0 && there == 0 && a.right == 0 && told >= a.unsure && a.answered() == 4,
+            };
+            if !early && !both && *keep_mb == 0 {
+                // killed while its recording lies on the other disk: the next start has to find it there
+                let (mut hit, mut left_there) = (0, 0);
+                for _ in 0..6 {
+                    if hit == 1 {
+                        break;
+                    }
+                    v.ready();
+                    v.p.tell("sleep 700");
+                    let end = Instant::now() + Duration::from_secs(4);
+                    while Instant::now() < end && hit == 0 {
+                        if elsewhere().iter().any(|f| f.0.ends_with(".etl")) {
+                            w.guards().iter().for_each(|p| {
+                                kill(*p);
+                            });
+                            kill(w.p.pid);
+                            hit = 1;
+                        }
+                    }
+                    v.truth(4000);
+                }
+                sleep(300);
+                left_there += elsewhere().len();
+                if let Some(new) = go(s, r, "disk-full-killed-on-another-disk", &[]) {
+                    sleep(500);
+                    let after = elsewhere();
+                    r.check("disk-full-killed-on-another-disk", hit == 1 && left_there > 0 && after.is_empty(), format!("killed={hit} left_there={left_there} after_the_next_start={after:?}"));
+                    *w = new;
+                }
+            }
             let _ = (std::fs::remove_file(ballast_file), std::fs::remove_file(more));
             room();
             // the disk of such a machine can be busy for a minute after that; there must be an answer, however late
             let b = patient(s, w, &mut v, 1, "space again");
             let files: Vec<_> = leftovers().into_iter().filter(|f| f.0.ends_with(".etl")).collect();
-            r.check(&format!("disk-full-{keep_mb}-mb{when}"), made.is_ok() && from >> 10 <= keep_mb + 8 && spared && good && files.is_empty() && a.wrong + b.wrong == 0 && b.answered() == 1 && w.alive(), format!("free_kb={from} least_free_kb={least} largest_files_of_ours_kb={ours} said_that_the_disk_is_full={told} full: {} | space again: {} | files={files:?} made={made:?}", a.text(), b.text()));
+            r.check(&format!("disk-full-{keep_mb}-mb{when}"), made.is_ok() && from >> 10 <= keep_mb + 8 && spared && good && files.is_empty() && a.wrong + b.wrong == 0 && b.answered() == 1 && w.alive(), format!("free_kb={from} least_free_kb={least} largest_files_of_ours_kb={ours} files_on_another_disk={there} said_that_the_disk_is_full={told} full: {} | space again: {} | files={files:?} made={made:?}", a.text(), b.text()));
             if !early {
-                running.take().into_iter().for_each(|w| clean_end(s, r, &format!("disk-full-{keep_mb}-mb-started-late-clean-end"), w));
+                running.take().into_iter().for_each(|w| clean_end(s, r, &format!("disk-full-{keep_mb}-mb{when}-clean-end"), w));
             }
         }
         if let Some(w) = running {
             clean_end(s, r, "disk-full-clean-end", w);
         }
+        let _ = std::fs::remove_file("D:\\rough-ballast.bin");
         s.sweep();
     }
 

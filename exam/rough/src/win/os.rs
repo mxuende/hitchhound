@@ -205,8 +205,17 @@ pub fn temp_folder() -> String {
 
 /// Files and folders the program has left in Windows' temporary folder, with their size.
 pub fn leftovers() -> Vec<(String, u64)> {
+    ours_in(&temp_folder())
+}
+
+/// The same in the roots of the other drives, with the whole path. When C: is full a recording may go there.
+pub fn elsewhere() -> Vec<(String, u64)> {
+    ["D:", "E:", "F:"].iter().flat_map(|d| ours_in(&format!("{d}\\")).into_iter().map(move |(f, n)| (format!("{d}\\{f}"), n))).collect()
+}
+
+fn ours_in(folder: &str) -> Vec<(String, u64)> {
     let mut out = vec![];
-    for d in std::fs::read_dir(temp_folder()).into_iter().flatten().flatten() {
+    for d in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let name = d.file_name().to_string_lossy().into_owned();
         if name.to_lowercase().starts_with("lagcam-") || name.to_lowercase().starts_with("hitchhound-") {
             out.push((name.clone(), 0));

@@ -284,7 +284,7 @@ impl Stage {
         for s in sessions().into_iter().filter(|s| ours(&s.name)) {
             out.push(format!("recording \"{}\"", s.name));
         }
-        for (f, n) in leftovers() {
+        for (f, n) in leftovers().into_iter().chain(elsewhere()) {
             out.push(format!("file {f} ({} KB)", n / 1024));
         }
         for p in processes().into_iter().filter(|p| p.name.eq_ignore_ascii_case("lagcam.exe")) {
@@ -300,9 +300,9 @@ impl Stage {
         for s in sessions().into_iter().filter(|s| ours(&s.name) || s.name.starts_with("rough ")) {
             stop_session(&s.name);
         }
-        for (f, _) in leftovers() {
-            let p = format!("{}\\{f}", temp_folder());
-            let _ = if f.contains('\\') { std::fs::remove_file(&p) } else { std::fs::remove_dir_all(&p) };
+        for (f, _) in leftovers().into_iter().map(|(f, n)| (format!("{}\\{f}", temp_folder()), n)).chain(elsewhere()) {
+            let p = f.clone();
+            let _ = if std::path::Path::new(&p).is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
         }
     }
 
