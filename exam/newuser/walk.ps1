@@ -110,17 +110,19 @@ $startMenu = {
 
 # One double-click on a file and all that follows: Windows' own questions, ours, until our page is there.
 function Walk($name, $file, $expect) {
-  $script:clicks = 1; $box = $null; $hidden = 0
+  $script:clicks = 1; $script:warned = 0; $box = $null; $hidden = 0
   $script:was = @(); if ($file -is [scriptblock]) { & $file } else { DoubleClick $file }; $before = @($script:was); $t = Get-Date
   while (((Get-Date) - $t).TotalSeconds -lt 60) {
-    $w = News $before | Where-Object { $_ -notmatch '\|System Properties' -and $_ -match '\|#32770\||SmartScreen|Windows protected|Security Warning|\|Shell_Dialog' } | Select-Object -First 1
+    $w = News $before | Where-Object { $_ -notmatch '\|System Properties' -and $_ -match '\|#32770\||SmartScreen|Windows protected|Security Warning|\|Shell_Dialog' -and ($_ -notmatch 'SmartScreen|Windows protected' -or (Words ([IntPtr][int64]($_ -split '\|')[0])) -match 'More info|Run anyway') } | Select-Object -First 1
     if ($w) {
       Start-Sleep -Milliseconds 700
       $h = [IntPtr][int64]($w -split '\|')[0]; $words = Words $h
+      # Windows shows its warning in one and the same window each time. On Windows 11 it comes a second time, before the administrator question.
+      if ($w -match 'SmartScreen|Windows protected') { $script:warned++ }
       Say "STEP $name, a window after $([int]((Get-Date) - $t).TotalSeconds) s: $(($w -split '\|')[2..3] -join ' | '): $words"
       Picture "$name-question-$($script:clicks)"
       if ($w -match '#32770\|Hitchhound') { $box = $words; if ([U]::GetForegroundWindow() -ne $h) { $hidden++ } }
-      $before += $w
+      if ($w -notmatch 'SmartScreen|Windows protected') { $before += $w }
       foreach ($b in 'More info', 'Run anyway', '^Run$', '^OK$', '^Yes$') { if (Click $h $b) { if ($b -ne 'More info') { break }; Start-Sleep -Milliseconds 700 } }
     }
     $p = News $before | Where-Object { $_ -match $page } | Select-Object -First 1
@@ -128,7 +130,7 @@ function Walk($name, $file, $expect) {
     Start-Sleep -Milliseconds 200
   }
   $s = ((Get-Date) - $t).TotalSeconds
-  Say ("STEP {0}: {1} clicks, {2:0.0} s until our page: {3}" -f $name, $script:clicks, $s, $p)
+  Say ("STEP {0}: {1} clicks, warned by Windows {4} times, {2:0.0} s until our page: {3}" -f $name, $script:clicks, $s, $p, $script:warned)
   Start-Sleep 3; Picture "$name-page"
   if ($p -and [U]::GetForegroundWindow() -ne [IntPtr][int64]($p -split '\|')[0]) { $hidden++ }
   Check "$name-in-front" ($hidden -eq 0) "windows of ours that came up behind others=$hidden"
@@ -192,7 +194,9 @@ if (!$note -and $quiet -eq 6) {
   $note = Await $before 'HitchhoundNote' 60
   Start-Sleep 1; Picture 'note-by-itself'
   if ($note) { Say "STEP the note by itself: $(Words $note.h)" }
+  Get-Content "$data\history.txt" | Select-Object -Last 2 | ForEach-Object { Say "history: $_" }; Get-Content "$data\settings.txt" -ErrorAction SilentlyContinue | ForEach-Object { Say "settings: $_" }
   Stop-Process $f -Force -ErrorAction SilentlyContinue; Set-Date (Get-Date).AddHours(-3) | Out-Null
+  if ($note) { [void][U]::PostMessageW($note.h, 16, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 2 } # the next one must be a new one
 }
 Check 'note-by-itself' ([bool]$note) "note=$([bool]$note) windows_says=$quiet"
 # The menu of our icon, first line: show the last one again.
