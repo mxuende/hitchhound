@@ -149,7 +149,8 @@ fn own_sleep() {
     let (app, busy) = (d.program("app.exe"), d.program("busy.exe"));
     d.run(0, app, 0.0, 1.0, SLEEP).run(1, busy, 0.0, 600.0, READY);
     d.interrupt(500.0, app).run(0, app, 500.0, 501.0, WAIT);
-    expect(&d.ask(app, 0.0, 501.0), "itself", How::OwnWait, Certain);
+    // nobody looked whose code called for it: an add-on inside may have (closer.rs has the rest)
+    expect(&d.ask(app, 0.0, 501.0), "itself", How::OwnWait, Likely);
 }
 
 #[test]

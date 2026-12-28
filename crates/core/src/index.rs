@@ -470,8 +470,10 @@ impl<'a> Index<'a> {
     /// a switch happens. Several processors at once mean that everything was lost for a while.
     pub fn torn(&self, a: Ns, b: Ns) -> usize {
         let mut edges: Vec<(Ns, i32)> = vec![];
-        for l in &self.holes {
-            for h in l[l.partition_point(|h| h.1 <= a)..].iter().take_while(|h| h.0 < b) {
+        for (l, runs) in self.holes.iter().zip(&self.cpus) {
+            // A processor that has been idle until its first switch had nothing to tell; Windows leaves some unused for seconds.
+            let idle = runs.first().map(|r| self.runs[*r as usize]).is_some_and(|r| r.prio == NO_PRIO && self.sort(r.th) == Sort::Idle);
+            for h in l[l.partition_point(|h| h.1 <= a)..].iter().take_while(|h| h.0 < b).filter(|h| !idle || h.0 > self.start) {
                 edges.extend([(h.0, 1), (h.1.max(h.0 + 1), -1)]);
             }
         }

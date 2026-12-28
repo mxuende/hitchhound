@@ -478,7 +478,7 @@ fn a_timer_next_to_network_traffic_proves_nothing() {
 #[test]
 fn a_time_limit_proves_nothing_but_a_plain_sleep_does() {
     // the recording cannot tell "sleep" from "waited in vain for something, with a time limit"
-    for (off, sure) in [(WAIT, Unsure), (SLEEP, Certain)] {
+    for (off, sure) in [(WAIT, Unsure), (SLEEP, Likely)] {
         let mut d = Draw::new(1);
         let app = d.program("app.exe");
         d.run(0, app, 0.0, 1.0, off).woken_by(300.0, app, Waker::Timer).run(0, app, 300.0, 301.0, WAIT);
@@ -976,6 +976,7 @@ fn the_notes_say_why_it_is_not_sure() {
     d.run(0, app, 500.3, 502.0, WAIT);
     let stall = stall_of(app, 0.5, 501.0);
     let mut t = d.trace();
+    t.events.push(Event { t: ms(600.0), kind: Kind::Wake { target: 1, by: Waker::Interrupt } });
     let (v, notes) = lagcam_core::explain_with_notes(&t, &stall, 0);
     assert_eq!(v, lagcam_core::explain(&t, &stall));
     assert!(v.sure == Certain && notes.contains("holder.exe HeldLock") && !notes.contains("lost"), "{notes}");
@@ -1049,5 +1050,194 @@ fn a_helper_with_many_threads_that_computes_for_our_question_is_not_accused() {
         d.wake(t + 379.9, app, pool[0]).run(0, app, t + 380.0, t + 395.0, WAIT);
         let v = d.ask(app, t, t + 381.0);
         assert!(v.sure == Unsure, "{v:#?}");
+    }
+}
+
+const QUEUE: Off = Off::Wait(Why::Queue);
+const REPLY: Off = Off::Wait(Why::Reply);
+
+/// app.exe waits from 1000.2 to 9000 for a job of Windows; the thread that ends the wait had its last job from the network.
+/// Its threads work for agent.exe as well meanwhile. `more` draws what else happens; it gets app, three threads of Windows, agent.
+fn odd_jobs(rest: Off, more: impl Fn(&mut Draw, Tid, [Tid; 3], Tid)) -> Verdict {
+    let mut d = Draw::new(4);
+    let (app, w0, agent) = (d.program("app.exe"), d.kernel("System"), d.program("agent.exe"));
+    let w = [w0, d.thread(w0), d.thread(w0)];
+    let net = Waker::Driver(d.text("tcpip.sys"));
+    d.driver(3, 900.0, 900.1, "storport.sys");
+    for x in w {
+        d.run(1, x, 900.0 + x as f64 / 1000.0, 900.0 + x as f64 / 1000.0 + 0.0005, rest);
+    }
+    d.run(0, app, 1000.0, 1000.2, WAIT).wake(1000.1, w[0], app).run(1, w[0], 1000.15, 1000.3, rest);
+    for i in 0..15 {
+        let t = 1300.0 + 500.0 * i as f64;
+        // agent.exe gets a packet and has something written by the same threads
+        d.woken_by(t, agent, net).run(2, agent, t + 0.01, t + 0.5, WAIT).wake(t + 0.4, w[i % 3], agent).run(1, w[i % 3], t + 0.45, t + 0.6, rest);
+    }
+    more(&mut d, app, w, agent);
+    d.woken_by(9000.0, w[0], net).run(1, w[0], 9000.05, 9000.3, rest).wake(9000.2, app, w[0]).run(0, app, 9000.25, 9005.0, WAIT);
+    d.ask(app, 1000.0, 9001.0)
+}
+
+#[test]
+fn what_the_odd_job_threads_did_before_does_not_matter() {
+    let v = odd_jobs(QUEUE, |_, _, _, _| ());
+    assert!(v.culprit == Culprit::Network && v.sure >= Likely, "{v:#?}");
+    // the thread that got the news passed it on to another one
+    let mut d = Draw::new(4);
+    let (app, w) = (d.program("app.exe"), d.kernel("System"));
+    let (w2, net) = (d.thread(w), Waker::Driver(d.text("tcpip.sys")));
+    d.driver(3, 900.0, 900.1, "storport.sys").run(1, w, 900.0, 900.1, QUEUE).run(1, w2, 900.2, 900.3, QUEUE);
+    d.run(0, app, 1000.0, 1000.2, WAIT).wake(1000.1, w, app).run(1, w, 1000.15, 1000.3, QUEUE);
+    d.wake(2000.0, w, w2).woken_by(1999.0, w2, net).run(2, w2, 1999.9, 2000.05, QUEUE).run(1, w, 2000.1, 2000.3, QUEUE).wake(2000.2, app, w).run(0, app, 2000.25, 2005.0, WAIT);
+    let v = d.ask(app, 1000.0, 2001.0);
+    assert!(v.culprit == Culprit::Network && v.sure >= Likely, "{v:#?}");
+}
+
+#[test]
+fn a_program_that_had_the_job_meanwhile_is_not_overlooked() {
+    // Windows asks a scanner first: it computes, or thinks about it, and only then something goes through the network
+    for who in 0..3 {
+        for works in [true, false] {
+            let v = odd_jobs(QUEUE, |d, app, w, _| {
+                let scanner = d.program("scanner.exe");
+                let second = d.thread(scanner);
+                // asked by a thread of Windows or by app.exe itself, answered by the same thread or another one
+                d.wake(if who == 1 { 1000.15 } else { 1000.25 }, scanner, if who == 1 { app } else { w[0] });
+                if works {
+                    d.run(3, scanner, 1000.4, 8900.0, WAIT);
+                } else {
+                    d.run(3, scanner, 1000.4, 1000.5, SLEEP).woken_by(8899.0, scanner, Waker::Timer).run(3, scanner, 8899.1, 8900.0, WAIT);
+                }
+                let by = if who == 2 { second } else { scanner };
+                if who == 2 {
+                    d.wake(8899.9, second, scanner).run(3, second, 8900.1, 8900.5, WAIT);
+                }
+                d.wake(8899.95 + if who == 2 { 0.3 } else { 0.0 }, w[1], by).run(1, w[1], 8900.6, 8900.7, QUEUE);
+            });
+            assert!(v.sure == Unsure || name(&v.culprit) == "scanner.exe", "{who} {works} {v:#?}");
+        }
+    }
+}
+
+#[test]
+fn a_thread_of_windows_in_the_middle_of_a_job_was_not_at_rest() {
+    // it waits for holder.exe with the job of app.exe in its hands, and asks the network only at the end
+    for first in [WAIT, QUEUE] {
+        let mut d = Draw::new(4);
+        let (app, w, holder) = (d.program("app.exe"), d.kernel("System"), d.program("holder.exe"));
+        let net = Waker::Driver(d.text("tcpip.sys"));
+        d.driver(3, 900.0, 900.1, "storport.sys").run(1, w, 900.0, 900.1, QUEUE).run(2, holder, 900.0, 8000.1, WAIT);
+        d.run(0, app, 1000.0, 1000.2, WAIT).wake(1000.1, w, app).run(1, w, 1000.15, 1000.3, first);
+        d.wake(8000.0, w, holder).run(1, w, 8000.05, 8000.3, first).woken_by(9000.0, w, net).run(1, w, 9000.05, 9000.3, QUEUE);
+        d.wake(9000.2, app, w).run(0, app, 9000.25, 9005.0, WAIT);
+        let v = d.ask(app, 1000.0, 9001.0);
+        assert!(if first == QUEUE { v.sure == Unsure || v.culprit == Culprit::Network } else { v.sure == Unsure || name(&v.culprit) == "holder.exe" }, "{v:#?}");
+    }
+    // the news came long before, and the job of app.exe may have come after it, from anybody
+    let mut d = Draw::new(4);
+    let (app, w, agent) = (d.program("app.exe"), d.kernel("System"), d.program("agent.exe"));
+    let net = Waker::Driver(d.text("tcpip.sys"));
+    d.driver(3, 900.0, 900.1, "storport.sys").run(1, w, 900.0, 900.1, QUEUE).run(2, agent, 900.0, 900.1, SLEEP);
+    d.run(0, app, 1000.0, 1000.2, WAIT).wake(1000.1, w, app).run(1, w, 1000.15, 1000.3, QUEUE);
+    d.woken_by(7000.0, agent, Waker::Timer).run(2, agent, 7000.1, 8990.0, WAIT).wake(7000.2, w, agent).run(1, w, 7000.3, 7000.4, QUEUE);
+    d.woken_by(8980.0, w, net).run(1, w, 8980.1, 9000.3, QUEUE).wake(9000.2, app, w).run(0, app, 9000.25, 9005.0, WAIT);
+    let v = d.ask(app, 1000.0, 9001.0);
+    assert!(v.sure == Unsure || v.culprit != Culprit::Network, "{v:#?}");
+}
+
+#[test]
+fn news_from_a_program_next_door_is_no_network() {
+    // proxy.exe on the same computer computes, then sends: the thread of Windows gets it like a packet from outside
+    let v = odd_jobs(QUEUE, |d, _, _, _| {
+        let proxy = d.program("proxy.exe");
+        let net = Waker::Driver(d.text("tcpip.sys"));
+        d.woken_by(1000.3, proxy, net).run(3, proxy, 1000.4, 9000.02, WAIT);
+    });
+    assert!(v.sure == Unsure || name(&v.culprit) == "proxy.exe", "{v:#?}");
+}
+
+#[test]
+fn a_server_in_its_queue_need_not_be_at_rest() {
+    let mut said = vec![];
+    for (rest, ask) in [(WAIT, WAIT), (QUEUE, WAIT), (QUEUE, REPLY)] {
+        for two in [false, true] {
+            // server.exe takes the question of app.exe and asks slow.exe or the network; the answer comes through its queue,
+            // to the same thread or to another one
+            for net in [false, true] {
+                let mut d = Draw::new(4);
+                let (app, server, slow) = (d.program("app.exe"), d.program("server.exe"), d.program("slow.exe"));
+                let (second, tcp) = (d.thread(server), Waker::Driver(d.text("tcpip.sys")));
+                d.driver(3, 900.0, 900.1, "storport.sys").run(1, server, 900.0, 900.1, rest).run(1, second, 900.2, 900.3, rest).run(2, slow, 900.0, 900.1, rest);
+                d.run(0, app, 1000.0, 1000.2, ask).wake(1000.1, server, app).run(1, server, 1000.15, 1000.4, rest);
+                let last = if two { second } else { server };
+                if net {
+                    d.woken_by(1900.0, last, tcp);
+                } else {
+                    d.wake(1000.3, slow, server).run(2, slow, 1000.35, 1900.1, rest).wake(1900.0, last, slow);
+                }
+                d.run(1, last, 1900.05, 1900.3, rest).wake(1900.2, app, last).run(0, app, 1900.25, 1905.0, WAIT);
+                let v = d.ask(app, 1000.0, 1901.0);
+                assert!(v.sure == Unsure || if net { v.culprit == Culprit::Network } else { name(&v.culprit) == "slow.exe" }, "{rest:?} {two} {net} {v:#?}");
+                said.push(v.sure);
+            }
+        }
+    }
+    println!("{said:?}");
+}
+
+#[test]
+fn processors_that_sleep_until_the_freeze_hide_nothing() {
+    // 16 processors, most of them unused for the first second, as Windows does it to save power
+    let mut d = Draw::new(16);
+    let (app, holder) = (d.program("app.exe"), d.program("holder.exe"));
+    d.driver(0, 1.0, 1.1, "storport.sys").run(0, app, 0.0, 0.1, WAIT).run(0, app, 1000.0, 1000.2, WAIT).run(1, holder, 900.0, 1800.0, WAIT);
+    for c in 2..16 {
+        let t = d.program("other.exe");
+        d.run(c, t, 1000.0 + 40.0 * c as f64, 1001.0 + 40.0 * c as f64, WAIT);
+    }
+    d.wake(1799.9, app, holder).run(0, app, 1800.0, 1805.0, WAIT);
+    expect(&d.ask(app, 1000.0, 1801.0), "holder.exe", How::HeldLock, Certain);
+    // but if each of them was in the middle of something, their story begins too late
+    let mut t = d.trace();
+    t.events.retain(|e| !matches!(e.kind, Kind::Switch { next, cpu, .. } if next != 0 && cpu > 1));
+    assert_eq!(explain(&t, &Stall { victim: app, from: ms(1000.0), to: ms(1801.0) }).sure, Unsure);
+}
+
+/// Times from a real recording on ARM: killer.exe ends app.exe, whose window thread slept. It takes 7 ms to die.
+fn killed(recorded_until: f64, sisters: bool, slow: f64) -> Verdict {
+    let mut d = Draw::new(4);
+    let (app, killer) = (d.program("app.exe"), d.program("killer.exe"));
+    let (b, c) = (d.thread(app), d.thread(app));
+    d.driver(3, 1.0, 1.1, "storport.sys").run(0, app, 0.0, 0.3, WAIT).run(3, killer, 0.0, 0.2, SLEEP);
+    if sisters {
+        d.run(1, b, 0.4, 0.5, WAIT).run(1, c, 0.6, 0.7, WAIT);
+        d.wake(700.2, b, killer).wake(700.21, c, killer).wake(700.354, app, b).run(3, b, 700.3, 700.356, WAIT);
+        d.run(0, c, 700.3, 700.424, Off::Wait(Why::Exited)).wake(700.417, app, c);
+    }
+    d.woken_by(700.0, killer, Waker::Timer).run(3, killer, 700.1, 700.27, WAIT).wake(700.259, app, killer);
+    d.run(2, app, 700.339, 700.355, READY).run(1, app, 700.36, 700.362, WAIT).run(0, app, 700.424, 707.146, if slow > 0.0 { WAIT } else { READY });
+    if slow > 0.0 {
+        let csrss = d.program("csrss.exe");
+        d.run(3, csrss, 707.0 + slow, 707.2 + slow, WAIT).wake(707.1 + slow, app, csrss);
+    }
+    d.run(0, app, 707.158 + slow, 707.165 + slow, READY).run(2, app, 707.211 + slow, 707.215 + slow, Off::Wait(Why::Exited));
+    let mut t = d.trace();
+    t.events.retain(|e| e.t < ms(recorded_until));
+    t.events.push(Event { t: ms(recorded_until), kind: Kind::Wake { target: 1, by: Waker::Interrupt } });
+    explain(&t, &Stall { victim: app, from: 0, to: ms(recorded_until.min(712.0 + slow)) })
+}
+
+#[test]
+fn the_killer_is_not_named_wherever_the_recording_stops() {
+    for sisters in [true, false] {
+        for until in [700.34, 700.4, 700.43, 701.0, 702.0, 705.0, 707.0, 707.16, 707.3, 712.0, 900.0] {
+            let v = killed(until, sisters, 0.0);
+            assert!(v.sure == Unsure || name(&v.culprit) != "killer.exe", "{sisters} {until} {v:#?}");
+        }
+        // it waits for something of Windows on its way out: 40 ms (with a single thread nothing would show that it is dying)
+        for until in [708.0, 720.0].into_iter().chain(if sisters { [721.0, 740.0, 747.16] } else { [747.3, 760.0, 900.0] }) {
+            let v = killed(until, sisters, 40.0);
+            assert!(v.sure == Unsure || name(&v.culprit) != "killer.exe", "slow, {sisters} {until} {v:#?}");
+        }
     }
 }

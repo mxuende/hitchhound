@@ -144,15 +144,18 @@ enum Code {
     Own,
     /// Somebody else's file, and whether it was clearly called to do something, or may only stand in between.
     AddOn(Str, bool),
+    /// Somebody else's file was there, but whether it did anything does not show.
     Unclear,
+    /// No file at all: .NET, a packed program, or the stack was cut off.
+    NoFile,
 }
 
 /// The bottom of Windows: whoever sits right under it only passes on what Windows itself wanted there.
 const BASE: [&str; 5] = ["kernelbase.dll", "kernel32.dll", "win32u.dll", "ucrtbase.dll", "msvcrt.dll"];
 /// Parts of Windows that call add-ons: window hooks, right-click entries, input methods, sounds, printers.
-const CALLS_ADD_ONS: [&str; 16] = [
+const CALLS_ADD_ONS: [&str; 15] = [
     "user32.dll", "msctf.dll", "imm32.dll", "shell32.dll", "ole32.dll", "combase.dll", "comctl32.dll", "comdlg32.dll", "windows.storage.dll", "explorerframe.dll",
-    "shlwapi.dll", "propsys.dll", "winspool.drv", "winmm.dll", "oleaut32.dll", "ws2_32.dll",
+    "shlwapi.dll", "propsys.dll", "winspool.drv", "winmm.dll", "oleaut32.dll",
 ];
 /// They ask an input method, and never sleep themselves.
 const INPUT: [&str; 2] = ["msctf.dll", "imm32.dll"];
@@ -599,6 +602,18 @@ impl<'a> Blame<'a> {
             (self.guessing, self.soft) = was;
             return;
         }
+        if sort == Sort::Kernel && !relay && self.handed_by_network(th, by, a, tw) {
+            // A thread that does the odd jobs of Windows took this one out of its queue when news came through the network.
+            // What it did before that was for others. Until then our request was out there, unless a program had it for a while.
+            let open = self.elsewhere(th, a, tw).min(len(a, b));
+            let n = self.step(at, Actor::System, How::HeldLock);
+            let n = self.step(n, Actor::Network, How::SlowAnswer);
+            self.charge(n, NOBODY, len(a, b) - open);
+            let was = std::mem::replace(&mut self.guessing, Doubt::here());
+            self.charge(n, NOBODY, open);
+            self.guessing = was;
+            return;
+        }
         if !relay && by < SPECIAL {
             // whoever poked a helper that only passes things on need not have anything to do with us
             let was = self.guessing;
@@ -743,12 +758,19 @@ impl<'a> Blame<'a> {
         self.asleep = true;
         self.long_sleep = q.asker < SPECIAL && len(a, b) > 0.6 * len(q.since, q.until) && len(a, b) > 50e6;
         if first && code.is_none() {
+            // it slept, but an add-on inside may have called for that
+            let was = std::mem::replace(&mut self.soft, true);
             self.own_unseen(th, a, b, len(a, b), How::OwnWait, at, q);
+            self.soft = was;
         } else {
             if first {
                 *self.inside.entry(None).or_default() += len(a, b);
             }
+            // (without a file nobody knows whose code called for it, but the program did sleep)
+            let was = self.soft;
+            self.soft |= code == Some(Code::NoFile);
             self.own(th, a, b, len(a, b), How::OwnWait, at, q);
+            self.soft = was;
         }
         (self.asleep, self.long_sleep) = (false, false);
         self.guessing = was;
@@ -795,8 +817,15 @@ impl<'a> Blame<'a> {
             }
             before = Some(r);
         }
-        // the recording ends before it did anything of its own: it may have been about to end
-        victim && ix.end < first.saturating_add(10 * MS) && worked < MS
+        // The recording ends before it did anything of its own: it may have been about to end. Dying takes some
+        // milliseconds of work too; if another thread of the same process has just ended, it may take longer.
+        let me = &ix.threads[th as usize];
+        let sister = || {
+            ix.programs[me.prog as usize].threads.iter().filter(|t| **t != th).map(|t| &ix.threads[*t as usize]).filter(|t| t.pid == me.pid).any(|t| {
+                t.runs.last().map(|r| ix.runs[*r as usize]).is_some_and(|r| r.end == End::Wait(Why::Exited) && r.b.saturating_add(5 * MS) > first && r.b < first.saturating_add(20 * MS))
+            })
+        };
+        victim && (ix.end < first.saturating_add(20 * MS) || ix.end < limit && sister())
     }
 
     /// Many short sleeps in a row: it looks again and again for something that leaves no trace in the recording.
@@ -843,6 +872,50 @@ impl<'a> Blame<'a> {
             ix.prog(*x) != ix.prog(th) && ix.sort(*x) == Sort::User
                 && w[k..].iter().map(|w| ix.wakes[*w as usize]).take_while(|w| w.t < tw).take(1000).any(|w| (SPECIAL..TIMER).contains(&w.by) && matches!(kind_of(ix.text(w.by - SPECIAL)), Module::Net))
         })
+    }
+
+    /// `worker`, a thread of Windows, let `th` go on at `t`. Had it waited in its queue until something came through the network,
+    /// just before that? (It may have passed the job on to another such thread.)
+    fn handed_by_network(&self, th: Th, worker: Th, since: Ns, t: Ns) -> bool {
+        let ix = self.ix;
+        let (mut worker, mut t) = (worker, t);
+        for _ in 0..6 {
+            let runs = &ix.threads[worker as usize].runs;
+            let Some(k) = runs.partition_point(|r| ix.runs[*r as usize].a <= t).checked_sub(2) else { return false };
+            let (before, r) = (ix.runs[runs[k] as usize], ix.runs[runs[k + 1] as usize]);
+            if before.end != End::Wait(Why::Queue) || before.b < since || t.saturating_sub(r.a) > MS {
+                return false;
+            }
+            let Some(w) = self.woken(worker, before.b, r.a, before.a).filter(|w| !w.odd && r.a.saturating_sub(w.t) < 5 * MS) else { return false };
+            if (SPECIAL..TIMER).contains(&w.by) {
+                return matches!(kind_of(ix.text(w.by - SPECIAL)), Module::Net) && self.sender_next_door(th, since, w.t).is_none();
+            }
+            if w.by >= SPECIAL || ix.sort(w.by) != Sort::Kernel {
+                return false;
+            }
+            (worker, t) = (w.by, w.t);
+        }
+        false
+    }
+
+    /// `th` waited from `a` to `b` for a job that Windows did for it. For how long may another program have had that job:
+    /// from when Windows or `th` first turned to it until it last turned to Windows?
+    fn elsewhere(&self, th: Th, a: Ns, b: Ns) -> f64 {
+        let ix = self.ix;
+        let me = ix.prog(th);
+        let inside = |x: Th| ix.sort(x) == Sort::Kernel || ix.prog(x) == me;
+        let k = ix.wakes.partition_point(|w| w.t.saturating_add(MS) < a);
+        let mut had: Map<Prog, (Ns, Ns)> = Map::default();
+        for w in ix.wakes[k..].iter().take_while(|w| w.t < b).filter(|w| w.by < SPECIAL) {
+            if inside(w.by) && !inside(w.target) && ix.sort(w.target) == Sort::User {
+                had.entry(ix.prog(w.target)).or_insert((w.t.max(a), a));
+            } else if !inside(w.by) && ix.sort(w.by) == Sort::User && inside(w.target) {
+                if let Some(x) = had.get_mut(&ix.prog(w.by)) {
+                    x.1 = w.t;
+                }
+            }
+        }
+        had.values().map(|x| len(x.0, x.1)).fold(0.0, f64::max)
     }
 
     /// Nobody was seen waking it. If it had just asked somebody, look at that one, but remember that it is a guess.
@@ -1009,6 +1082,8 @@ impl<'a> Blame<'a> {
             match m.part_of {
                 PartOf::Windows => {}
                 PartOf::TheProgram => return Code::Own,
+                // The rest is cut off (.NET makes code that lies in no file). Whoever called Sleep or computes did so itself.
+                PartOf::Others if !s.complete && (!waiting || i > 0 && s.modules[i - 1].part_of == PartOf::Windows && BASE.contains(&name(&s.modules[i - 1]).as_str()) && !under(&BASE)) => return Code::AddOn(m.file, false),
                 _ if !s.complete => return Code::Unclear,
                 PartOf::Others if waiting && under(&BASE) => return Code::Unclear, // it stands in the way of a call of Windows' own
                 PartOf::Others => return Code::AddOn(m.file, !waiting || under(&CALLS_ADD_ONS)),
@@ -1018,7 +1093,7 @@ impl<'a> Blame<'a> {
                 PartOf::Everywhere => return Code::Unclear,
             }
         }
-        Code::Unclear
+        Code::NoFile
     }
 
     /// Time that the frozen thread spent in somebody else's code.
@@ -1082,11 +1157,15 @@ impl<'a> Blame<'a> {
         }
         let n = seen.len() as f64;
         if q.depth > 0 {
-            // A thread of the program worked in somebody else's code. Whose thread it is does not show.
-            let was = self.guessing;
-            self.guessing |= found.iter().any(|f| f.0 != Code::Own && f.1 > 0.3 * n);
+            // A thread of the program worked in somebody else's code. If nothing else called for that, it is the thread of an add-on.
+            let its = |file: Str| seen.iter().filter(|s| s.complete && s.modules.iter().rev().find(|m| m.part_of != PartOf::Windows).is_some_and(|m| m.file == file && m.part_of == PartOf::Others)).count() as f64;
+            if let Some((file, _)) = found.iter().filter_map(|f| if let Code::AddOn(file, _) = f.0 { Some((file, f.1)) } else { None }).find(|f| f.1 >= 0.9 * n && its(f.0) >= 0.9 * n) {
+                return self.charge_add_on(at, file, false, How::OwnWork, ns);
+            }
+            let was = self.soft;
+            self.soft |= found.iter().any(|f| f.0 != Code::Own && f.1 > 0.3 * n);
             self.own(th, a, b, ns, How::OwnWork, at, q);
-            self.guessing = was;
+            self.soft = was;
             return;
         }
         // a sample stands for the time around it, not for a stretch without any
@@ -1103,10 +1182,11 @@ impl<'a> Blame<'a> {
                 Code::AddOn(file, clear) => self.charge_add_on(at, file, clear, How::OwnWork, part),
                 _ => {
                     *self.inside.entry(None).or_default() += part;
-                    let was = self.guessing;
+                    let was = (self.guessing, self.soft);
                     self.guessing |= c == Code::Unclear;
+                    self.soft |= c == Code::NoFile;
                     self.own(th, a, b, part, How::OwnWork, at, q);
-                    self.guessing = was;
+                    (self.guessing, self.soft) = was;
                 }
             }
         }
@@ -1130,6 +1210,9 @@ impl<'a> Blame<'a> {
             }
             let mut pauses: Vec<Ns> = (first + 1..last).map(|k| run(k).a.saturating_sub(run(k - 1).b)).collect();
             pauses.sort_unstable();
+            // (a try may have short waits of its own)
+            let long = pauses[pauses.len() - 1] / 4;
+            pauses.retain(|p| *p >= long);
             let usual = pauses[pauses.len() / 2];
             // the same try and the same pause as before; the closer look began late, and it ends after a few seconds
             let same = |k: usize| {
@@ -1138,8 +1221,17 @@ impl<'a> Blame<'a> {
             };
             let (mut from, mut to) = (r.from, r.to);
             let mut k = first;
-            while k >= 1 && k < me.runs.len() && same(k) && run(k - 1).a.saturating_add(1_000 * MS) > r.from {
-                from = from.min(run(k - 1).a);
+            let mut short = 0;
+            while k >= 1 && k < me.runs.len() && run(k - 1).a.saturating_add(1_000 * MS) > r.from {
+                if same(k) {
+                    from = from.min(run(k - 1).a);
+                    short = 0;
+                } else {
+                    short += run(k).a.saturating_sub(run(k - 1).b);
+                    if short > usual / 4 {
+                        break;
+                    }
+                }
                 k -= 1;
             }
             let long = r.to.saturating_sub(r.from) > 3_500 * MS;
