@@ -36,7 +36,7 @@ Every moment is charged to exactly one name. Processes of the same program count
 * **Being poked.** A window that waits for another one wakes up for every message, answers it and goes on with the same wait. The wait is taken as one if whoever ended it had been asked before it began, or if everybody in between was answered and the one who ended it did one and the same thing all the time. First one lock and then the next looks much the same; where the two cannot be told apart the answer is `Unsure`.
 * **Pages of a program's own files.** A program that starts reads its files page by page, and two that start together do so at the same time. That is no short memory. An old program that reads its pages again has lost them to somebody, even if a lot of memory is free again by now: that is never its own doing. Which of the two it is, only a start that was *seen* decides (`Trace.started`). That a program did nothing before proves no start.
 * **A message of somebody who was idle.** A window that waits for another window is woken by every message sent to it. If the sender sat at its own message queue meanwhile, it had no question of ours, because a window handles those first. Its message ended no wait.
-* **Whoever wakes a waiting window that then goes on waiting.** A window that waits for another one is also woken by the mouse, by a program for remote control and by anybody who sends it something. If it waits on afterwards and somebody else ends that, the first one is not named, unless the window visibly asked the second one only then.
+* **Whoever wakes a waiting window that then goes on waiting.** A window that waits for another one is also woken by the mouse, by a program for remote control and by anybody who sends it something. If it waits on afterwards and somebody else ends that, the first one is not named, unless the window visibly asked the second one only then. Whoever sent it something at least three times before the freeze, was never asked anything by it, and keeps that rhythm during the freeze only comes and goes: then the one who ends the wait last is named, unless yet another program woke the window in between.
 * **Less than clearly more at the disk.** Whoever is said to have flooded the disk must have wanted more than one and a half times as much as the frozen program during the freeze, in bytes and in time of the disk. Otherwise the frozen program filled the queue as much itself, and the answer is `Unsure`.
 * **A slow disk while requests from before the recording are still open**, or while an old program fetches back pages it had lost.
 * **The question of Hitchhound itself** whether a window still answers. It ends no wait and is no order.
@@ -90,7 +90,8 @@ These limits were chosen by hand and checked on invented and practice recordings
 
 ## What it cannot do
 * Say who has a file open or who never answered, if nothing in the recording shows it.
-* Tell a slow helper from a huge order.
+* Tell a slow helper from a huge order. If a program computes for a second on one question, quick answers before that do not help: this question may have been a hundred times larger. The answer stays `Unsure`, also at the end of a chain and over the network.
+* Prove a shortage of memory by `swapfile.sys`. Windows puts suspended apps of its store there however much memory is free; only `pagefile.sys` counts.
 * Tell one lock after the other from one wait that was interrupted, if nobody is woken in between.
 * See orders that want no answer while the helper is busy anyway: they leave no trace.
 * Notice a loss that leaves no trace, for example when all events of one processor are missing for a while and its story fits together again afterwards.

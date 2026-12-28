@@ -1901,3 +1901,143 @@ fn a_disk_with_requests_from_before_the_recording_is_not_called_slow() {
     let v = queue_from_before(false);
     assert!(matches!(v.culprit, Culprit::SlowDisk { .. }) || v.sure == Unsure, "{v:#?}");
 }
+
+/// asker.exe asks the window of app.exe something every 125 ms, and gets its answer within a millisecond. From 1000 on app.exe
+/// waits for the window of hung.exe, which hangs until 2100: it had just answered asker.exe when it began to (`just`), or not.
+/// `slow`: the opposite. app.exe waits for asker.exe itself, which is asked in return and sleeps until 2100.
+/// `rounds`: how often asker.exe came before that. `own`: once app.exe asked asker.exe something of its own accord.
+fn somebody_keeps_asking(who: &str, just: bool, slow: bool, rounds: usize, own: bool) -> Verdict {
+    let window = Off::Wait(Why::Window);
+    let mut d = Draw::new(4);
+    let (app, hung, asker) = (d.program("app.exe"), d.program("hung.exe"), d.program(who));
+    d.driver(3, 1.0, 1.1, "storport.sys").run(1, hung, 0.0, 990.0, SLEEP);
+    let ask = |d: &mut Draw, t: f64| {
+        d.woken_by(t, asker, Waker::Timer).run(2, asker, t + 0.05, t + 0.2, window).wake(t + 0.15, app, asker);
+        d.run(0, app, t + 0.2, t + 0.5, window).wake(t + 0.4, asker, app).run(2, asker, t + 0.45, t + 0.6, SLEEP);
+    };
+    for i in 8 - rounds..8 {
+        ask(&mut d, 125.0 * i as f64);
+    }
+    if own {
+        d.interrupt(940.0, app).run(0, app, 940.1, 940.4, window).wake(940.3, asker, app).run(2, asker, 940.4, 940.8, SLEEP).wake(940.6, app, asker).run(0, app, 940.7, 940.9, window);
+    }
+    if just || slow {
+        ask(&mut d, 1000.0);
+    } else {
+        d.interrupt(1000.0, app).run(0, app, 1000.1, 1000.5, window);
+    }
+    if slow {
+        d.woken_by(2100.0, asker, Waker::Timer).run(2, asker, 2100.1, 2100.5, SLEEP).wake(2100.3, app, asker);
+    } else {
+        for i in 1..9 {
+            ask(&mut d, 1000.0 + 125.0 * i as f64);
+        }
+        d.woken_by(2100.0, hung, Waker::Timer).run(1, hung, 2100.1, 2100.5, SLEEP).wake(2100.3, app, hung);
+    }
+    d.run(0, app, 2100.6, 2106.0, WAIT);
+    d.ask(app, 1000.6, 2101.0)
+}
+
+#[test]
+fn whoever_keeps_asking_a_window_did_not_hold_it_up() {
+    // (a real mouse is told by a part of Windows)
+    for (who, just) in [("asker.exe", true), ("asker.exe", false), ("csrss.exe", true), ("csrss.exe", false)] {
+        let v = somebody_keeps_asking(who, just, false, 8, false);
+        assert!(name(&v.culprit) == "hung.exe" && v.sure >= Likely, "{who} {just} {v:#?}");
+    }
+    // perhaps it was asked for something itself, and works on that step by step
+    for (rounds, own) in [(1, false), (3, false), (8, true)] {
+        let v = somebody_keeps_asking("asker.exe", false, false, rounds, own);
+        assert!(v.sure == Unsure, "{rounds} {own} {v:#?}");
+    }
+    let v = somebody_keeps_asking("asker.exe", true, true, 8, false);
+    assert!(v.sure == Unsure || name(&v.culprit) == "asker.exe", "{v:#?}");
+}
+
+/// app.exe waits from 1000 for the window of hung.exe, which hangs until 2100. asker.exe sends it something every 125 ms, before that
+/// and all the time (`regular`), or only once in the middle. passer.exe, who slept all the time, sends it something once, `at`.
+/// If `tail`, app.exe waits for 30 ms more after 2100, until an interrupt ends it; otherwise the freeze ends with the last wake-up.
+/// `chained`: what asker.exe sent at 1500 made app.exe ask hung.exe; before that app.exe waited for slow.exe.
+fn a_passer_by(regular: bool, at: f64, chained: bool, tail: bool) -> Verdict {
+    let window = Off::Wait(Why::Window);
+    let mut d = Draw::new(4);
+    let (app, hung, asker, passer, slow) = (d.program("app.exe"), d.program("hung.exe"), d.program("asker.exe"), d.program("passer.exe"), d.program("slow.exe"));
+    d.driver(3, 1.0, 1.1, "storport.sys").run(1, hung, 0.0, 990.0, SLEEP).run(3, passer, 2.0, 3.0, SLEEP).run(3, slow, 4.0, 990.0, SLEEP);
+    let mut wakes: Vec<(f64, usize)> = (0..17).map(|i| 125.0 * i as f64).filter(|t| regular || *t == 1500.0).map(|t| (t, 0)).collect();
+    wakes.retain(|w| w.0 < 2100.0);
+    wakes.extend([(at, 1), (1000.0, 2), (2100.0, 3)]);
+    if tail {
+        wakes.push((2130.0, 4));
+    }
+    if chained {
+        wakes.push((1505.0, 5));
+    }
+    wakes.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let end = wakes[wakes.len() - 1].0;
+    for (t, who) in wakes {
+        let (cpu, by) = match who {
+            0 => (2, asker),
+            1 => (3, passer),
+            3 => (1, hung),
+            5 => (3, slow),
+            _ => {
+                d.interrupt(t + 1.0, app).run(0, app, t + 1.1, t + 1.5, if who == 4 { WAIT } else { window });
+                continue;
+            }
+        };
+        d.woken_by(t, by, Waker::Timer).run(cpu, by, t + 0.05, t + 0.2, if who == 0 { window } else { SLEEP }).wake(t + 0.15, app, by).run(0, app, t + 0.2, if t == end { t + 5.0 } else { t + 0.5 }, window);
+        if who == 0 {
+            d.wake(t + 0.4, asker, app).run(2, asker, t + 0.45, t + 0.6, SLEEP);
+        }
+    }
+    d.ask(app, 1001.5, end + 1.2)
+}
+
+#[test]
+fn the_last_one_to_wake_a_window_may_be_a_passer_by() {
+    for regular in [true, false] {
+        for at in [1300.0, 1800.0, 2060.0, 2090.0, 2101.0, 2110.0, 2128.0, 2200.0, 2600.0] {
+            for (chained, tail) in [(false, false), (false, true), (true, false), (true, true)] {
+                let v = a_passer_by(regular, at, chained, tail);
+                assert!(v.sure == Unsure || name(&v.culprit) == "hung.exe" || chained && name(&v.culprit) == "slow.exe", "{regular} {at} {chained} {tail} {v:#?}");
+            }
+        }
+    }
+}
+
+/// An old program is used again. Its pages come from `file`, some of them from where the reader does not know (`unknown` of ten).
+fn comes_back(file: &str, unknown: usize, started: Option<f64>, free: u64) -> Verdict {
+    let mut d = Draw::new(4);
+    let (app, other) = (d.program("app.exe"), d.program("other.exe"));
+    let pid = d.trace.threads[&app].pid;
+    if let Some(t) = started {
+        d.trace.started.insert(pid, ms(t));
+    }
+    d.run(3, other, 0.0, 1.0, SLEEP);
+    for i in 0..50 {
+        d.loads(0, app, 30_000.0 + 6.0 * i as f64, 1, 5.0, if i % 10 < unknown { "" } else { file });
+    }
+    d.run(0, app, 30_300.0, 30_305.0, WAIT).free(free, 16_384);
+    d.ask(app, 30_000.0, 30_301.0)
+}
+
+#[test]
+fn only_the_page_file_proves_that_memory_was_short() {
+    // it is over by now, and up to three of ten pages have no name
+    for (unknown, started) in [(0, Some(0.0)), (3, Some(0.0)), (0, None), (3, None)] {
+        expect(&comes_back("C:\\pagefile.sys", unknown, started, 14_000), "memory", How::AteMemory, Likely);
+    }
+    // Windows puts the apps of its store to sleep in this file, however much memory is free
+    // and pages of nobody knows where, or of its own files, prove nothing for an old program
+    for file in ["C:\\swapfile.sys", "", "C:\\app\\app.exe"] {
+        for started in [None, Some(0.0)] {
+            let v = comes_back(file, 3, started, 14_000);
+            assert!(v.sure == Unsure, "{file} {started:?} {v:#?}");
+        }
+    }
+    // a big program starts on a healthy computer: many pages, none from the page file
+    for file in ["", "C:\\app\\app.exe", "C:\\app\\big.dll"] {
+        let v = comes_back(file, 3, Some(29_900.0), 14_000);
+        assert!(v.sure == Unsure || v.culprit == Culprit::Itself, "{file} {v:#?}");
+    }
+}

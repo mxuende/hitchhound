@@ -160,6 +160,9 @@ const CALLS_ADD_ONS: [&str; 15] = [
 /// They ask an input method, and never sleep themselves.
 const INPUT: [&str; 2] = ["msctf.dll", "imm32.dll"];
 
+/// The switch for `keeps_coming`: with `false` such a window gets "not sure" as before. It has not proven itself on real Windows yet.
+const KEEPS_COMING: bool = true;
+
 /// Why a thread that was ready could have had a processor, although it did not get one.
 enum Held {
     No,
@@ -476,6 +479,12 @@ impl<'a> Blame<'a> {
     /// the others were answered, which means that they wanted something from `th` and not the other way round.
     fn goes_on(&mut self, th: Th, k: usize) -> Option<Real> {
         let first = (0..k).rev().take(2_000).find(|j| self.poke(th, *j).is_none()).map_or(0, |j| j + 1);
+        // (before the stall a window sits at its messages: that looks the same, and is no part of this wait)
+        let runs = &self.ix.threads[th as usize].runs;
+        let sat = runs.partition_point(|r| self.ix.runs[*r as usize].b <= self.from.saturating_add(MS / 5));
+        let window = |j: usize| self.ix.runs[runs[j] as usize].end == End::Wait(Why::Window);
+        let guest = k > 0 && window(k - 1) && self.woken(th, self.ix.runs[runs[k - 1] as usize].b, self.ix.runs[runs[k] as usize].a, self.ix.runs[runs[k - 1] as usize].a).is_some_and(|w| self.keeps_coming(th, w.by));
+        let first = if guest && sat > first && sat <= k && window(sat - 1) { sat } else { first };
         // the run in which the wait began is `first - 1`; pokes are the runs from `first` on
         // (whatever it did after the stall was no part of the wait, however alike it looks)
         let over = |j: usize| self.ix.runs[self.ix.threads[th as usize].runs[j] as usize].b >= self.to;
@@ -494,6 +503,9 @@ impl<'a> Blame<'a> {
         let n = w.partition_point(|w| ix.wakes[*w as usize].t <= began.b);
         let asked = n.checked_sub(1).map(|n| ix.wakes[w[n] as usize]).filter(|x| x.t >= began.a && began.b.saturating_sub(x.t) < MS / 2).map(|x| ix.prog(x.target));
         let from = began.b;
+        // (a window answers whoever sends it something: if that one had just woken it, this was the answer, and no question)
+        let sender = first.checked_sub(2).and_then(|k| self.woken(th, run(k).b, began.a, run(k).a)).filter(|w| w.by < SPECIAL).map(|w| ix.prog(w.by));
+        let asked = asked.filter(|p| began.end != End::Wait(Why::Window) || Some(*p) != sender);
         // (we ask every window whether it still answers: what it tells us is no question)
         if let Some(asked) = asked.filter(|p| ix.programs[*p as usize].sort == Sort::User && !self.ours.contains(p)) {
             // (what looked like a question to it may have been our answer: then it did not have to work on anything)
@@ -511,11 +523,23 @@ impl<'a> Blame<'a> {
         if end.by < SPECIAL && here.by < SPECIAL && ix.prog(end.by) == ix.prog(here.by) {
             return None;
         }
+        // If yet another program woke it in between, that one may have been the answer, and the last one a passer-by. (An answer
+        // comes once: whoever woke it three times or more during this wait is none.)
+        let mut others: Vec<(Prog, u32)> = vec![];
+        for w in (k..last).filter_map(ended).filter(|w| w.by < SPECIAL && !self.passes_on(w.by)) {
+            let p = ix.prog(w.by);
+            match others.iter_mut().find(|o| o.0 == p) {
+                Some(o) => o.1 += 1,
+                None => others.push((p, 1)),
+            }
+        }
+        let is = |x: &Wake, p: Prog| x.by < SPECIAL && ix.prog(x.by) == p;
+        let rival = others.iter().any(|(p, n)| *n < 3 && !is(&here, *p) && !is(&end, *p) && !self.ours.contains(p) && !self.keeps_coming(th, ix.programs[*p as usize].threads[0]));
         // (Somebody it had asked before is no poker: that was an answer, and the next question to him.)
         let answered = (k..last).all(|j| self.poke(th, j) == Some(true));
         // Our own question ends no wait: we hold nothing and answer nobody.
         if here.by < SPECIAL && self.ours.contains(&ix.prog(here.by)) && !(end.by < SPECIAL && self.ours.contains(&ix.prog(end.by))) {
-            return Some(Real { by: end.by, from, to: end.t, sure: end.by >= SPECIAL || self.steady(end.by, from.max(self.from), end.t) });
+            return Some(Real { by: end.by, from, to: end.t, sure: !rival && (end.by >= SPECIAL || self.steady(end.by, from.max(self.from), end.t)) });
         }
         // It waits for a window, not for a lock, and is woken by somebody who often turns to it and whom it never asked
         // for anything: whoever moves the mouse, or asks whether it still answers. (Had that one been stuck itself all
@@ -523,11 +547,15 @@ impl<'a> Blame<'a> {
         // Nor is it an answer if that one sat at its own messages meanwhile: a question of ours would have come first.
         if began.end == End::Wait(Why::Window) && here.by < SPECIAL && ix.prog(here.by) != ix.prog(th)
             && (self.only_comes(th, here.by) && !self.steady(here.by, from.max(self.from), here.t) || self.sat_at_its_messages(here.by, th, from, here.t)) {
-            return Some(Real { by: end.by, from, to: end.t, sure: self.steady(end.by, from.max(self.from), end.t) });
+            return Some(Real { by: end.by, from, to: end.t, sure: !rival && self.steady(end.by, from.max(self.from), end.t) });
+        }
+        // Whoever kept sending it something before the stall does so now too.
+        if guest && !(end.by < SPECIAL && self.keeps_coming(th, end.by)) {
+            return Some(Real { by: end.by, from, to: end.t, sure: !rival && self.steady(end.by, from.max(self.from), end.t) });
         }
         let passed_on = here.by >= SPECIAL || self.passes_on(here.by) || ix.sort(here.by) != Sort::User;
         if answered {
-            return Some(Real { by: end.by, from, to: end.t, sure: self.steady(end.by, from, end.t) });
+            return Some(Real { by: end.by, from, to: end.t, sure: !rival && self.steady(end.by, from, end.t) });
         }
         // A wait for one and then a wait for another, or a poke in the middle of one? If what comes after it is long, it matters.
         let rest = len(here.t, end.t.min(self.to));
@@ -600,6 +628,36 @@ impl<'a> Blame<'a> {
             let told = |p: Prog| told.iter().map(|w| ix.wakes[*w as usize]).take_while(|w| w.t <= r.b).any(|w| ix.prog(w.target) == p);
             w.by >= SPECIAL || ix.prog(w.by) != ix.prog(asker) && !told(ix.prog(w.by))
         })
+    }
+
+    /// Did the program of `by` send the window `th` something at least three times before the stall? Then the window still
+    /// answered, so it sat at its messages, and whoever woke it wanted something from it. And `th` never turned to that program
+    /// of its own accord, only in answer: so it had no question there. It must keep its rhythm during the stall.
+    fn keeps_coming(&self, th: Th, by: Th) -> bool {
+        let ix = self.ix;
+        if !KEEPS_COMING || by >= SPECIAL || ix.prog(by) == ix.prog(th) || ix.sort(by) != Sort::User {
+            return false;
+        }
+        let (me, p) = (&ix.threads[th as usize], ix.prog(by));
+        let end = me.runs.partition_point(|r| ix.runs[*r as usize].a < self.to);
+        // when it came, the latest first; how often before the stall
+        let (mut times, mut came) = (vec![], 0);
+        for k in (1..end).rev().take(5_000) {
+            let (before, r) = (ix.runs[me.runs[k - 1] as usize], ix.runs[me.runs[k] as usize]);
+            let by_them = before.end != End::Ready && self.woken(th, before.b, r.a, before.a).is_some_and(|w| w.by < SPECIAL && ix.prog(w.by) == p);
+            let n = me.wakes.partition_point(|w| ix.wakes[*w as usize].t < r.a);
+            if !by_them && me.wakes[n..].iter().map(|w| ix.wakes[*w as usize]).take_while(|w| w.t <= r.b).any(|w| ix.prog(w.target) == p) {
+                return false;
+            }
+            if by_them {
+                times.push(r.a);
+                came += (before.end == End::Wait(Why::Window) && r.b <= self.from) as u32;
+            }
+        }
+        // If it falls silent during the stall, it may have been stuck itself, and be the one that did not answer.
+        // (One time left out is no silence: it may have come while the window was at work.)
+        let gap = |inside: bool| times.windows(2).filter(|w| (w[0] > self.from) == inside).map(|w| w[0] - w[1]).max().unwrap_or(0);
+        came >= 3 && gap(true) <= gap(false) * 5 / 2
     }
 
     /// Has the program of `by` turned to that of `th` again and again, and never the other way round?

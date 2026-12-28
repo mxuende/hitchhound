@@ -500,8 +500,9 @@ impl<'a> Index<'a> {
     }
 }
 
-/// Space the system uses to put memory aside.
+/// Space the system uses to put memory aside when there is too little. (Not `swapfile.sys` on Windows: suspended apps of the
+/// store are put there however much memory is free.)
 pub fn is_swap(file: &str) -> bool {
     let f = file.to_lowercase();
-    ["pagefile.sys", "swapfile.sys", "swapfile", "swap.img", "[swap]", "swap"].iter().any(|s| f.rsplit(['\\', '/']).next() == Some(s))
+    ["pagefile.sys", "swapfile", "swap.img", "[swap]", "swap"].iter().any(|s| f.rsplit(['\\', '/']).next() == Some(s))
 }
