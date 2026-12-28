@@ -782,14 +782,14 @@ fn loss(s: &mut Stage, r: &mut Report) {
     r.step("frozen programs that are ended, a recording of each");
     let (mut wrong, mut n) = (0, 0);
     let file = format!("{}\\ended.etl", s.dir);
-    for i in 0..12 {
+    for i in 0..30 {
         let mut x = s.victim("dying.exe");
         let Ok(mut p) = Player::start(&s.lagcam, &["record", "--seconds", "3", "--out", &file]) else { continue };
         p.line("ready", 10_000);
         x.p.tell(if i % 3 == 2 { "wait 30000" } else { "sleep 30000" });
         sleep(50);
         let (from, tid) = (qpc(), x.tid);
-        sleep(700 + 100 * i);
+        sleep(700 + 100 * (i % 12));
         drop(x);
         let to = qpc();
         p.ended(20_000);
@@ -813,7 +813,7 @@ fn loss(s: &mut Stage, r: &mut Report) {
             Err(e) => println!("  {e}"),
         }
     }
-    r.check("whoever-ends-it-is-not-blamed", n >= 10 && wrong == 0, format!("ended={n} WRONG={wrong}"));
+    r.check("whoever-ends-it-is-not-blamed", n >= 26 && wrong == 0, format!("ended={n} WRONG={wrong}"));
 
     r.step("the same recordings, damaged");
     let good = crate::fuzz::run(60, 1, 3, &s.dir);
@@ -1283,7 +1283,7 @@ fn guard(s: &mut Stage, r: &mut Report) {
     // The guard of the dead one must not stop the recording of the one that comes after it.
     r.step("killed in a freeze and started again at once");
     let (mut good, mut lost, mut sum) = (0, 0, Sum::default());
-    for i in 0..12u64 {
+    for i in 0..40u64 {
         let Some(w) = go(s, r, "killed-and-started-at-once", &[]) else { return };
         sleep(1500);
         v.ready();
@@ -1310,7 +1310,7 @@ fn guard(s: &mut Stage, r: &mut Report) {
         let _ = w.quit();
         s.sweep();
     }
-    r.check("killed-and-started-at-once", good >= 8 && lost == 0 && sum.wrong == 0 && sum.answered() == 12, format!("guard_was_there={good} of 12 new_recording_ended_by_the_old_guard={lost} {}", sum.text()));
+    r.check("killed-and-started-at-once", good >= 30 && lost == 0 && sum.wrong == 0 && sum.answered() == 40, format!("guard_was_there={good} of 40 new_recording_ended_by_the_old_guard={lost} {}", sum.text()));
 }
 
 /// Something happens to the computer or its user in the middle of a freeze. The installed program is running.
@@ -1531,13 +1531,14 @@ fn days(s: &mut Stage, r: &mut Report) {
     r.step("the user goes and comes back, five times");
     auto_logon("0");
     way_back(true);
-    let (mut done, mut sum, mut away) = (0, Sum::default(), Sum::default());
+    let (mut done, mut quiet, mut sum, mut away) = (0, 0, Sum::default(), Sum::default());
     for _ in 0..5 {
         leave_screen();
         sleep(1500);
         let gone = session_state() == 4;
         let t = s.freeze(&mut v, "held", 700, "keeper.exe", 1000);
         w.said(&t, 3000, &mut away, "nobody at the screen");
+        quiet += (recording() == 0) as u32; // nobody sees this screen, so nothing is recorded
         run("schtasks", &["/run", "/tn", "rough-back"]);
         for _ in 0..50 {
             if session_state() == 0 {
@@ -1551,7 +1552,7 @@ fn days(s: &mut Stage, r: &mut Report) {
     }
     way_back(false);
     auto_logon("1");
-    r.check("user-comes-and-goes", done == 5 && sum.wrong + away.wrong == 0 && sum.answered() == 5 && w.alive() && recording() >= 2, format!("switched={done} while away: {} | back: {}", away.text(), sum.text()));
+    r.check("user-comes-and-goes", done == 5 && quiet == 5 && sum.wrong + away.wrong == 0 && sum.answered() == 5 && w.alive() && recording() >= 2, format!("switched={done} no_recording_while_away={quiet} while away: {} | back: {}", away.text(), sum.text()));
 
     let end = usage(w.p.pid).unwrap_or_default();
     r.check("days-nothing-grows", end.private_kb > 0 && end.private_kb <= start.private_kb + 1000 && end.handles <= start.handles + 6 && end.threads <= start.threads + 2, format!("private_kb {} -> {} handles {} -> {} threads {} -> {}", start.private_kb, end.private_kb, start.handles, end.handles, start.threads, end.threads));
@@ -1590,8 +1591,12 @@ fn days(s: &mut Stage, r: &mut Report) {
         }
         files += !leftovers().is_empty() as u32;
         v.truth(9000);
-        run("schtasks", &["/run", "/tn", "Hitchhound"]); // what Windows does when the user logs on
+        let started = run("schtasks", &["/run", "/tn", "Hitchhound"]); // what Windows does when the user logs on
         times.push(ready());
+        if here().is_empty() {
+            let task = "$t = Get-ScheduledTask Hitchhound; $i = $t | Get-ScheduledTaskInfo; \"state $($t.State), last result $($i.LastTaskResult), missed $($i.NumberOfMissedRuns), if running $($t.Settings.MultipleInstances)\"; Get-WinEvent -MaxEvents 8 -LogName Microsoft-Windows-TaskScheduler/Operational -ErrorAction SilentlyContinue | % { \"$($_.Id) $($_.Message)\" }";
+            println!("  not started: {started:?}; {}", run("powershell", &["-NoProfile", "-Command", task]).1);
+        }
         sleep(500);
         dirty += !leftovers().is_empty() as u32;
         let old = history().lines().count();
