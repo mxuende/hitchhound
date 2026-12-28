@@ -2637,7 +2637,9 @@ impl<'a> Blame<'a> {
         // What a program that is just starting reads of its own was never there. The files that all programs share had been.
         let lost = !self.just_started(th) || ["\\windows\\", "/lib/", "/lib64/"].iter().any(|x| name.contains(x));
         if swap || short == Some(true) && lost && (code || name.is_empty() || others > 0) {
-            self.soft |= !swap;
+            // Pages in the page file show that the memory was used for something else at some time. That it ran short is certain
+            // only if little was free as well: a very large copy on a healthy computer might push them out too.
+            self.soft |= !swap || self.short() != Some(true);
             let n = self.step(at, Actor::Memory, How::AteMemory);
             self.charge(n, NOBODY, len(a, b));
             (self.guessing, self.soft) = was;

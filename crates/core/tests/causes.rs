@@ -234,6 +234,9 @@ fn memory_shortage() {
         d.run(1, other, t, t + 5.0, PAGE).disk(other, t + 5.0, t + 9.0, 4).fault(other, t + 5.0, t + 9.0, None).interrupt(t + 9.0, other);
     }
     d.run(0, app, 300.0, 301.0, WAIT);
+    let v = d.ask(app, 0.0, 301.0);
+    assert!(name(&v.culprit) == "memory" && v.sure == Likely, "nobody says how much was free: {v:#?}");
+    d.free(60, 16_384);
     expect(&d.ask(app, 0.0, 301.0), "memory", How::AteMemory, Certain);
 }
 

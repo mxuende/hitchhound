@@ -2025,7 +2025,8 @@ fn comes_back(file: &str, unknown: usize, started: Option<f64>, free: u64) -> Ve
 fn only_the_page_file_proves_that_memory_was_short() {
     // it is over by now, and up to three of ten pages have no name
     for (unknown, started) in [(0, Some(0.0)), (3, Some(0.0)), (0, None), (3, None)] {
-        expect(&comes_back("C:\\pagefile.sys", unknown, started, 14_000), "memory", How::AteMemory, Likely);
+        let v = comes_back("C:\\pagefile.sys", unknown, started, 14_000);
+        assert!(memory(&v) && v.sure == Likely, "never certain without little free memory: {v:#?}");
     }
     // Windows puts the apps of its store to sleep in this file, however much memory is free
     // and pages of nobody knows where, or of its own files, prove nothing for an old program
