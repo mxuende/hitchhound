@@ -192,6 +192,8 @@ pub struct File<'a> {
     bytes: &'a [u8],
     /// Oldest first.
     pub buffers: Vec<Buffer>,
+    /// All that lie in the file, empty ones and copies too.
+    pub found: u64,
     /// Damaged stretches and their size.
     pub damaged: u64,
     pub skipped: u64,
@@ -201,7 +203,7 @@ pub struct File<'a> {
 impl<'a> File<'a> {
     /// None = not a recording, or nothing readable in it.
     pub fn open(bytes: &'a [u8]) -> Option<File<'a>> {
-        let mut f = File { bytes, buffers: vec![], damaged: 0, skipped: 0, packed: 0 };
+        let mut f = File { bytes, buffers: vec![], found: 0, damaged: 0, skipped: 0, packed: 0 };
         let step = head(bytes, 0)?.size;
         let mut seen: Vec<(u64, u16, usize)> = vec![];
         let (mut at, mut lost_at) = (0, None);
@@ -241,6 +243,7 @@ impl<'a> File<'a> {
                 f.damaged += 1;
                 f.skipped += size as u64;
             }
+            f.found += 1;
             at += size;
         }
         if let Some(from) = lost_at {

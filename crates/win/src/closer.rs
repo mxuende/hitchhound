@@ -41,6 +41,8 @@ const NARROW: Duration = Duration::from_secs(1);
 const LONG: Duration = Duration::from_secs(5);
 /// So often we look again whether a computer on which too much is going on has become quiet.
 const AGAIN: Duration = Duration::from_millis(500);
+/// So often the stacks are switched on again after a burst.
+const PAUSES: u32 = 10;
 /// Whatever happens, after this time everything is off.
 const LONGEST: Duration = Duration::from_secs(60);
 /// The recording of opened files ends when it is this large.
@@ -392,6 +394,20 @@ fn is_ours(p: &Handle) -> bool {
     process_path(p).is_none_or(|p| p.to_lowercase() == me)
 }
 
+/// Waits until no more is going on than we may record of this thread. Nothing if the freeze ends before.
+fn calm(s: &Shared, began: Instant, thread: &Option<Handle>) -> Option<(Load, Want)> {
+    let mut before = Load::now(thread);
+    while !s.rest(began, AGAIN) {
+        let now = Load::now(thread);
+        let needed = now.needed(&before);
+        if !now.too_much(&before, needed) {
+            return Some((now, needed));
+        }
+        before = now;
+    }
+    None
+}
+
 fn stacks(s: &Shared, pid: Pid, tid: Tid, began: Instant) -> Result<(), String> {
     let Some(p) = open_process(pid, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ).filter(|p| !is_ours(p)) else { return Ok(()) };
     let thread = open_thread(tid);
@@ -432,7 +448,8 @@ fn stacks(s: &Shared, pid: Pid, tid: Tid, began: Instant) -> Result<(), String> 
         l.exe = file_of(&p);
     });
     let mut seen = vec![now];
-    let (mut last, mut written, mut changes) = (now, 0, 0);
+    let (mut last, mut written, mut changes, mut pauses) = (now, 0, 0, 0);
+    let mut on = Some(on);
     while !s.rest(began, STEP) {
         now = Load::now(&thread);
         written += now.since(&last, want);
@@ -443,11 +460,20 @@ fn stacks(s: &Shared, pid: Pid, tid: Tid, began: Instant) -> Result<(), String> 
             let too_much = now.too_much(&before, want);
             if (too_much || want != Want::Both || began.elapsed() > NARROW) && needed != want && changes < 3 && !now.too_much(&before, needed) {
                 (want, changes, seen) = (needed, changes + 1, vec![]);
-                on.only(want);
+                if let Some(on) = &mut on {
+                    on.only(want);
+                }
                 s.note(began, if want == Want::Waits { "only of waits" } else { "only of computing" });
             } else if too_much {
-                s.note(began, "too much is going on");
-                break;
+                on = None;
+                s.note(began, "too much is going on, stacks off");
+                pauses += 1;
+                let Some((load, needed)) = (if pauses <= PAUSES { calm(s, began, &thread) } else { None }) else { break };
+                let again = On::new(&s.names[RECORDER])?;
+                again.only(needed);
+                on = Some(again);
+                s.note(began, "stacks on again");
+                (now, last, want, seen) = (load, load, needed, vec![]);
             }
         }
         if written > if began.elapsed() > LONG { MOST_IF_LONG } else { MOST } {

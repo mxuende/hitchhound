@@ -359,8 +359,11 @@ up to 300 ms for what is still under way, usually 0.5 ms. We never pause a threa
 first 5 seconds or 40 000 in all, off after 60 seconds. If it gets too much, or after 1 second, only one sort is recorded: the
 switches if the frozen thread waits, the samples if it computes. Before, both were recorded for 5 seconds, and in 3 freezes of
 22 seconds the limit was reached after about 3: the end of the wait, which tells what it was, had no stack (run 52243175827). Windows cannot write stacks for one thread only. While a computer switches too much, nothing is
-switched on; we look twice a second whether it has become quiet. Before, we gave up after 0.2 seconds: in 20 of 45 looks at
-freezes of more than 2 seconds in the contest nothing was seen because of it, and in 16 of 45 because of the limit. The recording of refused files is read every 50 ms, more seldom if
+switched on, or it is switched off again; we look twice a second whether it has become quiet. Before, we gave up after 0.2 seconds: in 20 of 45 looks at
+freezes of more than 2 seconds in the contest nothing was seen because of it, and in 16 of 45 because of the limit.
+Then, with the first two repairs, the end of a wait of 21 to 22 seconds had its stack in 3 of 3 freezes on Server 2022, 2 of 3
+on Server 2025 and 0 of 3 on Windows 11 on ARM, where a burst had switched it off in the middle (run 52286187600). The pause
+was built after that and has not been tried on Windows yet. The recording of refused files is read every 50 ms, more seldom if
 reading it takes long, and after 5 seconds. At the first refusal Windows is asked who has the file; it counts only after
 three refusals, one of them after the answer.
 
@@ -385,8 +388,11 @@ messages sent to a window.
 mup.sys gets only paths of the form `\\name\folder`, so a thread that waits in there waits for another computer. Seen on
 Server 2022: one wait of 22.1 seconds, `NtCreateFile` through mup.sys and dfsc.sys, 2 of 2 (run 52242098248). If a driver is
 loaded that answers such paths from this computer (Linux in Windows, VMware, VirtualBox, Parallels, WinFsp, Dokan, CBFS,
-WebDAV), these names are left out and nothing is concluded. That is so on GitHub's Server 2025, and on every computer with
-Linux in Windows. The stack comes with the end of the wait: if the freeze ends before the wait does, there is none.
+WebDAV), these names are left out and nothing is concluded. In run 52286187600 mup.sys was missing for this reason on both
+servers, so all 9 freezes stayed "not sure"; the same goes for every computer with Linux in Windows. There is another sign,
+which the reader does not use yet: Windows' own connection to port 445 or 139 of the other computer. It was tried again after
+1, 3, 7 and 15 seconds (event 0x0610) and given up (0x060d) about 1 ms before the wait ended, once each on Server 2022 and
+2025 (run 52286890377). The stack comes with the end of the wait: if the freeze ends before the wait does, there is none.
 
 **Who is in the way of a file that is saved.** Programs save by writing a new file and giving it the name of the old one.
 `ReplaceFile` opens the old file, and that is refused like any other opening. `MoveFileEx` is refused as soon as anybody has

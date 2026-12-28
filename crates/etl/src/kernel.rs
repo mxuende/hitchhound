@@ -1073,7 +1073,9 @@ pub fn build(file: &mut File<'_>, known: &Known) -> Recording {
     let lossy = file.buffers.iter().filter(|b| b.lossy).count() as u64;
     let lost = (info.events_lost as u64 + info.buffers_lost as u64).max(lossy) + file.damaged + b.malformed + b.broken;
     let (gone, whole) = missing(&file.buffers);
-    let lost = lost.saturating_add(gone);
+    // Without the last buffers no number is missing in between, but Windows writes into the file how many it should have.
+    let fewer = (info.buffers_written as u64).saturating_sub(file.found);
+    let lost = lost.saturating_add(gone.max(fewer));
     let whole_from = b.ns(whole);
 
     let drivers = Drivers::new(std::mem::take(&mut b.images), &known.drivers);

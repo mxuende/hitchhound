@@ -282,7 +282,7 @@ impl Etl {
 
     fn header(&self) -> Buf {
         let mut b = Buf { cpu: 0, seq: 0, wide: self.wide, flags: 1, used: None, events: vec![] };
-        let mut d = b.p().u32(self.size as u32).u32(0x0501000a).u32(19045).u32(self.cpus).u64(0).u32(156_250).u32(0).u32(0x400).u32(9);
+        let mut d = b.p().u32(self.size as u32).u32(0x0501000a).u32(19045).u32(self.cpus).u64(0).u32(156_250).u32(0).u32(0x400).u32(self.bufs.len() as u32 + 1);
         d = d.u32(1).u32(if self.wide { 8 } else { 4 }).u32(self.events_lost).u32(self.mhz);
         d = d.ptr(0).ptr(0).raw(&[0; 172 + 4]);
         d = d.u64(0).u64(self.freq).u64(0).u32(self.clock).u32(self.buffers_lost).text("test").text("test.etl");

@@ -791,6 +791,21 @@ fn lost_events() {
     assert_eq!(open(&e).trace.lost, 1);
 }
 
+/// The end of the file is missing, exactly between two buffers: only the head knows how many there were.
+#[test]
+fn missing_buffers_at_the_end_count_as_lost() {
+    let mut e = Etl::default();
+    for i in 0..4 {
+        e.buf(0, |b| b.switch(2000 + 1000 * i as u64, 1 + i, 2 + i, 5, 6));
+    }
+    let bytes = e.bytes();
+    assert_eq!(read(&bytes).unwrap().lost, 0);
+    for missing in 1..4 {
+        let r = read(&bytes[..bytes.len() - missing * e.size]).unwrap();
+        assert_eq!((r.lost, r.events.len()), (missing as u64, 4 - missing));
+    }
+}
+
 /// A buffer is missing: the thread that leaves the processor is not the one that was on it.
 #[test]
 fn a_gap_between_switches_counts_as_lost() {
