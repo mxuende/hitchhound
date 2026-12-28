@@ -39,6 +39,8 @@ const NARROW: Duration = Duration::from_secs(1);
 /// After this time we look at the files only seldom, and may have more stacks. A folder on a computer that does not
 /// answer keeps a program for 20 seconds in one single wait, and only the end of the wait tells what it was.
 const LONG: Duration = Duration::from_secs(5);
+/// So often we look again whether a computer on which too much is going on has become quiet.
+const AGAIN: Duration = Duration::from_millis(500);
 /// Whatever happens, after this time everything is off.
 const LONGEST: Duration = Duration::from_secs(60);
 /// The recording of opened files ends when it is this large.
@@ -397,19 +399,24 @@ fn stacks(s: &Shared, pid: Pid, tid: Tid, began: Instant) -> Result<(), String> 
     let mut now = begin;
     let mut want = Want::Both;
     s.protect()?;
-    // A burst passes, a computer that is that busy all the time stays so.
+    // A burst passes, often only after a second: starting a program makes one. Whoever gives up at once sees nothing of a
+    // freeze of 20 seconds. As long as it is too much we only look twice a second whether it still is.
     for i in 1.. {
-        std::thread::sleep(SETTLE);
+        let over = s.rest(began, if i <= 10 { SETTLE } else { AGAIN });
+        if over {
+            return Err("too much is going on".into());
+        }
         let before = std::mem::replace(&mut now, Load::now(&thread));
         if !now.too_much(&before, want) {
             break;
         }
-        if i >= 4 && !now.too_much(&begin, now.needed(&begin)) {
-            want = now.needed(&begin);
+        let since = if i <= 10 { begin } else { before };
+        if i >= 4 && !now.too_much(&since, now.needed(&since)) {
+            want = now.needed(&since);
             break;
         }
-        if i == 10 || s.rest(began, Duration::ZERO) {
-            return Err("too much is going on".into());
+        if i == 10 {
+            s.note(began, "too much is going on, waiting");
         }
     }
     s.note(began, "quiet enough");

@@ -358,8 +358,9 @@ up to 300 ms for what is still under way, usually 0.5 ms. We never pause a threa
 **Limits.** No stacks above 20 000 a second on four processors (more if there are more), off after 20 000 stacks in the
 first 5 seconds or 40 000 in all, off after 60 seconds. If it gets too much, or after 1 second, only one sort is recorded: the
 switches if the frozen thread waits, the samples if it computes. Before, both were recorded for 5 seconds, and in 3 freezes of
-22 seconds the limit was reached after about 3: the end of the wait, which tells what it was, had no stack (run 52243175827). Windows cannot write stacks for one thread only. On a computer that switches without end it tries
-for about 0.3 seconds and then leaves it. The recording of refused files is read every 50 ms, more seldom if
+22 seconds the limit was reached after about 3: the end of the wait, which tells what it was, had no stack (run 52243175827). Windows cannot write stacks for one thread only. While a computer switches too much, nothing is
+switched on; we look twice a second whether it has become quiet. Before, we gave up after 0.2 seconds: in 20 of 45 looks at
+freezes of more than 2 seconds in the contest nothing was seen because of it, and in 16 of 45 because of the limit. The recording of refused files is read every 50 ms, more seldom if
 reading it takes long, and after 5 seconds. At the first refusal Windows is asked who has the file; it counts only after
 three refusals, one of them after the answer.
 
