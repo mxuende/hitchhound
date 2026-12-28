@@ -309,7 +309,6 @@ struct Page([u8; 1 << 20]);
 struct Traffic {
     stop: AtomicBool,
     flood: AtomicBool,
-    crowd: AtomicBool,
     flooded: AtomicU64,
     /// When a small reading was done, and how long it took in microseconds.
     small: Mutex<Vec<(Instant, u64)>>,
@@ -337,18 +336,6 @@ impl Traffic {
                         true if f.seek_write(&page[0].0, (i % 64) << 20).is_ok() => me.flooded.fetch_add(1 << 20, Relaxed),
                         _ => (std::thread::sleep(Duration::from_millis(5)), 0).1,
                     };
-                }
-            });
-        }
-        for n in 0..48u64 {
-            let (me, f) = (self.clone(), open("small")?);
-            std::thread::spawn(move || {
-                let (mut at, mut page) = (n + 1, vec![Page([0; 1 << 20])]);
-                while !me.stop.load(Relaxed) {
-                    at = at.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-                    if !me.crowd.load(Relaxed) || f.seek_read(&mut page[0].0[..4096], (at >> 50) * 4096).is_err() {
-                        std::thread::sleep(Duration::from_millis(20));
-                    }
                 }
             });
         }
@@ -383,42 +370,8 @@ fn tell(line: String) {
     let _ = std::io::stdout().flush();
 }
 
-/// The recording read back with and without Windows' cache, by turns, each time from a new file. "Crowd": many programs that
-/// read small pieces all over the disk, as after a long sleep; every request has to queue behind them.
-fn reading(traffic: &Arc<Traffic>, looks: usize) -> Result<(), String> {
-    let s = Session::recorder(&names(false)[0], ring(cpus(), &[]))?;
-    wait(&["--load".into()], Duration::from_secs(8)); // fills the ring
-    for other in ["nobody", "flood", "crowd"] {
-        traffic.flood.store(other == "flood", Relaxed);
-        traffic.crowd.store(other == "crowd", Relaxed);
-        std::thread::sleep(Duration::from_millis(1_500));
-        let mut ms: [Vec<u64>; 2] = Default::default();
-        let mut small = vec![];
-        for i in 0..looks * 2 {
-            let mine = crate::setup::Folder::new()?;
-            let file = mine.file("look.etl");
-            s.save(&file).map_err(|e| e.text)?;
-            let way = (i + i / 2) % 2; // A B B A
-            let t = Instant::now();
-            let n = if way == 0 { std::fs::read(&file).map(|b| b.len()) } else { Whole::read(&file).map(|b| b.len()) };
-            n.map_err(|e| format!("{file}: {e}"))?;
-            ms[way].push(t.elapsed().as_millis() as u64);
-            let now = Instant::now();
-            small.extend(traffic.small_between(now - Duration::from_millis(900), now));
-            std::thread::sleep(Duration::from_millis(500));
-        }
-        ms.iter_mut().for_each(|v| v.sort_unstable());
-        small.sort_unstable();
-        tell(format!("{{\"read_back_while\":\"{other}\",\"through_the_cache_ms\":{:?},\"past_the_cache_ms\":{:?},\"small_reading_us\":{:?}}}", ms[0], ms[1], small.get(small.len() / 2)));
-    }
-    traffic.flood.store(false, Relaxed);
-    traffic.crowd.store(false, Relaxed);
-    Ok(())
-}
-
-/// `disk --looks N`: where the time of a look goes, on a
-/// quiet disk and on one that somebody floods; and what others feel of it: small readings, and how fast the flood runs,
-/// before a look and for as long during it. Then two ways to read a recording back.
+/// `disk --looks N`: where the time of a look goes, on a quiet disk and on one that somebody floods; and what others feel of
+/// it: small readings, and how fast the flood runs, before a look and for as long during it.
 pub fn disk(args: &[String]) -> Result<Vec<String>, String> {
     let looks: usize = option(args, "--looks").and_then(|s| s.parse().ok()).unwrap_or(5);
     let folder = crate::setup::Folder::new()?;
@@ -472,8 +425,7 @@ pub fn disk(args: &[String]) -> Result<Vec<String>, String> {
         }
         traffic.flood.store(false, Relaxed);
     }
-    let result = reading(&traffic, looks);
     traffic.stop.store(true, Relaxed);
     std::thread::sleep(Duration::from_millis(300)); // so that the folder can go
-    result.map(|()| vec![])
+    Ok(vec![])
 }

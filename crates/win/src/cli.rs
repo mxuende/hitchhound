@@ -105,7 +105,7 @@ fn analyze(args: &[String]) -> Result<Vec<String>, String> {
     step();
     let file = args.first().ok_or("no file")?;
     let lost = [1, 2].map(|i| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(0));
-    let bytes = Whole::read(file).map_err(|e| format!("{file}: {e}"))?;
+    let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
     let size = bytes.len();
     step();
     let mut r = explain::open(&bytes, &known, lost, args.get(3).and_then(|s| s.parse().ok()))?;
