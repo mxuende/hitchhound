@@ -1,6 +1,7 @@
 //! Which reason does Windows give for a wait, in which situation, and who ends it? Workflow `waits`, job `reasons`.
 //! reasons [seconds]
 //! reasons --folder: what does Windows record about a folder on a computer that does not answer?
+//! reasons --given-up: how long before the end of such a wait does Windows give up its connection? And with folders that answer?
 //! reasons --born: does Windows' own number for the start of a program fit the start in the recording?
 #[cfg(not(windows))]
 fn main() {
@@ -38,6 +39,7 @@ mod real {
         fn VirtualAlloc(at: usize, len: usize, how: u32, protect: u32) -> *mut u8;
         fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
         fn CloseHandle(h: isize) -> i32;
+        fn DeviceIoControl(h: *mut std::ffi::c_void, code: u32, a: usize, b: u32, c: usize, d: u32, got: usize, late: *mut usize) -> i32;
         fn K32EnumProcesses(to: *mut u32, bytes: u32, got: *mut u32) -> i32;
         fn QueryPerformanceCounter(t: *mut i64) -> i32;
         fn QueryPerformanceFrequency(t: *mut i64) -> i32;
@@ -351,6 +353,125 @@ mod real {
         let _ = std::fs::remove_file(&log);
     }
 
+    // ---- does a given-up connection say that a wait was one for another computer?
+
+    /// Opens `path` again and again, each time as if nothing were known about it. When each wait began and ended.
+    fn waits(path: impl Fn(u32) -> String, times: u32, pause: u64) -> Vec<(i64, i64, bool)> {
+        (0..times)
+            .map(|i| {
+                std::thread::sleep(Duration::from_millis(pause));
+                let mut q = [0; 2];
+                unsafe { QueryPerformanceCounter(&mut q[0]) };
+                let ok = std::fs::File::open(path(i)).is_ok();
+                unsafe { QueryPerformanceCounter(&mut q[1]) };
+                (q[0], q[1], ok)
+            })
+            .collect()
+    }
+    /// Somebody has the file so that Windows must ask him before it lets others in, and he takes his time.
+    fn slow_holder(file: &str, on: impl Fn() -> bool) {
+        let mut n = 0u64;
+        while on() {
+            let Ok(f) = std::fs::OpenOptions::new().read(true).write(true).share_mode(7).custom_flags(0x4000_0000).open(file) else { continue };
+            // FSCTL_REQUEST_BATCH_OPLOCK
+            let (mut late, e) = ([0usize; 4], unsafe { CreateEventW(0, 1, 0, 0) });
+            late[3] = e as usize;
+            unsafe {
+                DeviceIoControl(f.as_raw_handle(), 0x9_0008, 0, 0, 0, 0, 0, late.as_mut_ptr());
+                WaitForSingleObject(e, 5000); // somebody has come
+            }
+            n = n * 7 % 11 + 1;
+            std::thread::sleep(Duration::from_millis(300 + 170 * n));
+            drop(f);
+            std::thread::sleep(Duration::from_millis(5));
+            unsafe { CloseHandle(e) };
+        }
+    }
+    fn given_up() {
+        let folder = std::env::current_dir().unwrap().join("shared");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("quick.txt"), "x").unwrap();
+        std::fs::write(folder.join("slow.txt"), "x").unwrap();
+        let share = Command::new("net").args(["share", &format!("hhtest={}", folder.display()), "/grant:everyone,full"]).output();
+        println!("share: {:?}", share.map(|o| o.status.code()));
+        // The address under which this computer would speak to others; nothing is sent.
+        let own = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| s.connect("192.0.2.1:9").and_then(|_| s.local_addr())).map_or("127.0.0.1".into(), |a| a.ip().to_string());
+        let log = std::env::current_dir().unwrap().join("folder.etl").display().to_string();
+        stop();
+        let rc = unsafe { StartTraceW(&mut 0, wide(SESSION).as_ptr(), &mut properties(&log)) };
+        let end = Instant::now() + Duration::from_secs(80);
+        let on = move || Instant::now() < end;
+        let slow = folder.join("slow.txt").display().to_string();
+        let mut all: Vec<(&str, Vec<(i64, i64, bool)>)> = vec![];
+        std::thread::scope(|s| {
+            s.spawn(|| slow_holder(&slow, on));
+            let own = &own;
+            let dead: Vec<_> = (0..8u32).map(|k| s.spawn(move || waits(|i| format!(r"\\192.0.2.{}\one\two.txt", 10 + 10 * k + i), 3, 130 * k as u64 + 50))).collect();
+            let quick = s.spawn(move || {
+                let mut v = vec![];
+                while on() {
+                    v.extend(waits(|_| format!(r"\\{own}\hhtest\quick.txt"), 20, 10));
+                }
+                v
+            });
+            let slow = s.spawn(move || {
+                let mut v = vec![];
+                while on() {
+                    v.extend(waits(|_| format!(r"\\{own}\hhtest\slow.txt"), 1, 20));
+                }
+                v
+            });
+            all.push(("a dead folder", dead.into_iter().flat_map(|d| d.join().unwrap()).collect()));
+            all.push(("a living folder", quick.join().unwrap()));
+            all.push(("a slow folder", slow.join().unwrap()));
+        });
+        println!("recording {rc}, {}", stop());
+        let mut f = 0;
+        unsafe { QueryPerformanceFrequency(&mut f) };
+        // Connections of Windows itself to the folders of others: tried again, then given up, never made.
+        let (mut again, mut ends): (HashMap<Vec<u8>, u32>, Vec<(i64, u32)>) = Default::default();
+        let mut kinds: BTreeMap<u16, u32> = BTreeMap::new();
+        let _ = lagcam_etl::raw(&std::fs::read(&log).unwrap_or_default(), |e| {
+            let at = if e.hook & 0x10 != 0 && e.hook != 0x0610 || e.hook == 0x0620 { 40 } else { 16 };
+            let (Some(both), Some(port)) = (e.data.get(8..at + 4), e.data.get(at..at + 2)) else { return };
+            let (to, from) = both[..at - 8].split_at((at - 8) / 2);
+            if e.hook >> 8 != 6 || e.data[..4] != [4, 0, 0, 0] || ![445, 139].contains(&u16::from_be_bytes([port[0], port[1]])) || to == from {
+                return;
+            }
+            *kinds.entry(e.hook).or_default() += 1;
+            match e.hook {
+                0x0610 | 0x0620 => *again.entry(both.to_vec()).or_default() += 1,
+                0x060d | 0x061d => ends.extend(again.remove(both).map(|n| (e.ts as i64, n))),
+                0x060c | 0x061c => drop(again.remove(both)),
+                _ => {}
+            }
+        });
+        ends.sort_unstable();
+        println!("connections given up: {}, tries before that {:?}; events by kind {kinds:x?}", ends.len(), ends.iter().map(|x| x.1).collect::<Vec<_>>());
+        let ms = |t: i64| t as f64 * 1e3 / f as f64;
+        for (what, v) in &all {
+            for long in [false, true] {
+                let of: Vec<_> = v.iter().filter(|w| (ms(w.1 - w.0) >= 200.0) == long).collect();
+                // the last one given up during this wait
+                let mut before: Vec<f64> = of.iter().filter_map(|w| ends.iter().rev().find(|x| x.0 <= w.1 && x.0 > w.0).map(|x| ms(w.1 - x.0))).collect();
+                before.sort_by(f64::total_cmp);
+                let took: Vec<f64> = of.iter().map(|w| ms(w.1 - w.0)).collect();
+                let near = [1.0, 2.0, 5.0, 20.0].map(|n| before.iter().filter(|b| **b <= n).count());
+                println!(
+                    "{what}, {}: {} waits, {} opened, {:.0} to {:.0} ms; one was given up at most 1, 2, 5, 20 ms before the end: {near:?}; all: {:.1?}",
+                    if long { "0.2 s or more" } else { "shorter" },
+                    of.len(),
+                    of.iter().filter(|w| w.2).count(),
+                    took.iter().copied().fold(f64::MAX, f64::min).min(1e9),
+                    took.iter().copied().fold(0.0, f64::max),
+                    &before[..before.len().min(30)]
+                );
+            }
+        }
+        let _ = Command::new("net").args(["share", "hhtest", "/delete", "/y"]).output();
+        let _ = std::fs::remove_file(&log);
+    }
+
     // ---- when was a program started?
 
     /// Interrupt time and counter of now. The first does not change when somebody sets the clock.
@@ -539,6 +660,9 @@ mod real {
         }
         if args.first().is_some_and(|a| a == "--folder") {
             return folder();
+        }
+        if args.first().is_some_and(|a| a == "--given-up") {
+            return given_up();
         }
         if args.first().is_some_and(|a| a == "--born") {
             return born();

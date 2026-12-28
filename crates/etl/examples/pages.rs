@@ -1,0 +1,369 @@
+//! Can a page that came out of the swap file be told from all others? Workflow `waits`, job `pages`.
+//! pages [rounds]
+//!
+//! The truth comes from the address, not from a name: memory that a program allocated for itself can only come back from the
+//! swap file (or from compressed memory), a page of a mapped file only from that file.
+#[cfg(not(windows))]
+fn main() {
+    println!("Windows only");
+}
+
+#[cfg(windows)]
+fn main() {
+    real::main()
+}
+
+#[cfg(windows)]
+mod real {
+    use std::collections::{BTreeMap, HashMap, HashSet};
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::windows::io::AsRawHandle;
+    use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+    use std::time::{Duration, Instant};
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
+        fn GlobalMemoryStatusEx(to: *mut [u64; 8]) -> i32;
+        fn VirtualAlloc(at: usize, len: usize, how: u32, protect: u32) -> *mut u8;
+        fn CreateFileMappingW(file: *mut std::ffi::c_void, security: usize, protect: u32, high: u32, low: u32, name: usize) -> isize;
+        fn MapViewOfFile(map: isize, access: u32, high: u32, low: u32, len: usize) -> *mut u8;
+        fn K32EmptyWorkingSet(process: isize) -> i32;
+    }
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtSetSystemInformation(class: i32, from: *const u32, bytes: u32) -> i32;
+        fn RtlAdjustPrivilege(which: u32, on: u8, thread: u8, was: *mut u8) -> i32;
+    }
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn StartTraceW(session: *mut u64, name: *const u16, p: *mut Properties) -> u32;
+        fn ControlTraceW(session: u64, name: *const u16, p: *mut Properties, code: u32) -> u32;
+    }
+
+    /// EVENT_TRACE_PROPERTIES with room for the two names behind it.
+    #[repr(C, align(8))]
+    struct Properties {
+        n: [u32; 30],
+        names: [u16; 1024],
+    }
+    const PAGES: &str = "Hitchhound pages";
+    const NAMES: &str = "Hitchhound names";
+    fn properties(file: &str, flags: u32) -> Properties {
+        let mut p = Properties { n: [0; 30], names: [0; 1024] };
+        p.n[0] = size_of::<Properties>() as u32;
+        p.n[10] = 1; // performance counter
+        p.n[11] = 0x2_0000;
+        p.n[12] = 512; // KB per buffer
+        p.n[13] = 16;
+        p.n[14] = 128;
+        p.n[16] = 0x0200_0001; // system logger, one file from start to end
+        p.n[18] = flags;
+        p.n[28] = 120 + 1024;
+        p.n[29] = 120;
+        p.names[512..512 + file.len()].copy_from_slice(&file.encode_utf16().collect::<Vec<_>>());
+        p
+    }
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain([0]).collect()
+    }
+    fn start(name: &str, file: &str, flags: u32) -> u32 {
+        stop(name);
+        unsafe { StartTraceW(&mut 0, wide(name).as_ptr(), &mut properties(file, flags)) }
+    }
+    fn stop(name: &str) -> u32 {
+        unsafe { ControlTraceW(0, wide(name).as_ptr(), &mut properties("", 0), 1) }
+    }
+    fn free_mb() -> [u64; 3] {
+        let mut m = [64u64, 0, 0, 0, 0, 0, 0, 0];
+        unsafe { GlobalMemoryStatusEx(&mut m) };
+        [m[1] >> 20, m[2] >> 20, m[3] >> 20]
+    }
+    /// 3: writes out what was changed, 4: throws away what is only kept in memory in case somebody wants it again.
+    fn memory_list(what: u32) -> i32 {
+        unsafe {
+            RtlAdjustPrivilege(13, 1, 0, &mut 0);
+            NtSetSystemInformation(80, &what, 4)
+        }
+    }
+
+    /// Every open file and its key: a recording of file names only, switched on and off again at once.
+    fn names() -> (HashMap<u64, String>, String) {
+        // How long does anybody wait who opens a file meanwhile?
+        let (done, longest) = (AtomicBool::new(false), AtomicU64::new(0));
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                while !done.load(Relaxed) {
+                    let t = Instant::now();
+                    let _ = std::fs::metadata("Cargo.toml");
+                    longest.fetch_max(t.elapsed().as_micros() as u64, Relaxed);
+                }
+            });
+            std::thread::sleep(Duration::from_millis(20));
+            longest.store(0, Relaxed);
+            let t = Instant::now();
+            let rc = start(NAMES, "names.etl", 0x200 | 0x1000_0000);
+            let on = t.elapsed();
+            let end = stop(NAMES);
+            let took = t.elapsed();
+            done.store(true, Relaxed);
+            let bytes = std::fs::read("names.etl").unwrap_or_default();
+            let mut all = HashMap::new();
+            let mut hooks: BTreeMap<u16, u32> = BTreeMap::new();
+            let _ = lagcam_etl::raw(&bytes, |e| {
+                if e.hook >> 8 == 4 && e.data.len() > 8 {
+                    *hooks.entry(e.hook).or_default() += 1;
+                    let text: Vec<u16> = e.data[8..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0).collect();
+                    all.insert(word(e.data, 0), String::from_utf16_lossy(&text));
+                }
+            });
+            let note = format!(
+                "start {rc}, stop {end}: {:.1} ms on, {:.1} ms in all, {} KB, events {hooks:x?}, longest wait of somebody who asks about a file {:.1} ms",
+                on.as_secs_f64() * 1e3,
+                took.as_secs_f64() * 1e3,
+                bytes.len() >> 10,
+                longest.load(Relaxed) as f64 / 1e3
+            );
+            (all, note)
+        })
+    }
+    fn word(d: &[u8], at: usize) -> u64 {
+        d.get(at..at + 8).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap()))
+    }
+    fn is_swap(name: &str) -> bool {
+        let name = name.to_lowercase();
+        name.ends_with("\\pagefile.sys") || name.ends_with("\\swapfile.sys")
+    }
+
+    // ---- the programs whose memory is taken away
+
+    const MB: usize = 192;
+    fn child(what: &str) {
+        let len = MB << 20;
+        let mut n = 88_172_645_463_325_252u64;
+        let mut random = move || {
+            n ^= n << 13;
+            n ^= n >> 7;
+            n ^= n << 17;
+            n
+        };
+        let base = match what {
+            "eater" => {
+                let (mut mb, mut all) = (0, vec![]);
+                // Until little is free, and then one more GB, which must come from others.
+                let mut more = 16;
+                while more > 0 {
+                    let p = unsafe { VirtualAlloc(0, 64 << 20, 0x3000, 4) };
+                    if p.is_null() {
+                        break;
+                    }
+                    (0..64 << 20).step_by(4096).for_each(|i| unsafe { (p.add(i) as *mut u64).write_volatile(random()) });
+                    all.push(p as usize);
+                    mb += 64;
+                    more -= (free_mb()[1] < 300) as u32;
+                }
+                println!("{} {mb} 0", free_mb()[1]);
+                std::io::stdout().flush().unwrap();
+                let _ = std::io::stdin().read_line(&mut String::new());
+                return;
+            }
+            "own" | "own, by eating" => unsafe { VirtualAlloc(0, len, 0x3000, 4) },
+            _ => {
+                let name = format!("mapped-{}.bin", std::process::id());
+                std::fs::write(&name, vec![7u8; len]).unwrap();
+                let f = std::fs::File::open(&name).unwrap();
+                let copy = what == "copied";
+                unsafe {
+                    let map = CreateFileMappingW(f.as_raw_handle(), 0, if copy { 8 } else { 2 }, 0, 0, 0);
+                    MapViewOfFile(map, if copy { 1 } else { 4 }, 0, 0, 0)
+                }
+            }
+        };
+        assert!(!base.is_null(), "{what}: no memory");
+        let page = |i: usize| unsafe { base.add(i * 4096) as *mut u64 };
+        let mut sum = 0u64;
+        for i in 0..len / 4096 {
+            match what {
+                "mapped" => sum = sum.wrapping_add(unsafe { page(i).read_volatile() }),
+                // Every other page is changed: that one belongs to the program from now on, its neighbour to the file.
+                "copied" if i % 2 == 1 => sum = sum.wrapping_add(unsafe { page(i).read_volatile() }),
+                _ => (0..512).for_each(|k| unsafe { page(i).add(k).write_volatile(random()) }),
+            }
+        }
+        println!("{} {} {len}", unsafe { GetCurrentThreadId() }, base as usize);
+        std::io::stdout().flush().unwrap();
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            match line.as_str() {
+                "away" => {
+                    let rc = unsafe { K32EmptyWorkingSet(-1) };
+                    println!("{rc} {:x} {:x}", memory_list(3), memory_list(4));
+                }
+                "back" => {
+                    let t = Instant::now();
+                    for i in 0..len / 4096 {
+                        sum = sum.wrapping_add(unsafe { page(i).read_volatile() });
+                    }
+                    println!("{} {} 0", t.elapsed().as_millis(), sum % 10);
+                }
+                _ => return,
+            }
+            std::io::stdout().flush().unwrap();
+        }
+    }
+
+    struct Other(Child, ChildStdin, BufReader<ChildStdout>);
+    impl Other {
+        fn new(what: &str) -> Other {
+            let mut c = Command::new(std::env::current_exe().unwrap()).args(["--child", what]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let (i, o) = (c.stdin.take().unwrap(), BufReader::new(c.stdout.take().unwrap()));
+            Other(c, i, o)
+        }
+        fn hears(&mut self) -> [String; 3] {
+            let mut line = String::new();
+            let _ = self.2.read_line(&mut line);
+            let mut words = line.split_whitespace().map(String::from);
+            std::array::from_fn(|_| words.next().unwrap_or_default())
+        }
+        fn does(&mut self, what: &str) -> [String; 3] {
+            let _ = writeln!(self.1, "{what}");
+            self.hears()
+        }
+    }
+    impl Drop for Other {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    // ---- counting
+
+    struct Fault {
+        tid: u32,
+        address: u64,
+        key: u64,
+        bytes: u32,
+    }
+    /// Page reads that went to a disk, the reads of the disk by key, and the threads of programs that were started meanwhile.
+    fn seen() -> (Vec<Fault>, HashMap<u64, u32>, HashSet<u32>, u64) {
+        let bytes = std::fs::read("pages.etl").unwrap_or_default();
+        let (mut faults, mut reads, mut young, mut born) = (vec![], HashMap::new(), HashSet::new(), HashSet::new());
+        let half = |d: &[u8], at: usize| word(d, at) as u32;
+        let _ = lagcam_etl::raw(&bytes, |e| match e.hook {
+            0x0220 if e.data.len() >= 40 => faults.push(Fault { address: word(e.data, 16), key: word(e.data, 24), tid: half(e.data, 32), bytes: (word(e.data, 32) >> 32) as u32 }),
+            0x010a if e.data.len() >= 40 => *reads.entry(word(e.data, 24)).or_default() += 1,
+            0x0301 | 0x0501 => {
+                // A program starts with a thread that its parent makes.
+                if e.hook == 0x0501 {
+                    let (pid, tid) = (half(e.data, 0), (word(e.data, 0) >> 32) as u32);
+                    if born.contains(&pid) {
+                        young.insert(tid);
+                    }
+                } else {
+                    born.insert((word(e.data, 8)) as u32);
+                }
+            }
+            _ => {}
+        });
+        let lost = lagcam_etl::read(&bytes).map_or(u64::MAX, |t| t.lost);
+        (faults, reads, young, lost)
+    }
+
+    /// [from the swap file, from another file with a name, from a file without a name, without a key]
+    fn count<'a>(faults: impl Iterator<Item = &'a Fault>, names: &HashMap<u64, String>) -> [u32; 4] {
+        let mut n = [0; 4];
+        for f in faults {
+            n[match names.get(&f.key) {
+                Some(name) if is_swap(name) => 0,
+                Some(_) => 1,
+                None if f.key == 0 => 3,
+                None => 2,
+            }] += 1;
+        }
+        n
+    }
+
+    pub fn main() {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if args.first().is_some_and(|a| a == "--child") {
+            return child(&args[1]);
+        }
+        let rounds: u32 = args.first().and_then(|a| a.parse().ok()).unwrap_or(3);
+        println!("memory in MB [all, free, promised at most]: {:?}", free_mb());
+        let (first, note) = names();
+        println!("names: {note}");
+        let swap = |all: &HashMap<u64, String>| {
+            let mut v: Vec<(u64, String)> = all.iter().filter(|x| is_swap(x.1)).map(|x| (*x.0, x.1.clone())).collect();
+            v.sort();
+            v
+        };
+        let before = swap(&first);
+        println!("files to swap to: {before:x?}\n");
+        println!("{:<34} page reads: swap file / other file / no name / no key", "");
+        let mut wrong = 0;
+        for round in 0..rounds {
+            for what in ["own", "mapped", "copied", "own, by eating", "programs start"] {
+                memory_list(3);
+                memory_list(4);
+                let mut victim = (what != "programs start").then(|| Other::new(what));
+                let [tid, base, len] = victim.as_mut().map(|v| v.hears()).unwrap_or_default().map(|w| w.parse::<u64>().unwrap_or(0));
+                let mut eater = None;
+                let away = match &mut victim {
+                    Some(v) if what != "own, by eating" => v.does("away").join(" "),
+                    Some(_) => {
+                        let e = eater.insert(Other::new("eater"));
+                        let [free, ate, _] = e.hears();
+                        format!("{ate} MB eaten, {free} free")
+                    }
+                    None => String::new(),
+                };
+                let rc = start(PAGES, "pages.etl", 1 | 2 | 0x100 | 0x2000 | 0x1000_0000);
+                let took = match &mut victim {
+                    Some(v) => v.does("back")[0].clone(),
+                    None => {
+                        let t = Instant::now();
+                        for p in [&["powershell", "-NoProfile", "-Command", "Get-Process | Out-Null"][..], &["cargo", "--version"], &["git", "--version"], &["cmd", "/c", "ver"]] {
+                            let _ = Command::new(p[0]).args(&p[1..]).stdout(Stdio::null()).stderr(Stdio::null()).stdin(Stdio::null()).status();
+                        }
+                        t.elapsed().as_millis().to_string()
+                    }
+                };
+                let end = stop(PAGES);
+                let (now, _) = names(); // while the program still lives, or its file has no name any more
+                let (faults, reads, young, lost) = seen();
+                let inside = |f: &&Fault| f.tid as u64 == tid && (base..base + len).contains(&f.address);
+                let even = |f: &&Fault| (f.address - base) & 4096 == 0;
+                let rest = |f: &&Fault| if what == "programs start" { young.contains(&f.tid) } else { false };
+                let mut line = |who: &str, n: [u32; 4], from_swap: Option<bool>| {
+                    let bad = from_swap.map_or(0, |s| if s { n[1] } else { n[0] });
+                    wrong += bad;
+                    println!("{round} {:<32} {n:?}{}", format!("{what}{who}"), if bad > 0 { "  WRONG" } else { "" });
+                };
+                match what {
+                    "own" | "own, by eating" => line("", count(faults.iter().filter(inside), &now), Some(true)),
+                    "mapped" => line("", count(faults.iter().filter(inside), &now), Some(false)),
+                    "copied" => {
+                        line(", changed pages", count(faults.iter().filter(inside).filter(even), &now), Some(true));
+                        line(", the others", count(faults.iter().filter(inside).filter(|f| !even(f)), &now), Some(false));
+                    }
+                    _ => line("", count(faults.iter().filter(rest), &now), Some(false)),
+                }
+                let elsewhere = count(faults.iter().filter(|f| !inside(f) && !rest(f)), &now);
+                let mine: Vec<&Fault> = faults.iter().filter(inside).collect();
+                let kb = mine.iter().map(|f| f.bytes as u64).sum::<u64>() >> 10;
+                let of_swap: u32 = reads.iter().filter(|r| now.get(r.0).is_some_and(|n| is_swap(n))).map(|r| r.1).sum();
+                println!("    {took} ms, {kb} KB of {} read in; everybody else {elsewhere:?}; reads of the disk {} of them of the swap file {of_swap}; {away}; start {rc} stop {end} lost {lost}", len >> 10, reads.values().sum::<u32>());
+                if swap(&now) != before {
+                    println!("    the key has changed: {:x?}", swap(&now));
+                }
+            }
+        }
+        println!("\nname and address do not fit: {wrong} times");
+        let (_, note) = names();
+        println!("names once more: {note}");
+        for f in ["names.etl", "pages.etl"] {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+}

@@ -11,7 +11,7 @@ on:
         description: Rounds of each kind
         default: "20"
       job:
-        description: waits (who ended a wait), stacks (which DLL holds a program up), locked (who holds a file), reasons (what Windows calls a wait), closer (both, as built in) or whole (the whole program against all of that)
+        description: waits (who ended a wait), stacks (which DLL holds a program up), locked (who holds a file), reasons (what Windows calls a wait), pages (which pages came out of the swap file), closer (both, as built in) or whole (the whole program against all of that)
         default: waits
       scenes:
         description: "whole: only these scenes, as numbers with commas between (empty = all)"
@@ -191,6 +191,37 @@ jobs:
         if: always()
         timeout-minutes: 3
         run: ./locked.exe --cost
+
+  # Can a page out of the swap file be told from all others? Does a given-up connection belong to a folder that is waited for?
+  pages:
+    if: inputs.job == 'pages'
+    strategy:
+      fail-fast: false
+      matrix:
+        windows: ${{ fromJSON(inputs.windows) }}
+    runs-on: ${{ matrix.windows }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        timeout-minutes: 5
+        working-directory: .
+        run: |
+          cargo build --release --locked --manifest-path crates/etl/Cargo.toml --example pages --example reasons
+          mkdir -p waits
+          cp target/release/examples/{pages,reasons}.exe waits/
+
+      - name: Pages out of the swap file
+        timeout-minutes: 7
+        run: ./pages.exe $ROUNDS 2>&1 | cut -c1-420
+
+      - name: Connections given up
+        if: always()
+        timeout-minutes: 4
+        run: ./reasons.exe --given-up 2>&1 | cut -c1-700
 
   # Which reason does Windows give for a wait, and who ends it?
   reasons:
