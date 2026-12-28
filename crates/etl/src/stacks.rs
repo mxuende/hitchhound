@@ -21,6 +21,8 @@ const TRIED_AGAIN: [u16; 2] = [0x0610, 0x0620];
 const FOLDERS: [u16; 2] = [445, 139];
 /// Windows gives up its connection at most so long before the wait for the folder ends (0.8 to 1.3 ms were measured).
 const GIVEN_UP_US: u64 = 2000;
+/// So long a wait is believed even without a stack. Windows tries for 21 seconds.
+const LONG_S: u64 = 5;
 /// Programs live below, Windows' core above.
 const PROGRAMS_END: u64 = 1 << 47;
 const CORE_BEGINS: u64 = 0xffff_8000_0000_0000;
@@ -233,6 +235,8 @@ impl Recording {
         let mut found: Vec<(u64, Tid, &[u64], Option<&[u64]>)> = vec![];
         // Waits of which it is certain that they were for another computer, whoever else may answer to such paths here.
         let mut certain: HashSet<(u64, Tid)> = HashSet::new();
+        // The same without a stack: in a freeze of 22 seconds they are often switched off again before the wait ends.
+        let mut unseen: Vec<(u64, Tid)> = vec![];
         for (tid, all) in &switches {
             for (i, (ts, _)) in all.iter().enumerate().filter(|s| s.1 .1) {
                 // Windows writes the program's part when the thread returns to its own code. If it only came back for a
@@ -244,7 +248,9 @@ impl Recording {
                 while from >= 3 && !all[from - 1].1 && all[from - 2].1 && all[from - 1].0.saturating_sub(all[from - 2].0) <= moment {
                     from -= 2;
                 }
-                let nearby = nearby && !(from > 0 && !all[from - 1].1 && silent.ended(all[from - 1].0, *ts, near));
+                let since = from.checked_sub(1).filter(|k| !all[*k].1).map(|k| all[k].0);
+                let nobody_answered = since.is_some_and(|since| silent.ended(since, *ts, near));
+                let nearby = nearby && !nobody_answered;
                 if !nearby {
                     certain.insert((*ts, *tid));
                 }
@@ -261,6 +267,10 @@ impl Recording {
                 // Who asks for a file on another computer may wait many times before he is back in his own code.
                 if found.len() == before && !nearby && core.iter().any(|a| is_remote(self.drivers.find(*a))) {
                     found.push((*ts, *tid, &[], Some(core)));
+                }
+                // One wait in one piece only: what ends at the same moment by chance is shorter.
+                if nobody_answered && from == i && !parts.contains_key(&(*ts, *tid)) && since.is_some_and(|s| ts - s >= self.qpc_freq * LONG_S) {
+                    unseen.push((*ts, *tid));
                 }
             }
         }
@@ -291,6 +301,13 @@ impl Recording {
             let modules = drivers.into_iter().map(|file| Module { file, part_of: PartOf::Windows }).chain(files.into_iter().map(|(f, part_of)| Module { file: names.string(&mut self.trace.strings, f), part_of })).collect();
             let t = self.ns(ts);
             self.trace.stacks.push(Stack { t, tid: self.thread_at(tid, t), call, modules, complete });
+        }
+        for (ts, tid) in unseen {
+            let t = self.ns(ts);
+            if owner(self, tid, ts) == Some(program) {
+                let [call, file] = ["", "mup.sys"].map(|s| names.string(&mut self.trace.strings, s));
+                self.trace.stacks.push(Stack { t, tid: self.thread_at(tid, t), call, modules: vec![Module { file, part_of: PartOf::Windows }], complete: false });
+            }
         }
         self.trace.stacks.sort_by_key(|s| (s.t, s.tid));
         Ok(self.trace.stacks.len() - before)

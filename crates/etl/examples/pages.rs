@@ -1,6 +1,7 @@
 //! Can a page that came out of the swap file be told from all others? Workflow `waits`, job `pages`.
 //! pages [rounds]
 //! pages --rest [minutes]: programs that rest for a long time while others work and nobody is short of memory: what is gone then?
+//! pages --squeezed [rounds]: how does memory look that Windows only compressed? Against everything else that keeps a program busy.
 //!
 //! The truth comes from the address, not from a name: memory that a program allocated for itself can only come back from the
 //! swap file (or from compressed memory), a page of a mapped file only from that file.
@@ -19,7 +20,7 @@ mod real {
     use lagcam_core::model::{Kind, Off, Waker};
     use std::collections::{BTreeMap, HashMap, HashSet};
     use std::io::{BufRead, BufReader, Write};
-    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
     use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
     use std::time::{Duration, Instant};
@@ -31,6 +32,8 @@ mod real {
         fn VirtualAlloc(at: usize, len: usize, how: u32, protect: u32) -> *mut u8;
         fn CreateFileMappingW(file: *mut std::ffi::c_void, security: usize, protect: u32, high: u32, low: u32, name: usize) -> isize;
         fn MapViewOfFile(map: isize, access: u32, high: u32, low: u32, len: usize) -> *mut u8;
+        fn VirtualFree(at: *mut u8, len: usize, how: u32) -> i32;
+        fn UnmapViewOfFile(at: *mut u8) -> i32;
         fn K32EmptyWorkingSet(process: isize) -> i32;
     }
     #[link(name = "user32")]
@@ -43,6 +46,7 @@ mod real {
     }
     #[link(name = "ntdll")]
     extern "system" {
+        fn NtQuerySystemInformation(class: i32, to: *mut u64, bytes: u32, needed: *mut u32) -> i32;
         fn NtSetSystemInformation(class: i32, from: *const u32, bytes: u32) -> i32;
         fn RtlAdjustPrivilege(which: u32, on: u8, thread: u8, was: *mut u8) -> i32;
     }
@@ -246,8 +250,174 @@ mod real {
         }
         let _ = std::fs::remove_file("pages.etl");
     }
+    /// Keeps the thread busy for a while, one way or the other. `memory`: 64 MB that are its own.
+    fn busy(how: &str, memory: &mut [u64], file: &str) -> u64 {
+        let end = Instant::now() + Duration::from_millis(400);
+        let (mut sum, mut buffer) = (1u64, vec![0u8; 1 << 20]);
+        let f = std::fs::File::open(file).unwrap();
+        while Instant::now() < end {
+            match how {
+                "computes" => memory.iter_mut().step_by(7).for_each(|m| {
+                    sum = sum.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(*m);
+                    *m = sum;
+                }),
+                "new-memory" => unsafe {
+                    let p = VirtualAlloc(0, 32 << 20, 0x3000, 4);
+                    (0..32 << 20).step_by(4096).for_each(|i| (p.add(i) as *mut u64).write_volatile(sum));
+                    VirtualFree(p, 0, 0x8000);
+                },
+                "keeps-new-memory" => unsafe {
+                    let p = VirtualAlloc(0, 8 << 20, 0x3000, 4);
+                    (0..8 << 20).step_by(4096).for_each(|i| (p.add(i) as *mut u64).write_volatile(sum));
+                },
+                "maps-files" => unsafe {
+                    let map = CreateFileMappingW(f.as_raw_handle(), 0, 2, 0, 0, 0);
+                    let p = MapViewOfFile(map, 4, 0, 0, 0);
+                    (0..64 << 20).step_by(4096).for_each(|i| sum = sum.wrapping_add((p.add(i) as *const u64).read_volatile()));
+                    UnmapViewOfFile(p);
+                    drop(std::os::windows::io::OwnedHandle::from_raw_handle(map as _));
+                },
+                _ => {
+                    use std::io::{Read, Seek};
+                    let mut f = &f;
+                    let _ = f.rewind();
+                    (0..64).for_each(|_| sum = sum.wrapping_add(f.read(&mut buffer).unwrap_or(0) as u64));
+                }
+            }
+        }
+        sum
+    }
+
+    /// A program that gets busy when it is told to.
+    fn busy_child() {
+        let name = format!("mapped-{}.bin", std::process::id());
+        std::fs::write(&name, vec![7u8; 64 << 20]).unwrap();
+        let mut memory: Vec<u64> = (0..8 << 20).collect();
+        println!("{} 0 0", unsafe { GetCurrentThreadId() });
+        std::io::stdout().flush().unwrap();
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            let t = Instant::now();
+            let sum = busy(&line, &mut memory, &name);
+            println!("{} {} 0", t.elapsed().as_millis(), sum % 10);
+            std::io::stdout().flush().unwrap();
+        }
+    }
+
+    /// What Windows' list of programs says about each: number, name, soft and hard page faults, memory in use, memory of
+    /// its own, time in the core and in the program in 0.1 us.
+    fn programs() -> Vec<(u32, String, [u64; 6])> {
+        let mut b = vec![0u64; 1 << 18];
+        while unsafe { NtQuerySystemInformation(5, b.as_mut_ptr(), (b.len() * 8) as u32, &mut 0) } != 0 && b.len() < 1 << 24 {
+            b = vec![0; b.len() * 2];
+        }
+        let d: Vec<u8> = b.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let (mut at, mut all) = (0, vec![]);
+        loop {
+            let half = |i: usize| word(&d, at + i) & 0xffff_ffff;
+            let text = (word(&d, at + 64) as usize).wrapping_sub(b.as_ptr() as usize);
+            let name: Vec<u16> = d.get(text..text.wrapping_add(half(56) as usize & 0xffff)).unwrap_or(&[]).chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            all.push((half(80) as u32, String::from_utf16_lossy(&name), [half(128), half(16), word(&d, at + 144), word(&d, at + 200), word(&d, at + 48), word(&d, at + 40)]));
+            match half(0) {
+                0 => return all,
+                next => at += next as usize,
+            }
+        }
+    }
+    /// Page faults of the whole computer: all, from memory, new pages, those that read a disk.
+    fn faults_of_all() -> [u64; 4] {
+        let mut b = [0u64; 128];
+        unsafe { NtQuerySystemInformation(2, b.as_mut_ptr(), 1024, &mut 0) };
+        let half = |at: usize| b[at / 8] >> (at % 8 * 8) & 0xffff_ffff;
+        [half(60), half(68), half(76), half(80)]
+    }
+
+    fn squeezed(rounds: u32) {
+        println!("memory in MB [all, free, promised at most]: {:?}", free_mb());
+        let store = |all: &[(u32, String, [u64; 6])]| all.iter().find(|p| p.1 == "MemCompression" || p.1 == "Memory Compression").map(|p| p.2[2] >> 20);
+        println!("compressed memory at the start: {:?} MB (None: Windows does not compress here)", store(&programs()));
+        println!("line: case | took ms | [soft faults, hard faults, memory in use MB, own memory MB, core ms, program ms] of the program | faults of the computer [all, from memory, new, page reads] | store MB before, after | waits ended by it: how many, us | all waits: how many, us | samples of the thread in the core, in the program | lost");
+        let one = |what: &str, v: &mut Other, tid: u64, does: &str| {
+            let rc = start(PAGES, "pages.etl", 1 | 2 | 0x10 | 0x100 | 0x200 | 0x2000 | 0x1100_0000);
+            let (before, all_before) = (programs(), faults_of_all());
+            let took = v.does(does)[0].clone();
+            let (after, all_after) = (programs(), faults_of_all());
+            stop(PAGES);
+            let pid = v.0.id();
+            let of = |all: &[(u32, String, [u64; 6])]| all.iter().find(|p| p.0 == pid).map_or([0; 6], |p| p.2);
+            let (a, b) = (of(&before), of(&after));
+            let mut d: [i64; 6] = std::array::from_fn(|i| b[i] as i64 - a[i] as i64);
+            (d[2], d[3], d[4], d[5]) = (d[2] >> 20, d[3] >> 20, d[4] / 10_000, d[5] / 10_000);
+            let whole: [u64; 4] = std::array::from_fn(|i| all_after[i].wrapping_sub(all_before[i]) & 0xffff_ffff);
+            let bytes = std::fs::read("pages.etl").unwrap_or_default();
+            let mut samples = [0u32; 2];
+            let _ = lagcam_etl::raw(&bytes, |e| {
+                if e.hook == 0x0f2e && word(e.data, 8) & 0xffff_ffff == tid {
+                    samples[(word(e.data, 0) < 1 << 47) as usize] += 1;
+                }
+            });
+            let (mut by_store, mut waits, mut lost) = ((0, 0), (0, 0), u64::MAX);
+            if let Ok(r) = lagcam_etl::read(&bytes) {
+                lost = r.lost;
+                let stores = |t: u32| r.threads.get(&t).and_then(|t| r.processes.get(&t.pid)).is_some_and(|p| p.name.to_lowercase().replace(' ', "").contains("memcompression") || p.name.to_lowercase().contains("memory compression"));
+                let (mut off, mut by) = (None, false);
+                for e in &r.events {
+                    match e.kind {
+                        Kind::Switch { prev, off: Off::Wait(_), .. } if prev as u64 == tid => (off, by) = (Some(e.t), false),
+                        Kind::Wake { target, by: b, .. } if target as u64 == tid => by = matches!(b, Waker::Thread(t) if stores(t)),
+                        Kind::Switch { next, .. } if next as u64 == tid => {
+                            if let Some(t) = off.take() {
+                                let us = (e.t - t) / 1000;
+                                waits = (waits.0 + 1, waits.1 + us);
+                                if by {
+                                    by_store = (by_store.0 + 1, by_store.1 + us);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            println!("line: {what} | {took} | {d:?} | {whole:?} | {:?} {:?} | {by_store:?} | {waits:?} | {samples:?} | {lost}{}", store(&before).unwrap_or(0), store(&after).unwrap_or(0), if rc != 0 { format!(" NOT RECORDED {rc}") } else { String::new() });
+        };
+        let kinds = ["computes", "new-memory", "keeps-new-memory", "maps-files", "reads-files"];
+        for _ in 0..rounds {
+            let mut v = Other::new("busy");
+            let tid = v.hears()[0].parse().unwrap_or(0);
+            for k in kinds {
+                one(k, &mut v, tid, k);
+            }
+            drop(v);
+            let mut v = Other::new("half");
+            let tid = v.hears()[0].parse().unwrap_or(0);
+            v.does("trim");
+            one("trimmed, plenty free", &mut v, tid, "back");
+        }
+        for r in 0..rounds {
+            let what = ["own, random", "half"][r as usize % 2];
+            let mut v = Other::new(what);
+            let tid = v.hears()[0].parse().unwrap_or(0);
+            let mut near = Other::new("busy");
+            let its = near.hears()[0].parse().unwrap_or(0);
+            let mut eater = Other::new("eater");
+            // While others are squeezed: does one that only computes look the same?
+            for _ in 0..4 {
+                std::thread::sleep(Duration::from_secs(4));
+                one("computes, while others are squeezed", &mut near, its, "computes");
+            }
+            let [free, ate, _] = eater.hears();
+            one(&format!("SQUEEZED {what}"), &mut v, tid, "back");
+            one(&format!("the same again, {what}"), &mut v, tid, "back");
+            println!("    {ate} MB eaten, {free} free");
+        }
+        let _ = std::fs::remove_file("pages.etl");
+    }
+
     fn child(what: &str) {
-        let len = MB << 20;
+        if what == "busy" {
+            return busy_child();
+        }
+        // Enough for a freeze that can be felt.
+        let len = if matches!(what, "half" | "own, random") { 768 } else { MB } << 20;
         let mut n = 88_172_645_463_325_252u64;
         let mut random = move || {
             n ^= n << 13;
@@ -281,7 +451,7 @@ mod real {
                 let _ = std::io::stdin().read_line(&mut String::new());
                 return;
             }
-            "own" | "own, by eating" | "own, large files" | "minimised" | "without a window" => unsafe { VirtualAlloc(0, len, 0x3000, 4) },
+            "own" | "own, by eating" | "own, large files" | "own, random" | "half" | "minimised" | "without a window" => unsafe { VirtualAlloc(0, len, 0x3000, 4) },
             _ => {
                 let name = format!("mapped-{}.bin", std::process::id());
                 std::fs::write(&name, vec![7u8; len]).unwrap();
@@ -299,6 +469,8 @@ mod real {
         for i in 0..len / 4096 {
             match what {
                 "mapped" => sum = sum.wrapping_add(unsafe { page(i).read_volatile() }),
+                // As in most programs: most of it can be compressed.
+                "half" => (0..512).for_each(|k| unsafe { page(i).add(k).write_volatile(if k % 4 == 0 { random() >> 32 } else { k as u64 / 16 }) }),
                 // Every other page is changed: that one belongs to the program from now on, its neighbour to the file.
                 "copied" if i % 2 == 1 => sum = sum.wrapping_add(unsafe { page(i).read_volatile() }),
                 _ => (0..512).for_each(|k| unsafe { page(i).add(k).write_volatile(random()) }),
@@ -315,6 +487,7 @@ mod real {
                     let rc = unsafe { K32EmptyWorkingSet(-1) };
                     println!("{rc} {:x} {:x}", memory_list(3), memory_list(4));
                 }
+                "trim" => println!("{} 0 0", unsafe { K32EmptyWorkingSet(-1) }),
                 "back" => {
                     let t = Instant::now();
                     for i in 0..len / 4096 {
@@ -350,6 +523,7 @@ mod real {
         fn drop(&mut self) {
             let _ = self.0.kill();
             let _ = self.0.wait();
+            let _ = std::fs::remove_file(format!("mapped-{}.bin", self.0.id()));
         }
     }
 
@@ -407,6 +581,9 @@ mod real {
         let args: Vec<String> = std::env::args().skip(1).collect();
         if args.first().is_some_and(|a| a == "--child") {
             return child(&args[1]);
+        }
+        if args.first().is_some_and(|a| a == "--squeezed") {
+            return squeezed(args.get(1).and_then(|a| a.parse().ok()).unwrap_or(20));
         }
         if args.first().is_some_and(|a| a == "--rest") {
             return rest(args.get(1).and_then(|a| a.parse().ok()).unwrap_or(75));

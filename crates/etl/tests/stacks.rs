@@ -103,7 +103,7 @@ fn a_computer_that_never_answers() {
             for (at, name) in [(core, "ntoskrnl.exe"), (mup, "mup.sys"), (other, "p9rdr.sys")] {
                 b.image(1100, 0x1403, 0, at, 0x1_0000, &format!(r"\SystemRoot\System32\drivers\{name}"));
             }
-            let mut to = |b: &mut Buf, ts: u64, v4: u16| {
+            let to = |b: &mut Buf, ts: u64, v4: u16| {
                 let mut d = b.p().u32(pid).u32(0);
                 for a in [there, here] {
                     d = d.raw(&a.repeat(if wide { 4 } else { 1 }));
@@ -139,6 +139,43 @@ fn a_computer_that_never_answers() {
         ] {
             assert!(!ok, "{what}, long addresses: {wide}");
         }
+    }
+}
+
+/// The same when the stacks had to be switched off before the wait ended.
+#[test]
+fn a_computer_that_never_answers_without_a_stack() {
+    const S: u64 = 10_000_000;
+    // how long it waited, when it was tried again and given up, by whom, with a stack that says something else
+    let one = |end: u64, tries: [u64; 2], pid: u32, other: bool| {
+        let (r, _) = recording(&inside(), |b| {
+            let to = |b: &mut Buf, ts: u64, hook: u16| {
+                let d = b.p().u32(pid).u32(0).raw(&[192, 0, 2, 7]).raw(&[10, 0, 0, 5]).raw(&445u16.to_be_bytes()).raw(&[0xd1, 0x36]).u32(0).u32(0);
+                b.perf(ts, hook, 2, d);
+            };
+            b.switch(5000, 0, TID, 0, 0);
+            b.switch(5400, TID, 0, 5, 0);
+            to(b, tries[0], 0x0610);
+            to(b, tries[1], 0x060d);
+            b.switch(end, 0, TID, 0, 0);
+            if other {
+                b.stack(end + 20, end, PID, TID, &[SLEEP, KB, EXE, START]);
+            }
+            b.switch(end + 5000, TID, 0, 5, 0);
+        });
+        seen(&r)
+    };
+    let end = 22 * S;
+    let good = one(end, [S, end - 10_000], 4, false);
+    assert_eq!(good.iter().map(|s| (s.1.as_str(), s.2.clone(), s.3)).collect::<Vec<_>>(), [("", files(&[("mup.sys", Windows)]), false)]);
+    for (what, seen) in [
+        ("a short wait", one(4 * S, [S, 4 * S - 10_000], 4, false)),
+        ("tried before the wait began", one(end, [5300, end - 10_000], 4, false)),
+        ("given up too early", one(end, [S, end - 30_000], 4, false)),
+        ("by a program", one(end, [S, end - 10_000], 77, false)),
+        ("the stack knows better", one(end, [S, end - 10_000], 4, true)),
+    ] {
+        assert!(!seen.iter().any(|s| s.2.iter().any(|f| f.0 == "mup.sys")), "{what}");
     }
 }
 

@@ -14,7 +14,7 @@ on:
         description: waits (who ended a wait), stacks (which DLL holds a program up), locked (who holds a file), reasons (what Windows calls a wait), pages (which pages came out of the swap file), closer (both, as built in) or whole (the whole program against all of that)
         default: waits
       scenes:
-        description: "whole: only these scenes, as numbers with commas between (empty = all); pages: rest, for programs that rest an hour"
+        description: "whole: only these scenes, as numbers with commas between (empty = all); pages: squeezed (compressed memory), rest (programs that rest an hour) or all"
         default: ""
 
 permissions:
@@ -200,7 +200,7 @@ jobs:
       matrix:
         windows: ${{ fromJSON(inputs.windows) }}
     runs-on: ${{ matrix.windows }}
-    timeout-minutes: 110
+    timeout-minutes: 160
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -214,18 +214,23 @@ jobs:
           mkdir -p waits
           cp target/release/examples/{pages,reasons}.exe waits/
 
+      - name: Pages out of the swap file
+        if: contains(fromJSON('["", "all"]'), inputs.scenes)
+        timeout-minutes: 12
+        run: ./pages.exe $([ "$SCENES" = all ] && echo 4 || echo $ROUNDS) 2>&1 | cut -c1-420
+
+      - name: Compressed memory
+        if: always() && contains(fromJSON('["squeezed", "all"]'), inputs.scenes)
+        timeout-minutes: 35
+        run: ./pages.exe --squeezed $ROUNDS 2>&1 | cut -c1-420
+
       - name: Programs that rest while there is plenty of memory
-        if: inputs.scenes == 'rest'
+        if: always() && contains(fromJSON('["rest", "all"]'), inputs.scenes)
         timeout-minutes: 100
         run: ./pages.exe --rest 90 2>&1 | cut -c1-420
 
-      - name: Pages out of the swap file
-        if: inputs.scenes != 'rest'
-        timeout-minutes: 9
-        run: ./pages.exe $ROUNDS 2>&1 | cut -c1-420
-
       - name: Connections given up
-        if: always() && inputs.scenes != 'rest'
+        if: always() && inputs.scenes == ''
         timeout-minutes: 4
         run: ./reasons.exe --given-up 2>&1 | cut -c1-700
 
