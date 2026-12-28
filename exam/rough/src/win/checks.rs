@@ -760,7 +760,7 @@ fn loss(s: &mut Stage, r: &mut Report) {
             made = Some(t.clone());
             last = crate::real::holes(&file, t.tid, t.from, t.to, &t.who, 1300).map_err(|e| format!("{e}; the recorder said: {}", p.rest()));
             match &last {
-                Ok((_, x)) if x.right > 0 => break,
+                Ok((_, x)) if x.right > 0 && crate::real::verdicts(&file, t.tid, t.from, t.to, &[]).is_ok_and(|v| v[0].sure != lagcam_core::model::Sure::Unsure) => break,
                 Ok((text, x)) => {
                     println!("  {}: {}", if x.wrong + x.wrong_before > 0 { "WRONG" } else { "not sure to begin with" }, text.chars().take(600).collect::<String>());
                     if let Ok(v) = crate::real::verdicts(&file, t.tid, t.from, t.to, &[]) {
@@ -805,7 +805,7 @@ fn loss(s: &mut Stage, r: &mut Report) {
             match crate::real::count(&file) {
                 Ok((says, has, whole)) => {
                     good += (says == has) as u32;
-                    full += (whole > 0) as u32;
+                    full += (whole > 1_000_000_000) as u32;
                     seen.push(format!("says {says} has {has} whole_from_ms {}", whole / 1_000_000));
                 }
                 Err(e) => seen.push(format!("{rc}: {e}")),
