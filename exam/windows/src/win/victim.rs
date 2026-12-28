@@ -180,6 +180,13 @@ fn clear_front(w: HWND) -> bool {
     false
 }
 
+/// A window that belongs neither to this play nor to a contestant. One of a contestant in front of the
+/// victim would be its own fault, and is never an excuse.
+fn foreign(w: HWND) -> bool {
+    let who = if w.is_null() { return false } else { describe(w) };
+    !who.starts_with("Arena") && !["lagcam", "wtfis", "stutto"].iter().any(|c| who.contains(c))
+}
+
 unsafe fn alt_key() {
     keybd_event(VK_MENU as u8, 0, 0, 0);
     keybd_event(VK_MENU as u8, 0, KEYEVENTF_KEYUP, 0);
@@ -244,6 +251,7 @@ fn play(o: &Orders, start: i64, mut act: Action, w: HWND, screen: &mut Screen) {
     // Who took the front, and when.
     let mut had = w;
     let mut told = 0;
+    let mut next_try = 0;
     loop {
         pump();
         let now = qpc();
@@ -255,12 +263,14 @@ fn play(o: &Orders, start: i64, mut act: Action, w: HWND, screen: &mut Screen) {
         }
         // Whoever works with the victim clicks on it again when something of Windows pushes itself in
         // front. Not if it is one of the contestants: that would be its fault, and has to be seen.
-        if has != had && has != w && !has.is_null() && !moments.iter().zip(&windows).any(|(m, c)| now > c.0 - ticks(300.0) && now < m.1) {
-            let who = describe(has);
-            if !who.starts_with("Arena") && !["lagcam", "wtfis", "stutto"].iter().any(|c| who.contains(c)) {
+        // One try is not always enough, and one that falls into a freeze is not made at all.
+        if has != w && now >= next_try && !has.is_null() && !moments.iter().zip(&windows).any(|(m, c)| now > c.0 - ticks(300.0) && now < m.1) {
+            if foreign(has) {
                 to_front(w);
+                next_try = qpc() + ticks(500.0);
             }
         }
+        let before = had;
         had = has;
         // The culprit may already strike before the victim gets to its own part, so every long
         // silence while the culprit is at it belongs to that planned stall.
@@ -277,6 +287,7 @@ fn play(o: &Orders, start: i64, mut act: Action, w: HWND, screen: &mut Screen) {
                     ("to_qpc", now.into()),
                     ("ms", ms(now - alive).into()),
                     ("in_front", front.into()),
+                    ("behind", (before != w && foreign(before)).into()),
                 ])
             );
             let _ = std::io::stdout().flush();

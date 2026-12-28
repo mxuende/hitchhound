@@ -3,7 +3,7 @@
 
 use crate::contestants::{Contestant, Family};
 use crate::json::Json;
-use crate::plan::{Cause, ALONE_MS, PLANTED_MS};
+use crate::plan::{Cause, ALONE_MS, PLANTED_MS, STALL_MS};
 use std::path::Path;
 
 /// Where the top finding ends up. Order matters: the best one of several counts.
@@ -130,6 +130,8 @@ pub struct Silence {
     pub ms: f64,
     /// How long the same would have taken undisturbed, if that is known. Else 0.
     alone_ms: f64,
+    /// A window of somebody else, not of a contestant, was in front of the victim when it began.
+    behind: bool,
 }
 
 struct Scene<'a> {
@@ -208,6 +210,7 @@ pub fn score(j: &Json, files: &[String]) -> Result<Round, String> {
         to: s.get("to_qpc").int(),
         ms: s.get("ms").num(),
         alone_ms: s.get("alone_ms").num(),
+        behind: s.get("behind").bool(),
     };
     let silences: Vec<Silence> = j.get("silences").arr().iter().map(silence).collect();
     let member = |m: &Json| Member {
@@ -512,6 +515,12 @@ impl Round {
         longest(&self.silences, i).is_none_or(|s| s.alone_ms <= 0.0 || s.alone_ms >= 0.7 * s.ms)
     }
 
+    /// Nobody waits for a window that somebody else's window covers. Void whatever was answered.
+    fn behind(&self, i: usize) -> bool {
+        let pieces = self.silences.iter().filter(|s| s.planned == Some(i) && s.ms >= STALL_MS);
+        pieces.min_by_key(|s| s.from).is_some_and(|s| s.behind)
+    }
+
     /// Did the victim freeze at planned moment `i`?
     pub fn froze(&self, i: usize, at_least: f64) -> bool {
         self.silences.iter().any(|s| s.planned == Some(i) && s.ms >= at_least)
@@ -532,7 +541,7 @@ impl Round {
             contestant: self.contestant.clone(),
             stall: i,
             ms: longest(&self.silences, i).map_or(0.0, |s| s.ms),
-            top: (proven && self.froze(i, PLANTED_MS) && self.own_doing(i)).then_some(self.answers[i].top),
+            top: (proven && self.froze(i, PLANTED_MS) && self.own_doing(i) && !self.behind(i)).then_some(self.answers[i].top),
             anywhere: self.answers[i].anywhere,
             said: self.answers[i].said.clone(),
             hand: self.hand,
@@ -716,6 +725,27 @@ mod tests {
         let slowed = round("cold-start", "lagcam").to_string().replace("\"ms\":999.5", "\"ms\":999.5,\"alone_ms\":600");
         assert!(slowed.contains("alone_ms"));
         assert_eq!(score(&Json::parse(&slowed).unwrap(), &[line("memory", "")]).unwrap().rows(true)[0].result(), "void");
+    }
+
+    #[test]
+    fn a_window_that_was_covered_is_no_case_whatever_was_said() {
+        let line = |culprit: &str, name: &str| format!(r#"{{"t":"stall","victim":{{"pid":10}},"from_qpc":100000,"to_qpc":110000,"culprit":"{culprit}","name":"{name}","sure":"Certain"}}"#);
+        let with = |more: &str, said: &[String]| {
+            let j = round("mutex", "lagcam").to_string().replace("\"ms\":999.5", &format!("\"ms\":999.5{more}"));
+            assert!(j.contains(more));
+            score(&Json::parse(&j).unwrap(), said).unwrap().rows(true)[0].result()
+        };
+        for said in [Vec::new(), vec![line("program", "culpriba.exe")], vec![line("program", "decoyabc.exe")]] {
+            assert_eq!(with(",\"behind\":true", &said), "void");
+            assert_ne!(with(",\"behind\":false", &said), "void");
+            // Only the beginning counts: covered later is no excuse, and neither is what older logs do not say.
+            assert_ne!(with(",\"in_front\":false", &said), "void");
+        }
+        // It began in front; that a later piece was covered changes nothing.
+        let two = r#"{"planned":0,"from_qpc":90000,"to_qpc":95000,"ms":500,"behind":false},{"planned":0,"#;
+        let j = round("mutex", "lagcam").to_string().replace("\"ms\":999.5", "\"ms\":999.5,\"behind\":true").replacen("{\"planned\":0,", two, 1);
+        assert!(j.contains("90000"));
+        assert_ne!(score(&Json::parse(&j).unwrap(), &[]).unwrap().rows(true)[0].result(), "void");
     }
 
     #[test]

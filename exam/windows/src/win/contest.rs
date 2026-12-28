@@ -115,7 +115,7 @@ pub fn run(o: &Options) -> Result<(), String> {
 
 fn line(s: &Json) -> String {
     let what = if s.get("planned").is_null() { "unplanned ".into() } else { format!("#{} ", s.get("planned").int() + 1) };
-    format!("{what}{:.0} ms{}", s.get("ms").num(), if s.get("in_front").bool() { "" } else { " (behind)" })
+    format!("{what}{:.0} ms{}", s.get("ms").num(), if s.get("behind").bool() { " (behind)" } else if s.get("in_front").bool() { "" } else { " (behind at its end)" })
 }
 
 /// One line per planted stall for the job log: the truth, the answer, the score. Whether the round
