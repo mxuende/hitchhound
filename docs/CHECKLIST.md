@@ -9,11 +9,11 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 ## 1. The verdict is right (first of all: nobody gets a download before this passes)
 | Detail | State |
 | --- | --- |
-| Right when it names a cause, at least 99% | ❌ secret exam 81.9% in the first third of round 4 with 20 new causes (98.98% in round 3, 98.5% in round 2, 95.8% in round 1); real Windows 88 of 90 in the second full run (90 of 110 in the first), then 45 of 45 in a short run with the 11 hardest scenes ([run](https://github.com/mxuende/hitchhound/actions/runs/52093141060)) |
+| Right when it names a cause, at least 99% | ❌ secret exam 81.9% in the first third of round 4 with 20 new causes (98.98% in round 3, 98.5% in round 2, 95.8% in round 1); ✅ real Windows 329 of 329 in the third full run ([run](https://github.com/mxuende/hitchhound/actions/runs/52203589463); 88 of 90 and 90 of 110 before); ❌ people drawn by lot: 3 wrong in the latest day |
 | A program that only starts is not called "memory ran short", a real shortage is | ❌ cold start: 10 of 10 called "memory", 5 of them for certain, with over 13 GB free; real shortage: 4 of 10 right or right in kind, 6 "not sure" (scenes cold-start and memory-start of the contest) |
-| No innocent program blamed | ❌ secret exam 54 of 572 in the first third of round 4 (3 in round 3, 4 in round 2, 9 in round 1); 🔧 real Windows 2 of 152, both times our own program; after the repair 0 of 102 on nine causes, full run to be repeated |
+| No innocent program blamed | ❌ secret exam 54 of 572 in the first third of round 4 (3 in round 3, 4 in round 2, 9 in round 1); ✅ real Windows 0 of 448 in the third full run ([run](https://github.com/mxuende/hitchhound/actions/runs/52203589463)); ❌ people drawn by lot: once in the latest day |
 | A program that froze itself is not blamed on others | ✅ never in round 3 of the secret exam (0 of 59; 4 of 82 in round 2), real Windows 30 of 30 (second full run); ❌ in the exam it said so only 53 of 59 times, 95% wanted |
-| "Not sure" in at most 20% | ❌ secret exam 28.1% in the first third of round 4 (31.6% in round 3, 34.6% in round 2, 17% in round 1); real Windows 31.6%, then 51% on nine hard causes |
+| "Not sure" in at most 20% | ❌ secret exam 28.1% in the first third of round 4 (31.6% in round 3, 34.6% in round 2, 17% in round 1); real Windows 96 of 425 = 22.6% in the third full run |
 | Right for random people with random habits, not only for causes we thought of ([how](TESTPLAN.md#random-people-line-10)) | ❌ 17 people counted of 28 ([run](https://github.com/mxuende/hitchhound/actions/runs/52128796053)): of 148 planted ones 44 right, 99 not sure, 2 wrong; on full disks no answer at all. Repairs under way; then the same people again, then 100 |
 | Tells apart: clock, network, disk, another program | 🔧 measured on six machines |
 | Gaps in a recording make it less sure, never wrong | 🔧 |

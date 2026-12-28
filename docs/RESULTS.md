@@ -259,3 +259,25 @@ Engine c948398, new recordings (Linux) with 20 causes never used before. 19 of 5
 * The examiner found two errors in their own rules afterwards. Without them: 255 of 304 right, 49 innocents, 50 of 60 own faults said.
 * 45 recordings with a hole, a late beginning or without the freeze itself: nobody was named, which is right. The same worlds without the planted culprits: 429 incidents, no false alarm.
 * While it was being recorded, other work took more than half of the machine in most worlds: "not sure" was 31% there and 15% elsewhere.
+
+## 2026-12-28: full run over all 28 causes on real Windows: no wrong answer, but the gate is not passed
+Run: https://github.com/mxuende/hitchhound/actions/runs/52203589463, version a9b9442, Windows Server 2025, 8 machines, 448 freezes. **0 wrong.** 329 right, 96 "not sure", 13 not noticed (all while nobody was at the computer), 10 void.
+
+| Causes | Right of 16 |
+| --- | --- |
+| chain-3 (three kinds), disk-flood, file-lock, high-burst, hog, memory, memory-start, mutex, own-timer, own-work (two kinds) | 16 each |
+| own-wait, cold-start, cold-start-scan, child-swarm, hog-back | 13 or 14 each, the others void or "not sure" |
+| hung-window, hung-window-back, slow-net, slow-net-known, chain-2-known | 12, 10, 10, 8, 8, the others "not sure" |
+| chain-2, file-open | 5, 1, the others "not sure" |
+| dead-folder, helper-flood | 0, all "not sure" |
+| hog-alone (nobody at the computer) | 1, 13 not noticed |
+
+Every name was compared with the truth a second time, by another program. Why this does not open the gate:
+* The rule asks for at least 10 separate cases per cause. Here every cause had 8 (8 machines, two freezes on each).
+* This version has the mistake with memory that the secret exam found the same night. The run has to be repeated with the repaired one.
+
+## 2026-12-28: one more day of a person drawn by lot: 3 wrong
+Run: https://github.com/mxuende/hitchhound/actions/runs/52207252485, version 27324de. The browser of person 2008 froze again and again while another program ate the memory: 23 planted freezes, 8 right, 11 "not sure", 1 not noticed, **3 wrong**. Once a part of Windows was blamed for the disk, twice "the network", and once the user would have seen it in a note. In all three the memory was the reason. Being repaired. (The smaller runs of that night: 25 right, 10 "not sure", 9 void, 0 wrong. In the rough tests one wrong name on ARM, when the recording stopped while a program was being ended; repaired in 033abf4, not yet confirmed.)
+
+## 2026-12-28: cost, ten runs
+Agreed beforehand, all counted: a busy computer becomes **0.56% slower on average** (2 x standard error 0.28); one of the ten was over the line (1.4%). Packing with 7-Zip on all processors: no loss that could be measured (-0.9%, 0.8). Only a job that does nothing but hand over between threads loses 6% to 15% ([how](WINDOWS.md#4-what-it-costs)).
