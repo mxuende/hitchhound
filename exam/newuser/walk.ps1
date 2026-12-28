@@ -1,0 +1,198 @@
+# The whole way of a new user on real Windows, with pictures: double-click, install, first freeze, second start, newer file, older
+# file, quit, start again, remove, install again without a restart, another user, an account without administrator rights.
+# Every check prints "CHECK name PASS|FAIL numbers", every step "STEP": what he sees, what he clicks, how long it took.
+# Pictures go into the job log as text ("PIC name part base64"). Changes the computer it runs on: for throw-away machines only.
+param([string]$Exe, [string]$Newer, [string]$Freeze)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationClient, UIAutomationTypes
+Add-Type -TypeDefinition @'
+using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
+public static class U {
+  delegate bool F(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(F f, IntPtr l);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string c, string t);
+  [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, IntPtr e);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [StructLayout(LayoutKind.Sequential)] public struct R { public int l, t, r, b; }
+  [StructLayout(LayoutKind.Sequential)] public struct I { public int size; public IntPtr h; public uint id; public Guid g; }
+  [DllImport("shell32.dll")] public static extern int Shell_NotifyIconGetRect(ref I i, out R r);
+  public static List<string> All() {
+    var all = new List<string>();
+    EnumWindows((h, l) => { if (IsWindowVisible(h)) { var t = new StringBuilder(200); var c = new StringBuilder(200); int p;
+      GetWindowTextW(h, t, 200); GetClassNameW(h, c, 200); GetWindowThreadProcessId(h, out p);
+      if (t.Length > 0) all.Add(h + "|" + p + "|" + c + "|" + t); } return true; }, IntPtr.Zero);
+    return all; }
+}
+'@
+[void][U]::SetProcessDPIAware()
+$begin = Get-Date
+$script:bad = 0
+$script:clicks = 0
+$script:class = 'HitchhoundHub'
+$installed = "$env:ProgramFiles\Hitchhound\hitchhound.exe"
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+
+function Say($t) { Write-Host ("[{0,4:0} s] {1}" -f ((Get-Date) - $begin).TotalSeconds, $t) }
+function Check($name, [bool]$ok, $more) { if (!$ok) { $script:bad++ }; Write-Host "CHECK $name $(if ($ok) {'PASS'} else {'FAIL'}) $more" }
+function Picture($name) {
+  $s = [Windows.Forms.SystemInformation]::VirtualScreen
+  $b = New-Object Drawing.Bitmap $s.Width, $s.Height
+  $g = [Drawing.Graphics]::FromImage($b)
+  try { $g.CopyFromScreen($s.X, $s.Y, 0, 0, $b.Size) } catch { Say "no picture ${name}: $_"; return }
+  $m = New-Object IO.MemoryStream
+  $c = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
+  $q = New-Object Drawing.Imaging.EncoderParameters 1
+  $q.Param[0] = New-Object Drawing.Imaging.EncoderParameter ([Drawing.Imaging.Encoder]::Quality), 45L
+  $b.Save($m, $c, $q)
+  $t = [Convert]::ToBase64String($m.ToArray())
+  for ($i = 0; $i -lt $t.Length; $i += 6000) { Write-Host "PIC $name $($i / 6000) $($t.Substring($i, [Math]::Min(6000, $t.Length - $i)))" }
+}
+# The windows that were not there before.
+function News($before) { @([U]::All() | Where-Object { ($_ -split '\|')[0] -notin @($before | ForEach-Object { ($_ -split '\|')[0] }) }) }
+function Await($before, $match, $seconds) {
+  $t = Get-Date
+  while (((Get-Date) - $t).TotalSeconds -lt $seconds) {
+    $w = News $before | Where-Object { $_ -match $match } | Select-Object -First 1
+    if ($w) { return @{ h = [IntPtr][int64]($w -split '\|')[0]; text = $w; s = ((Get-Date) - $t).TotalSeconds } }
+    Start-Sleep -Milliseconds 100
+  }
+}
+function Parts($h) {
+  try { [Windows.Automation.AutomationElement]::FromHandle($h).FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | Select-Object -First 80 } catch {}
+}
+function Words($h) { (@(Parts $h | ForEach-Object { $_.Current.Name }) | Where-Object { $_ } | Select-Object -Unique) -join ' / ' }
+function Click($h, $button) {
+  $p = Parts $h | Where-Object { $_.Current.Name -match $button -and $_.Current.ControlType.ProgrammaticName -match 'Button|Hyperlink' } | Select-Object -First 1
+  if (!$p) { Say "no button '$button'"; return $false }
+  $r = $p.Current.BoundingRectangle
+  [void][U]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)); Start-Sleep -Milliseconds 150
+  [U]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); [U]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+  $script:clicks++; return $true
+}
+function Ours { [U]::FindWindowW($script:class, $null) }
+function Pending { @((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').PendingFileRenameOperations | Where-Object { $_ -match 'hitchhound' }) }
+function Tasks { @(schtasks /query /fo csv /nh 2>$null | Where-Object { $_ -match 'Hitchhound' }) }
+# Double-click: the shell opens it, with all its questions, and the caller does not wait for the answers.
+function Open($file) { $script:shell = Start-Process powershell -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-Command', "(New-Object -ComObject Shell.Application).ShellExecute('$file')" }
+$page = 'Hitchhound.*(Edge|Chrome|Firefox|Internet Explorer|Mozilla)|freezes'
+
+# One double-click on a file and all that follows: Windows' own questions, ours, until our page is there.
+function Walk($name, $file, $expect) {
+  $before = [U]::All(); $script:clicks = 1; $t = Get-Date; $box = $null
+  Open $file
+  while (((Get-Date) - $t).TotalSeconds -lt 60) {
+    $w = News $before | Where-Object { $_ -match '\|#32770\||SmartScreen|Windows protected|Security Warning|\|Shell_Dialog' } | Select-Object -First 1
+    if ($w) {
+      Start-Sleep -Milliseconds 700
+      $h = [IntPtr][int64]($w -split '\|')[0]; $words = Words $h
+      Say "STEP $name, a window after $([int]((Get-Date) - $t).TotalSeconds) s: $(($w -split '\|')[2..3] -join ' | '): $words"
+      Picture "$name-question-$($script:clicks)"
+      if ($words -match '^Hitchhound|Hitchhound') { $box = $words }
+      $before += $w
+      foreach ($b in 'More info', 'Run anyway', '^Run$', '^OK$', '^Yes$') { if (Click $h $b) { if ($b -ne 'More info') { break }; Start-Sleep -Milliseconds 700 } }
+    }
+    $p = News $before | Where-Object { $_ -match $page } | Select-Object -First 1
+    if ($p) { break }
+    Start-Sleep -Milliseconds 200
+  }
+  $s = ((Get-Date) - $t).TotalSeconds
+  Say ("STEP {0}: {1} clicks, {2:0.0} s until our page: {3}" -f $name, $script:clicks, $s, $p)
+  Start-Sleep 3; Picture "$name-page"
+  if ($p) { Say "the page says: $((Words ([IntPtr][int64]($p -split '\|')[0])).Substring(0, 900))" }
+  return @{ page = [bool]$p; box = $box; s = $s }
+}
+
+Say "Windows $([Environment]::OSVersion.Version), $([Runtime.InteropServices.RuntimeInformation]::OSArchitecture), asks for administrator rights: $((Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System).EnableLUA)"
+$v = (Get-Item $Exe).VersionInfo
+Check 'file-says-who-it-is' ($v.FileDescription -eq 'Hitchhound' -and $v.ProductVersion -eq '0.1.0' -and $v.OriginalFilename -eq 'hitchhound.exe') "$($v.FileDescription) | $($v.ProductVersion) | $($v.CompanyName) | $($v.LegalCopyright) | $([Math]::Round((Get-Item $Exe).Length / 1MB, 2)) MB"
+$icon = [Drawing.Icon]::ExtractAssociatedIcon($Exe).ToBitmap()
+$colours = @(0..31 | ForEach-Object { $x = $_; 0..31 | ForEach-Object { $icon.GetPixel($x, $_).ToArgb() } } | Select-Object -Unique).Count
+Check 'file-has-an-icon' ($colours -gt 8) "colours=$colours"
+
+$down = "$env:USERPROFILE\Downloads"; New-Item -Force -ItemType Directory $down | Out-Null
+Copy-Item $Exe "$down\Hitchhound.exe"
+Set-Content "$down\Hitchhound.exe" -Stream Zone.Identifier "[ZoneTransfer]`r`nZoneId=3`r`nHostUrl=https://github.com/mxuende/hitchhound/releases"
+Start-Process explorer $down; Start-Sleep 4; Picture 'downloads'
+
+$r = Walk 'install' "$down\Hitchhound.exe"
+Start-Sleep 2
+$run = Get-Process hitchhound -ErrorAction SilentlyContinue
+Check 'install' ((Test-Path $installed) -and $run -and $r.page) "file=$(Test-Path $installed) running=$(@($run).Count) page=$($r.page) seconds=$([int]$r.s) tasks=$((Tasks).Count)"
+$lnk = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Hitchhound.lnk"
+$to = if (Test-Path $lnk) { (New-Object -ComObject WScript.Shell).CreateShortcut($lnk).TargetPath }
+Check 'start-menu' ($to -eq $installed) "target=$to"
+
+Say 'STEP a program freezes for 3 s'
+$before = [U]::All()
+$f = Start-Process $Freeze -ArgumentList '--ms', '3000', '--count', '1', '--input' -PassThru
+$t = Get-Date; $note = $null
+while (((Get-Date) - $t).TotalSeconds -lt 40 -and !$note) { $note = News $before | Where-Object { $_ -match 'Hitchhound' -and $_ -notmatch $page } | Select-Object -First 1; Start-Sleep -Milliseconds 200 }
+Start-Sleep 1; Picture 'note'
+Say ("STEP the note after {0:0.0} s: {1}: {2}" -f ((Get-Date) - $t).TotalSeconds, $note, $(if ($note) { Words ([IntPtr][int64]($note -split '\|')[0]) }))
+$data = "$env:ProgramFiles\Hitchhound\data\$sid"
+Start-Sleep 3
+Check 'first-freeze' (Test-Path "$data\history.txt") "history=$(if (Test-Path "$data\history.txt") { (Get-Content "$data\history.txt" | Measure-Object -Line).Lines }) note=$([bool]$note)"
+Stop-Process $f -Force -ErrorAction SilentlyContinue
+
+$r = Walk 'started-again' "$down\Hitchhound.exe"
+Check 'started-again-shows-the-page' ($r.page -and !$r.box) "question=$($r.box) seconds=$([int]$r.s)"
+
+Copy-Item $Newer "$down\Hitchhound (1).exe"
+$r = Walk 'newer' "$down\Hitchhound (1).exe"
+Start-Sleep 2; $now = (Get-Item $installed).VersionInfo.ProductVersion
+Check 'newer-file-replaces' ($r.box -match '0\.1\.0' -and $r.box -match '0\.2\.0' -and $now -eq '0.2.0' -and (Get-Process hitchhound -ErrorAction SilentlyContinue)) "installed=$now question=$($r.box)"
+Check 'history-stays' (Test-Path "$data\history.txt") ''
+$r = Walk 'older' "$down\Hitchhound.exe"
+$now = (Get-Item $installed).VersionInfo.ProductVersion
+Check 'older-file-asks-nothing' (!$r.box -and $r.page -and $now -eq '0.2.0') "installed=$now question=$($r.box)"
+
+[void][U]::PostMessageW((Ours), 16, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 5 # as Quit in the menu does
+Check 'quit' (!(Get-Process hitchhound -ErrorAction SilentlyContinue)) "still running: $(@(Get-Process hitchhound -ErrorAction SilentlyContinue).Count)"
+$r = Walk 'start-menu' $lnk
+Check 'started-from-the-start-menu' ($r.page -and !$r.box -and (Get-Process hitchhound -ErrorAction SilentlyContinue)) "question=$($r.box) seconds=$([int]$r.s)"
+
+function Remove($name) {
+  $u = (Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Hitchhound').UninstallString
+  $t = Get-Date; Start-Process cmd -ArgumentList '/c', "`"$u`"" -WindowStyle Hidden -Wait
+  Start-Sleep 3
+  $left = @()
+  if (Test-Path "$env:ProgramFiles\Hitchhound") { $left += Get-ChildItem -Recurse "$env:ProgramFiles\Hitchhound" | ForEach-Object FullName; $left += "$env:ProgramFiles\Hitchhound" }
+  if (Test-Path $lnk) { $left += $lnk }
+  $left += Tasks; $left += @(Get-Process hitchhound -ErrorAction SilentlyContinue | ForEach-Object { "running $($_.Id)" })
+  if (Test-Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Hitchhound') { $left += 'entry in Settings > Apps' }
+  $left += @(logman query -ets | Where-Object { $_ -match 'Hitchhound' })
+  Check $name ($left.Count -eq 0) "left=[$($left -join ', ')] deleted_at_the_next_start=[$((Pending) -join ', ')]"
+}
+Remove 'remove-leaves-nothing'
+# The worst one: what Windows deletes at its next start must not be the program that was installed again meanwhile.
+$r = Walk 'again' "$down\Hitchhound.exe"
+$doomed = @(Pending | Where-Object { $_ -match 'Program Files' })
+Check 'installed-again-survives-a-restart' ($r.page -and (Test-Path $installed) -and $doomed.Count -eq 0) "page=$($r.page) deleted_at_the_next_start=[$((Pending) -join ', ')]"
+
+$word = ConvertTo-SecureString ('Aa1!' + [Guid]::NewGuid()) -AsPlainText -Force
+New-Item -Force -ItemType Directory C:\walk | Out-Null; Copy-Item $Exe C:\walk\Hitchhound.exe; icacls C:\walk /grant '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+foreach ($who in 'walkguest', 'walksecond') { New-LocalUser $who -Password $word | Out-Null; Add-LocalGroupMember -SID S-1-5-32-545 -Member $who -ErrorAction SilentlyContinue }
+Add-LocalGroupMember -SID S-1-5-32-544 -Member walksecond
+$before = [U]::All()
+$p = Start-Process C:\walk\Hitchhound.exe -Credential (New-Object pscredential 'walkguest', $word) -WorkingDirectory C:\walk -PassThru
+$w = Await $before '#32770' 20; Start-Sleep 1; Picture 'no-rights'
+$words = if ($w) { Words $w.h }
+Check 'no-administrator-rights' ($words -match 'administrator' -and $words -notmatch 'permission') "says: $words"
+if ($w) { [void](Click $w.h '^OK$') }
+Start-Sleep 1; if (!$p.HasExited) { Stop-Process $p -Force }
+
+$mine = Tasks
+$p = Start-Process C:\walk\Hitchhound.exe -ArgumentList install -Credential (New-Object pscredential 'walksecond', $word) -WorkingDirectory C:\walk -PassThru
+[void]$p.WaitForExit(30000); if (!$p.HasExited) { Stop-Process $p -Force }
+$both = Tasks
+Check 'second-user-keeps-his-own' ($mine.Count -eq 1 -and $both.Count -eq 2) "before=$($mine.Count) after=$($both.Count)"
+Remove 'remove-for-all-users'
+Write-Host "WALK $($script:bad) of the checks failed"
+exit [Math]::Min($script:bad, 1)

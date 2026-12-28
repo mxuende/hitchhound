@@ -1,0 +1,50 @@
+# The way of a new user on real Windows, with pictures in the job log: install, first freeze, newer file, remove, install again.
+# Started by hand. What is checked: exam/newuser/walk.ps1
+name: newuser
+
+on:
+  workflow_dispatch:
+    inputs:
+      systems:
+        description: "Which Windows, as a list"
+        type: string
+        default: '["windows-2022", "windows-2025", "windows-11-arm"]'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: newuser-${{ github.run_id }}
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  walk:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.systems) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+      - name: Build it twice, the second time as a newer version
+        timeout-minutes: 14
+        shell: bash
+        run: |
+          mkdir -p out
+          cargo build --release --locked -p lagcam-win --bin lagcam --example freeze
+          cp target/release/lagcam.exe out/old.exe
+          cp target/release/examples/freeze.exe out/
+          sed -i 's/^version = "0.1.0"/version = "0.2.0"/' Cargo.toml
+          cargo build --release -p lagcam-win --bin lagcam
+          cp target/release/lagcam.exe out/new.exe
+          ls -l out
+      - name: Walk
+        timeout-minutes: 12
+        shell: pwsh
+        run: ./exam/newuser/walk.ps1 -Exe "$PWD/out/old.exe" -Newer "$PWD/out/new.exe" -Freeze "$PWD/out/freeze.exe"
