@@ -21,6 +21,7 @@ def wilson(k,n,z=1.96):
 def pct(k,n): p,a,b=wilson(k,n); return f'{100*p:5.1f}% [{100*a:.0f}-{100*b:.0f}]' if n else '    -        '
 def mark(a,t):
     k,n=a.get('culprit','unknown'),a.get('name') or ''; acc=[tuple(x) for x in t['accept']]
+    if k=='addon': n=re.split(r'[\\/]',n)[-1] # the file's name is enough
     if a.get('sure') not in('Likely','Certain') or k=='unknown': return 'right' if t.get('unsure_ok') else 'notsure'
     if k in('program','memory','addon') and (k,n) in acc or k not in('program','memory','addon') and any(k==x[0] for x in acc): return 'right'
     if [k,n] in t.get('real',[]): return 'wrong' # true, but nothing in the recording shows it: a lucky guess
