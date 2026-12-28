@@ -15,7 +15,7 @@ A person is a list of traits. All of them follow from one number, so everybody c
 
 Even numbers are drawn by likelihood. Odd numbers are chosen so that they bring pairs of traits nobody before them had. `daily who 2000 2001` says who they are and how many pairs they cover.
 
-They use the real programs: Edge, Chrome, Notepad, Paint, Explorer, the Task Manager, 7-Zip, git, Go and Rust compilers, LibreOffice, Defender. Keys and mouse are sent as Windows gets them from a real keyboard. The internet is a small web server on the same computer. The program under test runs as on every day, with its icon and its notes; only the limit on looks per hour is off, because twelve minutes stand for a longer day.
+They use the real programs: Edge, Chrome, Notepad, Paint, Explorer, the Task Manager, 7-Zip, git, Go and Rust compilers, LibreOffice, Defender. Keys and mouse are sent as Windows gets them from a real keyboard. The internet is a small web server on the same computer. The program under test runs as on every day, with its icon, its notes and its own restraint: it does not look at every freeze when there are many or when looking would hurt. Such freezes are counted apart ("rested"), not as missed. With `-f every_freeze=true` it looks at all of them. That finds wrong names faster, but its results are never added to the others.
 
 ## Who says what is true?
 * **Planted freezes**: we caused them, so we know who it was. Trouble that hits whatever is in front (a hungry program, no memory, a dead folder) does not hit every freeze of that moment. It is taken off a freeze only when the watcher has proof against it. If he has no proof either way, the freeze is counted apart ("cannot be judged"), and an answer that contradicts what we planted stays a mistake.

@@ -53,7 +53,7 @@ pub fn run(args: &[String]) -> i32 {
             if what == "smaller" {
                 return make_smaller(&life, &option("--symptom").unwrap_or_default(), &program, &root, number("--limit", 100));
             }
-            let day = stage::Day { life, program: program.into(), root: root.into() };
+            let day = stage::Day { life, program: program.into(), root: root.into(), no_limit: args.iter().any(|a| a == "--no-limit") };
             return match day.play() {
                 Ok(v) if !v.broken.is_empty() => 4,
                 Ok(v) if !v.wrong.is_empty() => 5,
@@ -80,7 +80,7 @@ fn make_smaller(life: &Life, symptom: &str, program: &str, root: &str, limit: u6
         if sys::qpc() > end {
             return false;
         }
-        let o = std::process::Command::new(&me).args(["day", "--program", program, "--root", root, "--life", &l.text()]).output();
+        let o = std::process::Command::new(&me).args(["day", "--program", program, "--root", root, "--life", &l.text()]).args(std::env::args().find(|a| a == "--no-limit")).output();
         let text = o.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
         let found: Vec<String> = text.lines().filter_map(smaller::symptom).collect();
         let shows = found.iter().any(|f| f == symptom);

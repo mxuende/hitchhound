@@ -59,6 +59,8 @@ pub struct Day {
     pub said: Vec<Said>,
     /// pid, from, to, why
     pub skipped: Vec<(i64, f64, f64, String)>,
+    /// Played with --no-limit: every freeze is looked at, which nobody has at home.
+    pub no_limit: bool,
     pub seen: Vec<Seen>,
     /// Number, kind, from, to, planned length.
     pub planted: Vec<(usize, String, f64, f64, u64)>,
@@ -89,10 +91,18 @@ impl Day {
     fn felt(&self) -> Vec<&Silence> {
         self.silences.iter().filter(|s| s.ms() >= FREEZE_MS && s.present && !s.unwatched).collect()
     }
-    fn why_not(&self, x: &Silence) -> String {
+    fn why_not(&self, x: &Silence) -> Vec<&str> {
         let v: Vec<&str> = self.skipped.iter().filter(|s| s.1 < x.to + 20.0 && s.2 > x.from - 20.0 && s.0 == x.pid).map(|s| s.3.as_str()).collect();
-        if v.is_empty() { "never seen".into() } else { v.join("; ") }
+        if v.is_empty() { vec!["never seen"] } else { v }
     }
+    /// The mark of a freeze and the answer that earned it.
+    fn marked(&self, x: &Silence) -> (Mark, Option<usize>) {
+        match worst(x, &self.said) {
+            (Mark::Missed, None) if self.why_not(x).into_iter().any(restraint) => (Mark::Rested, None),
+            m => m,
+        }
+    }
+
 
     /// What must hold whatever happens. Every line begins with the name of the rule.
     fn broken(&self) -> Vec<String> {
@@ -180,7 +190,7 @@ impl Day {
         }
         let mut short = 0;
         for x in &felt {
-            let (m, i) = worst(x, &self.said);
+            let (m, i) = self.marked(x);
             let kind = x.truth.as_ref().map_or("natural", |t| t.kind.as_str());
             let kind = if x.unjudged { format!("{kind}, cannot be judged") } else { kind.to_string() };
             let group = if x.starting { format!("{kind} (starting)") } else { kind.to_string() };
@@ -198,7 +208,7 @@ impl Day {
                 "  {} {:>6.0} ms {} [{}] {group}: {m:?}; {truth}; {}answer {}{}",
                 time(x.from), x.ms(), x.name, x.doing,
                 if a.is_some() && part < 0.6 { format!("ONLY {:.0}% OF IT TOLD; ", part * 100.0) } else { String::new() },
-                a.map_or(format!("none ({})", self.why_not(x)), |a| format!("{} {:?} {:?}, {:.0} ms, {:.0} ms after, {}{}", a.who(), a.hiccup.verdict.sure, a.hiccup.verdict.how, a.to - a.from, a.after_ms, a.by, a.doubt())),
+                a.map_or(format!("none ({})", self.why_not(x).join("; ")), |a| format!("{} {:?} {:?}, {:.0} ms, {:.0} ms after, {}{}", a.who(), a.hiccup.verdict.sure, a.hiccup.verdict.how, a.to - a.from, a.after_ms, a.by, a.doubt())),
                 if matches!(m, Mark::Right | Mark::Unsure | Mark::Agrees) && x.truth.is_some() { String::new() } else { format!("\n      chain {}\n      shares {}\n      evidence {}", a.map_or(String::new(), Said::chain), a.map_or(String::new(), Said::shares), x.evidence.text) }
             );
         }
@@ -209,8 +219,8 @@ impl Day {
             println!("  {} verdict without a freeze: {}{} {:.0} ms by {}: {} {:?}; chain {}; shares {}; silences then: {near}; in front then: {}{}", time(s.from), s.hiccup.victim, if s.desktop { "the whole desktop" } else { "" }, s.to - s.from, s.by, s.who(), s.hiccup.verdict.sure, s.chain(), s.shares(), self.in_front(s.from, s.to), s.doubt());
         }
 
-        let count = |m: &[Mark], planted: bool| felt.iter().filter(|x| !x.unjudged && x.truth.is_some() == planted && m.contains(&worst(x, &self.said).0)).count();
-        println!("== table {}", self.title);
+        let count = |m: &[Mark], planted: bool| felt.iter().filter(|x| !x.unjudged && x.truth.is_some() == planted && m.contains(&self.marked(x).0)).count();
+        println!("== table {}, {}", self.title, if self.no_limit { "every freeze looked at (--no-limit), as nobody has it at home" } else { "as a user has it" });
         for (k, v) in &table {
             println!("  {k:<14} {}", v.iter().map(|(m, n)| format!("{m:?} {n}")).collect::<Vec<_>>().join(", "));
         }
@@ -261,12 +271,12 @@ impl Day {
         whys.iter().for_each(|(w, n)| println!("EMPTY {n} answers: {}", w.chars().take(160).collect::<String>()));
         let after: Vec<f64> = self.said.iter().map(|s| s.after_ms).collect();
         let total = format!(
-            "TOTAL {{\"day\":\"{}\",\"minutes\":{:.1},\"felt\":{},\"starting\":{},\"planted\":{planted},\"right\":{},\"unsure\":{},\"missed\":{},\"half\":{},\"wrong_kind\":{},\"innocent\":{},\"natural\":{},\"agrees\":{},\"n_unsure\":{},\"n_missed\":{},\"unexplained\":{},\"false_alarms\":{false_alarms},\"verdicts\":{},\"notes\":{},\"notes_right\":{},\"notes_no_freeze\":{},\"real_notes\":{},\"bad_moment\":{},\"slowest_verdict_ms\":{:.0},\"cpu_own_percent\":{:.4},\"cpu_all_percent\":{:.4},\"looks\":{},\"private_kb\":{},\"working_kb\":{},\"written_mb\":{:.1},\"watcher_late\":{},\"handles\":{},\"unwatched\":{unwatched},\"broken\":{},\"empty\":{},\"empty_planted\":{},\"short\":{short},\"unjudged\":{unjudged},\"unjudged_wrong\":{unjudged_wrong}}}",
+            "TOTAL {{\"day\":\"{}\",\"minutes\":{:.1},\"felt\":{},\"starting\":{},\"planted\":{planted},\"right\":{},\"unsure\":{},\"missed\":{},\"half\":{},\"wrong_kind\":{},\"innocent\":{},\"natural\":{},\"agrees\":{},\"n_unsure\":{},\"n_missed\":{},\"unexplained\":{},\"false_alarms\":{false_alarms},\"verdicts\":{},\"notes\":{},\"notes_right\":{},\"notes_no_freeze\":{},\"real_notes\":{},\"bad_moment\":{},\"slowest_verdict_ms\":{:.0},\"cpu_own_percent\":{:.4},\"cpu_all_percent\":{:.4},\"looks\":{},\"private_kb\":{},\"working_kb\":{},\"written_mb\":{:.1},\"watcher_late\":{},\"handles\":{},\"unwatched\":{unwatched},\"broken\":{},\"empty\":{},\"empty_planted\":{},\"short\":{short},\"unjudged\":{unjudged},\"unjudged_wrong\":{unjudged_wrong},\"rested\":{},\"n_rested\":{},\"no_limit\":{}}}",
             self.title, self.minutes, felt.len(), felt.iter().filter(|x| x.starting).count(),
             count(&[Mark::Right], true), count(&[Mark::Unsure], true), count(&[Mark::Missed], true), count(&[Mark::Half], true), count(&[Mark::WrongKind], true), count(&[Mark::Innocent], true),
             felt.len() - planted - unjudged, count(&[Mark::Agrees], false), count(&[Mark::Unsure], false), count(&[Mark::Missed], false), count(&[Mark::Unexplained], false),
             self.said.len(), shown[0], shown[1], shown[2], self.seen.len(), shown[3], after.iter().copied().fold(0.0, f64::max),
-            c.own_ms / (self.minutes * 600.0), c.all_ms / (self.minutes * 600.0), c.looks, c.private_kb, c.working_kb, c.written as f64 / 1048576.0, self.late.len(), c.handles, broken.len(), empty(false), empty(true)
+            c.own_ms / (self.minutes * 600.0), c.all_ms / (self.minutes * 600.0), c.looks, c.private_kb, c.working_kb, c.written as f64 / 1048576.0, self.late.len(), c.handles, broken.len(), empty(false), empty(true), count(&[Mark::Rested], true), count(&[Mark::Rested], false), u8::from(self.no_limit)
         );
         println!("{total}");
         Verdict { broken, wrong, total }
@@ -288,7 +298,7 @@ mod tests {
             title: "x 1".into(), minutes: 45.0, hours: 8.0,
             silences: vec![s(1e5, 500.0, t("lock", "a.exe")), s(2e5, 900.0, t("lock", "a.exe")), s(3e5, 300.0, None), s(4e5, 190.0, None), s(5e5, 700.0, t("lock", "a.exe"))],
             said: vec![v(100_000, 500, "a.exe"), v(200_000, 900, "b.exe"), v(900_000, 800, "c.exe")],
-            skipped: vec![], seen: vec![Seen { full: 1, ..Seen::default() }], planted: vec![(3, "lock".into(), 7e5, 8e5, 900)], activities: String::new(), errors: vec![], late: vec![], cost: Cost::default(),
+            skipped: vec![], no_limit: false, seen: vec![Seen { full: 1, ..Seen::default() }], planted: vec![(3, "lock".into(), 7e5, 8e5, 900)], activities: String::new(), errors: vec![], late: vec![], cost: Cost::default(),
             ours: vec!["lagcam.exe".into()], alive: ["a.exe", "b.exe", "c.exe"].map(|n| (n.to_string(), vec![(0.0, 9.5e5)])).into(), fronts: vec![], off: vec![], weight: vec![], said_wrong: vec![],
         }
     }
@@ -312,6 +322,18 @@ mod tests {
         assert_eq!(["planted", "innocent", "missed", "right", "natural", "unjudged", "unjudged_wrong"].map(|k| (n(&before, k), n(&after, k))), [(3, 1), (1, 0), (1, 0), (1, 1), (1, 1), (0, 2), (0, 1)]);
         assert_eq!((before.wrong.len(), after.wrong.len()), (1, 1));
     }
+    /// A freeze we left alone on purpose is not one we did not see.
+    #[test]
+    fn what_our_restraint_left_out_is_counted_apart() {
+        let mut d = a_day();
+        let n = |v: &Verdict, k: &str| Json::parse(v.total.trim_start_matches("TOTAL ")).unwrap().get(k).int();
+        d.skipped = vec![(7, 5e5, 5.007e5, "not the window in front".into())];
+        let v = d.print();
+        assert_eq!((n(&v, "missed"), n(&v, "rested"), n(&v, "n_missed"), n(&v, "n_rested")), (1, 0, 1, 0));
+        d.skipped = [5e5, 3e5].map(|t| (7, t, t + 300.0, "seen, not looked into: memory is nearly gone".to_string())).into();
+        let v = d.print();
+        assert_eq!((n(&v, "missed"), n(&v, "rested"), n(&v, "n_missed"), n(&v, "n_rested")), (0, 1, 0, 1));
+    }
     /// Every rule can be broken, and a good day breaks none.
     #[test]
     fn what_must_always_hold() {
@@ -324,7 +346,7 @@ mod tests {
             title: "x".into(), minutes: 12.0, hours: 0.2,
             silences: vec![Silence { pid: 7, name: "cashbook.exe".into(), from: 1e5, to: 1.005e5, present: true, ..Silence::default() }],
             said: vec![v(100_000, "a.exe", "program", "Certain")],
-            skipped: vec![], seen: vec![Seen { at: 101_500.0, ..Seen::default() }], planted: vec![], activities: String::new(), errors: vec![], late: vec![], cost: Cost::default(),
+            skipped: vec![], no_limit: false, seen: vec![Seen { at: 101_500.0, ..Seen::default() }], planted: vec![], activities: String::new(), errors: vec![], late: vec![], cost: Cost::default(),
             ours: vec!["lagcam.exe".into()], alive: [("a.exe".to_string(), vec![(0.0, 2e5)])].into(), fronts: vec![], off: vec![(-1e9, 5e3)], weight: vec![flat(1)], said_wrong: vec![],
         };
         assert_eq!(day().broken(), Vec::<String>::new());

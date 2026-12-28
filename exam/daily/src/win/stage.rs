@@ -33,6 +33,8 @@ pub struct Day {
     pub life: Life,
     pub program: PathBuf,
     pub root: PathBuf,
+    /// Look at every freeze. Finds wrong names faster, but nobody has it like that.
+    pub no_limit: bool,
 }
 
 fn random_file(path: &Path, mb: u64, seed: u64) -> Result<(), String> {
@@ -59,6 +61,7 @@ fn picture(path: &Path, side: u32) -> Result<(), String> {
 /// started again: `off` says when it was not watching.
 struct Tested {
     exe: PathBuf,
+    no_limit: bool,
     dir: PathBuf,
     child: Option<Child>,
     job: Job,
@@ -73,12 +76,12 @@ fn hub() -> HWND {
     unsafe { FindWindowW(wide(&format!("{PRODUCT}Hub")).as_ptr(), null()) }
 }
 impl Tested {
-    fn new(exe: &Path, dir: &Path) -> Tested {
-        Tested { exe: exe.into(), dir: dir.into(), child: None, job: Job::new(), logs: vec![], off: vec![(i64::MIN, i64::MAX)], weight: vec![], own_ms: 0.0, said_wrong: vec![] }
+    fn new(exe: &Path, dir: &Path, no_limit: bool) -> Tested {
+        Tested { exe: exe.into(), no_limit, dir: dir.into(), child: None, job: Job::new(), logs: vec![], off: vec![(i64::MIN, i64::MAX)], weight: vec![], own_ms: 0.0, said_wrong: vec![] }
     }
     fn run(&self, log: &Path) -> Result<Child, String> {
-        // As on every day: with the icon and with real notes. Only the limit on looks per hour is off, because this hour stands for many.
-        let c = Command::new(&self.exe).args(["tray", "--no-limit", "--log"]).arg(log).creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::inherit()).spawn().map_err(|e| format!("{}: {e}", self.exe.display()))?;
+        // As on every day: with the icon, with real notes, and with its own restraint in looking.
+        let c = Command::new(&self.exe).args(["tray"]).args(self.no_limit.then_some("--no-limit")).arg("--log").arg(log).creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::inherit()).spawn().map_err(|e| format!("{}: {e}", self.exe.display()))?;
         self.job.take(&c);
         Ok(c)
     }
@@ -480,7 +483,7 @@ impl Day {
             }
         }
         notes_allowed();
-        let mut tested = Tested::new(&self.program, &dir);
+        let mut tested = Tested::new(&self.program, &dir, self.no_limit);
         let total = life.minutes * 60_000;
         let events: Vec<(u64, &str)> = match life.word("ours") {
             "started late" => vec![(total / 6, "start")],
@@ -625,6 +628,7 @@ impl Day {
             hours: if life.fixed.is_some() { 8.0 } else { ms(end - start) / 3_600_000.0 },
             silences,
             said: log.iter().filter(|j| j.get("t").str() == "stall").map(|j| said(j, clock)).collect(),
+            no_limit: self.no_limit,
             skipped: log.iter().filter(|j| j.get("t").str() == "skip").map(|j| (j.get("victim").get("pid").int(), clock(j.get("from_qpc").int()), clock(j.get("to_qpc").int()), j.get("why").str().to_string())).collect(),
             seen: seen.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(t, s)| Seen { at: clock(*t), ..s.clone() }).collect(),
             planted: planted.iter().map(|x| (x.index, x.truth.kind.clone(), clock(x.from), clock(x.to), x.hold_ms)).collect(),

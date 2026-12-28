@@ -3,6 +3,7 @@
 //! daily day --program lagcam.exe --root D:\day --person office|student|coder|parent [--seed N] [--minutes N]   the four of the first round
 //! daily day --program lagcam.exe --root D:\day --seed N [--minutes N]          a person drawn by lot
 //! daily day --program lagcam.exe --root D:\day --life "seed=N trait=level ..."  somebody written down
+//!       with --no-limit our program looks at every freeze, which finds wrong names faster but is not how people have it
 //! daily smaller ... --life "..." --symptom "WRONG Innocent lock 2"               what is needed for this mistake?
 //! daily who --seeds "N N ..."                                                    who they are and what they cover
 //! Ends with 0, or 4 when something that must always hold did not, or 5 when an answer was wrong.

@@ -177,6 +177,8 @@ pub enum Mark {
     Unsure,
     /// Nobody was named although the freeze was felt.
     Missed,
+    /// Seen, but our program had looked often enough and left the computer alone, as it does for every user.
+    Rested,
     /// The right trouble, but without the program behind it ("too little memory").
     Half,
     /// Another kind of cause than the true one, but no program accused.
@@ -307,6 +309,11 @@ pub fn told(x: &Silence, all: &[Said]) -> f64 {
     sum / x.ms().max(1.0)
 }
 
+/// The reasons in the log for not looking that are our program's own restraint.
+pub fn restraint(why: &str) -> bool {
+    why.starts_with("seen, not looked into: ") || why.contains("looked often in the past hour") || why.contains("looked 30 times in the past hour")
+}
+
 /// The verdict that counts: every one would be told, so a bad one counts even beside a good one.
 pub fn worst(x: &Silence, all: &[Said]) -> (Mark, Option<usize>) {
     let one = |s: &Said| match &x.truth {
@@ -358,6 +365,22 @@ mod tests {
     }
     fn silence(truth: Option<Truth>) -> Silence {
         Silence { pid: 7, name: "cashbook.exe".into(), from: 1000.0, to: 1600.0, present: true, truth, ..Silence::default() }
+    }
+    /// The words are those of the program itself, not a copy that can grow old.
+    #[test]
+    fn our_own_restraint_is_known_by_its_words() {
+        use crate::logic::{Limits, No};
+        let mut why = std::collections::BTreeSet::new();
+        let mut l = Limits::default();
+        for i in 0..40u64 {
+            for ms in [250, 9_000 + 9_000 * i] {
+                if let Err(No::Never(w)) = l.allow(60_000 * i, ms, 5_000, 0) {
+                    why.insert(w);
+                }
+            }
+        }
+        assert!(!why.is_empty() && why.iter().all(|w| restraint(w)), "{why:?}");
+        assert!(!restraint("the computer just woke up") && !restraint("not the window in front") && !restraint("never seen"));
     }
     #[test]
     fn how_much_of_a_freeze_is_told() {

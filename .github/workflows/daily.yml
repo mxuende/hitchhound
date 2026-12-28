@@ -15,6 +15,10 @@ on:
         description: Length of the play of one person
         type: string
         default: "12"
+      every_freeze:
+        description: "Look at every freeze (--no-limit): finds wrong names faster, but nobody has it like that"
+        type: boolean
+        default: false
       symptom:
         description: "Play smaller and smaller versions of these people while this comes again, such as: WRONG Innocent lock 2"
         type: string
@@ -100,6 +104,7 @@ jobs:
       NUMBER: ${{ strategy.job-index }}
       MINUTES: ${{ inputs.minutes }}
       SYMPTOM: ${{ inputs.symptom }}
+      EVERY: ${{ inputs.every_freeze && '--no-limit' || '' }}
     steps:
       # The sources are a project for the programmer to work on.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -143,9 +148,9 @@ jobs:
           esac
           code=0
           if [ -n "$SYMPTOM" ]; then
-            ./play/daily.exe smaller --program play/lagcam.exe --root 'D:\day' "${who[@]}" --minutes "$MINUTES" --symptom "$SYMPTOM" --limit 100 2>&1 | tee "day-$NUMBER.txt" || code=${PIPESTATUS[0]}
+            ./play/daily.exe smaller --program play/lagcam.exe --root 'D:\day' "${who[@]}" $EVERY --minutes "$MINUTES" --symptom "$SYMPTOM" --limit 100 2>&1 | tee "day-$NUMBER.txt" || code=${PIPESTATUS[0]}
           else
-            timeout -k 10 $((MINUTES * 60 + 1200)) ./play/daily.exe day --program play/lagcam.exe --root 'D:\day' "${who[@]}" --minutes "$MINUTES" 2>&1 | tee "day-$NUMBER.txt" || code=${PIPESTATUS[0]}
+            timeout -k 10 $((MINUTES * 60 + 1200)) ./play/daily.exe day --program play/lagcam.exe --root 'D:\day' "${who[@]}" $EVERY --minutes "$MINUTES" 2>&1 | tee "day-$NUMBER.txt" || code=${PIPESTATUS[0]}
           fi
           echo "ENDED $PERSON with $code" | tee -a "day-$NUMBER.txt"
           exit $code

@@ -4,7 +4,7 @@ the fourth of them, and whoever left no file, or did not get to the end, is coun
 import collections, json, os, pathlib, re, sys
 
 HIGHEST = ("slowest_verdict_ms", "private_kb", "working_kb", "handles", "cpu_all_percent", "cpu_own_percent")
-SHORT = ("felt", "planted", "right", "unsure", "missed", "half", "wrong_kind", "innocent", "unjudged", "unjudged_wrong", "natural", "agrees", "n_unsure", "n_missed", "unexplained", "empty", "short", "real_notes", "bad_moment", "broken")
+SHORT = ("felt", "planted", "right", "unsure", "missed", "rested", "half", "wrong_kind", "innocent", "unjudged", "unjudged_wrong", "natural", "agrees", "n_unsure", "n_missed", "n_rested", "unexplained", "empty", "short", "real_notes", "bad_moment", "broken")
 
 
 def plain(line):  # a job log puts its name and the time in front
@@ -63,6 +63,7 @@ def main(folder, asked):
                 parts["answers without evidence"].append(f"{who} {l[6:]}")
             elif re.match(r"ENDED .* with [^0]", l) or l.startswith("::error::stuck") or l.startswith("##[error]stuck"):
                 parts["how they ended"].append(f"{who} {l}")
+    print("\nPLAYED", {0: "as a user has it", len(people): "WITH --no-limit: every freeze is looked at, nobody has it like that"}.get(total.get("no_limit", 0), "some with and some without --no-limit: do not add them up"))
     for name, all_ in parts.items():
         print(f"\n== {name}: {len(all_)}")
         for x in all_:
