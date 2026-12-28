@@ -233,33 +233,19 @@ const REASONS: &[&str] = &[
 const EVERYTHING: u32 = 15;
 
 /// Windows' own answer to "who has what this thread waits for": text, and the program at the end.
-/// Windows' wait chains. Two threads that close such sessions at the same moment crash inside advapi32.dll, which cost 25 of 28
-/// people (run 52169872161, found in 52201491622). So sessions are opened and closed one after the other.
-pub struct Chains(*const core::ffi::c_void);
-static ONE_BY_ONE: Mutex<()> = Mutex::new(());
+/// Windows' wait chains. Closing the first sessions of a program crashes inside advapi32.dll most of the time (16 of 20 new
+/// programs, run 52207252485; it cost 25 of 28 people). So a session is never closed: it ends with the program.
+pub struct Chains(pub *const core::ffi::c_void);
 impl Chains {
     pub fn open() -> Chains {
-        let _one = ONE_BY_ONE.lock().unwrap_or_else(|e| e.into_inner());
-        for _ in 0..20 {
-            let s = unsafe { OpenThreadWaitChainSession(0, None) };
-            if !s.is_null() {
-                return Chains(s);
-            }
-            sleep(25);
+        let s = unsafe { OpenThreadWaitChainSession(0, None) };
+        if s.is_null() {
+            println!("  # no wait chains: error {}", unsafe { GetLastError() });
         }
-        println!("  # no wait chains: error {}", unsafe { GetLastError() });
-        Chains(std::ptr::null())
+        Chains(s)
     }
     pub fn of(&self, tid: u32) -> (String, Option<String>) {
         if self.0.is_null() { ("no wait chains on this computer".into(), None) } else { wait_chain(self.0, tid) }
-    }
-}
-impl Drop for Chains {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            let _one = ONE_BY_ONE.lock().unwrap_or_else(|e| e.into_inner());
-            unsafe { CloseThreadWaitChainSession(self.0) };
-        }
     }
 }
 

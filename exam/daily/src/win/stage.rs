@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Security::*;
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows_sys::Win32::System::Diagnostics::Etw::{QueryAllTracesW, EVENT_TRACE_PROPERTIES};
 use windows_sys::Win32::System::Memory::*;
 use windows_sys::Win32::System::ProcessStatus::*;
 use windows_sys::Win32::System::Threading::*;
@@ -133,8 +134,7 @@ impl Tested {
                 let (from, mut records) = (qpc(), what == "pause");
                 while records == (what == "pause") && ms(qpc() - from) < 25_000.0 {
                     sleep(700);
-                    let o = Command::new("logman.exe").args(["query", "-ets"]).creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null()).output();
-                    records = o.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).lines().any(|l| l.contains(PRODUCT) && l.contains("Recorder")));
+                    records = recordings().iter().any(|n| n.contains(PRODUCT) && n.contains("Recorder"));
                 }
                 say(&format!("{what}: seen after {:.1} s", ms(qpc() - from) / 1000.0));
                 if records == (what == "pause") {
@@ -230,6 +230,7 @@ impl Tested {
             }
         }
         sleep(1_500);
+        step("looking at what our program left behind", 240);
         let exe = self.exe.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let left = ps(&format!(
             "(logman query -ets | Select-String '{PRODUCT}').Line; Get-Process '{exe}' -ErrorAction SilentlyContinue | % {{ 'still runs: ' + $_.Id }}; (Get-ChildItem C:\\Windows\\Temp -Filter '{PRODUCT}-*').FullName; Get-WinEvent -FilterHashtable @{{ LogName = 'Application'; Id = 1000, 1002; StartTime = (Get-Date).AddMilliseconds(-{}) }} -ErrorAction SilentlyContinue | ? {{ $_.Message -match '{exe}' }} | % {{ 'crash: ' + $_.Message.Split([char]10)[0] }}",
@@ -280,7 +281,8 @@ fn notes(stop: Arc<AtomicBool>, out: Arc<Mutex<Vec<(i64, Seen)>>>) {
 
 /// These computers cannot sleep. What can be played: Windows tells everybody that it goes to sleep, the screen goes dark, an
 /// hour later by the clock it wakes up. The counter that times the freezes goes on, as it does in real sleep.
-fn lid_closed() {
+fn lid_closed(off: &mut Vec<(i64, i64)>) {
+    let from = qpc();
     say("the lid is closed for an hour");
     unsafe {
         let all = HWND_BROADCAST;
@@ -293,6 +295,8 @@ fn lid_closed() {
         PostMessageW(all, WM_SYSCOMMAND, SC_MONITORPOWER as usize, -1);
     }
     nudge(30, 20);
+    // Our program leaves out what happens in the first 10 s after waking up, on purpose.
+    off.push((from, qpc() + 10 * freq()));
 }
 
 /// Windows keeps quiet in the first hour of a new user, and every one of these computers is new. Let the clock go on, so that
@@ -303,6 +307,23 @@ fn notes_allowed() {
         ps("Stop-Service w32time -Force; Set-Date (Get-Date).AddHours(3) | Out-Null");
         sleep(2_000);
         say(&format!("notes would not come up: {w}; with the clock 3 hours on: {}", why().unwrap_or_else(|| "they would".into())));
+    }
+}
+
+/// The names of all recordings that run now, asked without a program of Windows: those need half a minute on a slow computer.
+fn recordings() -> Vec<String> {
+    const SIZE: usize = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() + 4_096;
+    let mut room = vec![0u64; SIZE.div_ceil(8) * 64];
+    let mut each: Vec<*mut EVENT_TRACE_PROPERTIES> = room.chunks_exact_mut(SIZE.div_ceil(8)).map(|c| c.as_mut_ptr().cast()).collect();
+    let mut n = 0;
+    unsafe {
+        for p in &each {
+            (**p).Wnode.BufferSize = SIZE as u32;
+            (**p).LoggerNameOffset = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() as u32;
+            (**p).LogFileNameOffset = (**p).LoggerNameOffset + 2_048;
+        }
+        QueryAllTracesW(each.as_mut_ptr(), 64, &mut n);
+        each.iter().take(n.min(64) as usize).map(|p| text(std::slice::from_raw_parts(p.cast::<u8>().add((**p).LoggerNameOffset as usize).cast(), 1_024))).collect()
     }
 }
 
@@ -514,7 +535,7 @@ impl Day {
             }
             if lid && now >= total as f64 * 0.45 {
                 lid = false;
-                lid_closed();
+                lid_closed(&mut tested.off);
             }
             if scans && p.side.active() == 0 {
                 p.scan();
