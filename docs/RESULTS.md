@@ -315,3 +315,6 @@ Measured on six machines with full memory (Windows Server 2025, 16 GB, 24 minute
 | one look in 20 s | 13 | 18 | 65 |
 
 Two machines froze in bursts by themselves, so the blocks say more than the sums. The new way cannot be told from "without us"; the 3 freezes on calm machines may be chance, but that is not proven. The new limits (when memory counts as short, 60 looks an hour) are not in this table.
+
+## 2026-12-28: five hours without a break
+Run: https://github.com/mxuende/hitchhound/actions/runs/52203468915 (started from a9b9442), Windows Server 2025 and Windows 11 on ARM, about seven freezes a minute under changing load. 4,005 freezes: 2,912 right, 1,091 "not sure" (27%), **0 wrong**, 2 without any answer. From the first to the last hour our own memory stayed the same (2.5 to 2.6 MB and 2.9 to 2.9 MB), as did handles, threads and processor time. Nothing was left behind. The slowest answer took 5.9 s. The causes are ones we had planned, and few in kind; this test is about lasting, not about new causes.
