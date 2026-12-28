@@ -15,11 +15,14 @@ use windows_sys::Win32::System::Environment::SetCurrentDirectoryW;
 use windows_sys::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
-use windows_sys::Win32::UI::Shell::{SHGetFolderPathW, ShellExecuteW, CSIDL_PROGRAM_FILES, CSIDL_WINDOWS};
+use windows_sys::Win32::UI::Shell::{SHGetFolderPathW, ShellExecuteW, CSIDL_COMMON_PROGRAMS, CSIDL_PROGRAM_FILES, CSIDL_WINDOWS};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 /// The task, its folder and its line in Windows' list of programs all carry the product name.
-pub const TASK: &str = PRODUCT;
+/// Every user has a task of his own: it starts the program with his rights, on his desktop.
+fn task(sid: &str) -> String {
+    format!("{PRODUCT} {sid}")
+}
 
 /// Folders come from Windows itself: environment variables can be changed by any program of the user.
 pub fn folder(csidl: u32) -> String {
@@ -199,7 +202,7 @@ const FILE_PERSISTENT_ACLS: u32 = 8; // the file system keeps rights
 /// The roots of the disks without Windows, "D:\". Only built-in ones that know who may read what: no sticks, no cards, no network.
 fn other_disks() -> Vec<String> {
     let system = windows()[..1].to_uppercase();
-    let fits = |root: &String| unsafe {
+    let fits = |root: &String| built_in(root) && unsafe {
         let mut can = 0;
         let w = wide(root);
         GetDriveTypeW(w.as_ptr()) == DRIVE_FIXED && GetVolumeInformationW(w.as_ptr(), null_mut(), 0, null_mut(), null_mut(), &mut can, null_mut(), 0) != 0 && can & FILE_PERSISTENT_ACLS != 0
@@ -308,20 +311,28 @@ fn task_xml(user: &str, exe: &str, at_logon: bool) -> String {
 pub fn write_task(at_logon: bool) -> Result<(), String> {
     let folder = Folder::new()?;
     let file = folder.file("task.xml");
-    let xml = task_xml(&user_sid().ok_or("Windows does not say who the user is")?, &target().to_string_lossy(), at_logon);
+    let sid = user_sid().ok_or("Windows does not say who the user is")?;
+    let xml = task_xml(&sid, &target().to_string_lossy(), at_logon);
     let bytes: Vec<u8> = [0xFEFFu16].into_iter().chain(xml.encode_utf16()).flat_map(u16::to_le_bytes).collect();
     std::fs::write(&file, bytes).map_err(|e| format!("{file}: {e}"))?;
-    let r = run("schtasks.exe", &["/Create", "/F", "/TN", TASK, "/XML", &file]);
-    let _ = std::fs::remove_file(&file);
-    r
+    run("schtasks.exe", &["/Create", "/F", "/TN", &task(&sid), "/XML", &file])
 }
 
-pub fn installed() -> bool {
-    target().exists()
+/// Is a program installed that is older than we are?
+pub fn older_one() -> Option<String> {
+    let numbers = |v: &str| -> Vec<u32> { v.split('.').map(|n| n.parse().unwrap_or(0)).collect() };
+    let old = file_version(&target())?;
+    (numbers(&old) < numbers(env!("CARGO_PKG_VERSION"))).then_some(old)
 }
 
-pub fn start_task() -> bool {
-    run("schtasks.exe", &["/Run", "/TN", TASK]).is_ok()
+/// Starts the installed program and shows its page: the icon alone is easily missed. False = it is not installed for this user.
+pub fn start_and_show() -> bool {
+    let started = target().exists() && user_sid().is_some_and(|sid| run("schtasks.exe", &["/Run", "/TN", &task(&sid)]).is_ok());
+    // "Started" only means that Windows will try.
+    started && (0..100).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        crate::tray::poke()
+    })
 }
 
 pub fn find_running() -> HWND {
@@ -345,6 +356,23 @@ fn uninstall_key() -> String {
     format!(r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{PRODUCT}")
 }
 
+/// Windows lets nobody overwrite or delete a program that is running, but it may be moved. So that the place is free at once: a
+/// deletion at the next start of Windows would also hit a program that was installed again in the meantime.
+fn out_of_the_way(p: &Path) -> std::io::Result<()> {
+    if !p.exists() || std::fs::remove_file(p).is_ok() {
+        return Ok(());
+    }
+    let old = format!("{}\\Temp\\{PRODUCT}-old-{}.exe", windows(), qpc());
+    std::fs::rename(p, &old)?;
+    unsafe { MoveFileExW(wide(&old).as_ptr(), null(), MOVEFILE_DELAY_UNTIL_REBOOT) };
+    Ok(())
+}
+
+/// The entry in the Start menu, for all users. Whoever has quit the program finds it again there.
+fn start_menu() -> PathBuf {
+    PathBuf::from(folder(CSIDL_COMMON_PROGRAMS)).join(format!("{PRODUCT}.lnk"))
+}
+
 /// Elevated, called once. The program must live where only administrators can write: a task with highest rights
 /// that starts a file anybody can replace would hand administrator rights to every program of the user.
 pub fn install() -> Result<(), String> {
@@ -352,39 +380,54 @@ pub fn install() -> Result<(), String> {
     let to = target();
     let from = std::env::current_exe().map_err(|e| e.to_string())?;
     stop_running();
-    if from != to {
-        std::fs::create_dir_all(to.parent().unwrap_or(Path::new("."))).map_err(|e| e.to_string())?;
-        // The window of the old one is gone, but the program may need another moment to end its recording.
-        let mut copied = std::fs::copy(&from, &to);
-        for _ in 0..80 {
-            if copied.is_ok() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            copied = std::fs::copy(&from, &to);
-        }
-        copied.map_err(|e| format!("{}: {e}", to.display()))?;
+    // Another user may be running the same file: then it stays as it is.
+    let same = from == to || std::fs::read(&from).ok().is_some_and(|new| std::fs::read(&to).is_ok_and(|old| old == new));
+    if !same {
+        let new = to.with_extension("new");
+        let put = || {
+            std::fs::create_dir_all(to.parent().unwrap_or(Path::new(".")))?;
+            std::fs::copy(&from, &new)?; // the old one stays until the new one is there
+            out_of_the_way(&to)?;
+            std::fs::rename(&new, &to)
+        };
+        put().map_err(|e| format!("{}: {e}", to.display()))?;
     }
+    my_data_folder(); // `uninstall` sees from it whose tasks there are
     write_task(true)?;
     let exe = to.to_string_lossy();
     let remove = format!("\"{exe}\" uninstall");
     for (name, value) in [("DisplayName", PRODUCT), ("DisplayIcon", &*exe), ("UninstallString", &remove), ("Publisher", PRODUCT), ("DisplayVersion", env!("CARGO_PKG_VERSION"))] {
         let _ = run("reg.exe", &["add", &uninstall_key(), "/v", name, "/t", "REG_SZ", "/d", value, "/f"]);
     }
-    if start_task() {
+    if !shortcut(&exe, &start_menu().to_string_lossy()) {
+        note!("no entry in the Start menu");
+    }
+    if start_and_show() {
         Ok(())
     } else {
-        Err(format!("Windows did not start the {TASK} task"))
+        Err(format!("Windows did not start {PRODUCT}"))
     }
 }
 
-/// Removes everything, the history included.
+/// Removes everything of all users, the history included.
 pub fn uninstall() -> Result<(), String> {
     leave_folder();
     stop_running();
-    let r = run("schtasks.exe", &["/Delete", "/F", "/TN", TASK]);
+    // Other users who are logged in may run it too, and their windows cannot be reached from here.
+    let name = file_name(&target().to_string_lossy()).to_string();
+    let _ = run("taskkill.exe", &["/F", "/IM", &name, "/FI", &format!("PID ne {}", std::process::id())]);
+    for n in crate::etw::names(true) {
+        crate::etw::stop(&n);
+    }
+    let mine = user_sid().unwrap_or_default();
+    let mut r = run("schtasks.exe", &["/Delete", "/F", "/TN", &task(&mine)]);
     let _ = run("reg.exe", &["delete", &uninstall_key(), "/f"]);
+    let _ = std::fs::remove_file(start_menu());
     for user in std::fs::read_dir(all_data()).into_iter().flatten().flatten() {
+        let sid = user.file_name().to_string_lossy().into_owned();
+        if sid != mine {
+            let _ = run("schtasks.exe", &["/Delete", "/F", "/TN", &task(&sid)]);
+        }
         for f in ["settings.txt", "history.txt", crate::tray::PAGE, "advice.html"] {
             let _ = std::fs::remove_file(user.path().join(f));
         }
@@ -392,12 +435,10 @@ pub fn uninstall() -> Result<(), String> {
     }
     let _ = std::fs::remove_file(all_data().join("room"));
     let _ = std::fs::remove_dir(all_data());
-    // The running file cannot delete itself: Windows does it at the next start.
-    unsafe {
-        for p in [target().as_path(), target().parent().unwrap_or(Path::new(""))] {
-            MoveFileExW(wide(&p.to_string_lossy()).as_ptr(), null(), MOVEFILE_DELAY_UNTIL_REBOOT);
-        }
+    if let Err(e) = out_of_the_way(&target()) {
+        r = r.and(Err(format!("{}: {e}", target().display())));
     }
+    let _ = std::fs::remove_dir(target().parent().unwrap_or(Path::new("")));
     r
 }
 

@@ -226,6 +226,8 @@ icon.last = 最後のフリーズ：{day} {clock}
 icon.cannot_record = 記録を始められなかったため、原因を調べられません
 # Shown before Windows asks for permission. "Yes" is the button Windows shows.
 start.permission = アプリが固まったとき、その原因を調べます。\n\nこのあとWindowsが許可を求めます。「はい」を選んでください。どのアプリがどれを待っているかは、管理者にしか見えないためです。\n\n記録はこのパソコンの中だけに残り、どこにも送りません。削除は「設定 > アプリ」からできます。
+start.update = {product} {old} がインストールされています。{new} に置き換えますか？履歴と設定はそのまま残ります。
+start.no_admin = {product} には管理者権限のあるアカウントが必要ですが、このアカウントにはありません。権限がないと、ほかのアプリが何をしているかをWindowsは見せてくれません。
 
 
 # ------------------------------------------------------------ The page

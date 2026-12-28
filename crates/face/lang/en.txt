@@ -232,6 +232,10 @@ icon.last = Last freeze: {day}, {clock}
 icon.cannot_record = Could not start recording, so we cannot tell who causes freezes
 # Shown before Windows asks for permission. "Yes" is the button Windows shows.
 start.permission = When a program freezes, this looks for who did it.\n\nWindows will now ask for permission. Please choose Yes: only an administrator can see which program is waiting for which.\n\nThe records stay on this computer, and nothing is ever sent anywhere. To remove it, go to Settings > Apps.
+# Somebody starts a newer file while an older version is installed; {old} and {new} are version numbers. Buttons: OK, Cancel.
+start.update = {product} {old} is installed. Replace it with {new}? Your history and settings stay.
+# The account cannot give the permission. Button: OK.
+start.no_admin = {product} needs an account with administrator rights, and this one has none. Without them Windows does not show what other programs are doing.
 
 
 # ------------------------------------------------------------ The page

@@ -227,6 +227,8 @@ icon.last = Dernier blocage : {day}, {clock}
 icon.cannot_record = L'enregistrement n'a pas pu démarrer, nous ne pouvons donc pas dire qui cause les blocages
 # Shown before Windows asks for permission. "Yes" is the button Windows shows.
 start.permission = Quand un autre programme se fige, celui-ci en cherche la cause.\n\nWindows va maintenant demander votre accord. Choisissez « Oui » : seul un administrateur peut voir quel programme attend quel autre.\n\nLes enregistrements restent sur cet ordinateur et rien n'est jamais envoyé. Pour le supprimer, allez dans Paramètres > Applications.
+start.update = {product} {old} est installé. Le remplacer par la version {new} ? L'historique et les réglages sont conservés.
+start.no_admin = {product} a besoin d'un compte avec des droits d'administrateur, et celui-ci n'en a pas. Sans eux, Windows ne montre pas ce que font les autres programmes.
 
 
 # ------------------------------------------------------------ The page

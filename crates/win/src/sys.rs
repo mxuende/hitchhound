@@ -11,6 +11,11 @@ use windows_sys::Win32::System::Diagnostics::Debug::CheckRemoteDebuggerPresent;
 use windows_sys::Win32::System::Power::{CallNtPowerInformation, SystemExecutionState, ES_DISPLAY_REQUIRED};
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
+use windows_sys::core::GUID;
+use windows_sys::Win32::Storage::FileSystem::*;
+use windows_sys::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+use windows_sys::Win32::System::Ioctl::IOCTL_STORAGE_QUERY_PROPERTY;
+use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Memory::*;
 use windows_sys::Win32::System::ProcessStatus::*;
 use windows_sys::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount, GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -128,6 +133,76 @@ pub fn elevated() -> bool {
         let mut n = 0;
         GetTokenInformation(t.0, TokenElevation, &mut e as *mut _ as *mut c_void, size_of::<TOKEN_ELEVATION>() as u32, &mut n) != 0 && e.TokenIsElevated != 0
     }
+}
+
+/// Has this account administrator rights, now or after Windows has asked?
+pub fn may_be_admin() -> bool {
+    let Some(t) = token(TOKEN_QUERY) else { return false };
+    let (mut kind, mut n) = (TokenElevationTypeDefault, 0);
+    unsafe { GetTokenInformation(t.0, TokenElevationType, &mut kind as *mut _ as *mut c_void, size_of_val(&kind) as u32, &mut n) };
+    elevated() || kind == TokenElevationTypeLimited
+}
+
+/// "0.1.0", from the version information of a program.
+pub fn file_version(file: &std::path::Path) -> Option<String> {
+    let name = wide(&file.to_string_lossy());
+    unsafe {
+        let size = GetFileVersionInfoSizeW(name.as_ptr(), null_mut());
+        let mut b = vec![0u8; size as usize];
+        let (mut at, mut len) = (null_mut(), 0);
+        let found = size > 0 && GetFileVersionInfoW(name.as_ptr(), 0, size, b.as_mut_ptr().cast()) != 0 && VerQueryValueW(b.as_ptr().cast(), wide("\\").as_ptr(), &mut at, &mut len) != 0;
+        if !found || (len as usize) < size_of::<VS_FIXEDFILEINFO>() {
+            return None;
+        }
+        let v = at.cast::<VS_FIXEDFILEINFO>().read_unaligned();
+        Some(format!("{}.{}.{}", v.dwFileVersionMS >> 16, v.dwFileVersionMS & 0xFFFF, v.dwFileVersionLS >> 16))
+    }
+}
+
+/// Is this disk ("D:\\") part of the computer? Disks on a USB cable call themselves "fixed" too, but they can be pulled out.
+pub fn built_in(root: &str) -> bool {
+    unsafe {
+        let device = wide(&format!("\\\\.\\{}", root.trim_end_matches('\\')));
+        let h = Handle(CreateFileW(device.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, 0, null_mut()));
+        let question = [0u32; 3]; // STORAGE_PROPERTY_QUERY: about the device, the usual answer
+        let mut b = [0u32; 256]; // STORAGE_DEVICE_DESCRIPTOR: the kind of cable at 28
+        let mut n = 0;
+        let ok = DeviceIoControl(h.0, IOCTL_STORAGE_QUERY_PROPERTY, question.as_ptr().cast(), 12, b.as_mut_ptr().cast(), size_of_val(&b) as u32, &mut n, null_mut());
+        // SCSI, ATA, RAID, SAS, SATA, virtual machines, storage spaces, NVMe, memory chips on the board
+        ok != 0 && n >= 32 && matches!(b[7], 1 | 3 | 8 | 10 | 11 | 14 | 16 | 17 | 18 | 19)
+    }
+}
+
+/// A link to a program, for the Start menu. `IShellLinkW` and `IPersistFile`, called by their places in the tables.
+pub fn shortcut(to: &str, file: &str) -> bool {
+    type Table = *const *const [*const c_void; 21];
+    const LINK: GUID = GUID::from_u128(0x00021401_0000_0000_c000_000000000046);
+    const SHELL_LINK: GUID = GUID::from_u128(0x000214f9_0000_0000_c000_000000000046);
+    const PERSIST_FILE: GUID = GUID::from_u128(0x0000010b_0000_0000_c000_000000000046);
+    unsafe {
+        CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
+        let mut link: *mut c_void = null_mut();
+        if CoCreateInstance(&LINK, null_mut(), CLSCTX_INPROC_SERVER, &SHELL_LINK, &mut link) < 0 {
+            return false;
+        }
+        let call = |o: *mut c_void, place: usize| (**(o as Table))[place];
+        let set_path: unsafe extern "system" fn(*mut c_void, *const u16) -> i32 = std::mem::transmute(call(link, 20));
+        let ask: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32 = std::mem::transmute(call(link, 0));
+        let mut f = null_mut();
+        let mut ok = set_path(link, wide(to).as_ptr()) >= 0 && ask(link, &PERSIST_FILE, &mut f) >= 0;
+        if ok {
+            let save: unsafe extern "system" fn(*mut c_void, *const u16, i32) -> i32 = std::mem::transmute(call(f, 6));
+            ok = save(f, wide(file).as_ptr(), 1) >= 0;
+            release(f);
+        }
+        release(link);
+        ok
+    }
+}
+
+unsafe fn release(o: *mut c_void) {
+    let f: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute((**(o as *const *const [*const c_void; 3]))[2]);
+    f(o);
 }
 
 /// The number of this user, as text. Unlike his name it does not come from an environment variable, which every program can change.

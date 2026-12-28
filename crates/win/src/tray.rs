@@ -416,12 +416,19 @@ pub fn poke() -> bool {
 
 /// Somebody double-clicked the file.
 pub fn started_by_hand() -> Result<(), String> {
-    if poke() || (setup::installed() && setup::start_task()) {
+    let older = setup::older_one();
+    if older.is_none() && (poke() || setup::start_and_show()) {
         return Ok(());
     }
     let lang = Settings::load().lang;
-    let yes = unsafe { MessageBoxW(null_mut(), wide(words::menu(lang).needs_admin).as_ptr(), wide(PRODUCT).as_ptr(), MB_OKCANCEL | MB_ICONINFORMATION | MB_SETFOREGROUND) == IDOK };
-    if yes {
+    let ask = |text: &str, buttons| unsafe { MessageBoxW(null_mut(), wide(text).as_ptr(), wide(PRODUCT).as_ptr(), buttons | MB_ICONINFORMATION | MB_SETFOREGROUND) == IDOK };
+    if !may_be_admin() {
+        // The password of another account would not help: the program would then belong to that one.
+        ask(&words::no_admin(lang), MB_OK);
+        return Ok(());
+    }
+    let text = older.map_or(words::menu(lang).needs_admin.into(), |old| words::update(lang, &old, env!("CARGO_PKG_VERSION")));
+    if ask(&text, MB_OKCANCEL) {
         setup::run_elevated("install");
     }
     Ok(())

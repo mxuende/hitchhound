@@ -227,6 +227,8 @@ icon.last = Último bloqueo: {day}, {clock}
 icon.cannot_record = No se pudo empezar a grabar, así que no podemos saber quién causa los bloqueos
 # Shown before Windows asks for permission. "Yes" is the button Windows shows.
 start.permission = Cuando otro programa se bloquea, este busca el motivo.\n\nAhora Windows te pedirá permiso. Elige «Sí»: solo un administrador puede ver qué programa espera a cuál.\n\nLos registros se quedan en este equipo y nunca se envía nada. Para quitarlo, ve a Configuración > Aplicaciones.
+start.update = Está instalado {product} {old}. ¿Reemplazarlo por la versión {new}? El historial y los ajustes se conservan.
+start.no_admin = {product} necesita una cuenta con derechos de administrador, y esta no los tiene. Sin ellos, Windows no muestra lo que hacen los demás programas.
 
 
 # ------------------------------------------------------------ The page

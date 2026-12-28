@@ -1,4 +1,4 @@
-//! Puts the icon and the manifest into the .exe. Written by hand as one COFF object, so that neither the GNU nor
+//! Puts the icon, the manifest and the version information into the .exe. Written by hand as one COFF object, so that neither the GNU nor
 //! the Microsoft tools need a resource compiler.
 use std::path::PathBuf;
 
@@ -19,9 +19,13 @@ fn main() {
         // has put into the downloads folder would get administrator rights from us. (Windows 10 1607 and later.)
         println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     }
-    if var("CARGO_CFG_TARGET_OS") != "windows" || var("CARGO_CFG_TARGET_ARCH") != "x86_64" {
-        return;
-    }
+    // The kind of machine, and its name for "address relative to the start of the program".
+    let machine: (u16, u16) = match var("CARGO_CFG_TARGET_ARCH").as_str() {
+        _ if var("CARGO_CFG_TARGET_OS") != "windows" => return,
+        "x86_64" => (0x8664, 3),
+        "aarch64" => (0xAA64, 2),
+        other => panic!("no icon and no version information for {other}"),
+    };
     let ico = std::fs::read("assets/icon.ico").expect("assets/icon.ico");
     let u32_at = |i: usize| u32::from_le_bytes(ico[i..i + 4].try_into().unwrap()) as usize;
     let count = ico[4] as usize;
@@ -34,15 +38,52 @@ fn main() {
         group.extend((i as u16 + 1).to_le_bytes());
         pictures.push((i as u32 + 1, ico[u32_at(e + 12)..][..u32_at(e + 8)].to_vec()));
     }
-    // Resource types in ascending order: 3 picture, 14 icon group, 24 manifest.
-    let types = [(3, pictures), (14, vec![(1, group)]), (24, vec![(1, MANIFEST.as_bytes().to_vec())])];
+    // Resource types in ascending order: 3 picture, 14 icon group, 16 version, 24 manifest.
+    let types = [(3, pictures), (14, vec![(1, group)]), (16, vec![(1, version(&var("CARGO_PKG_VERSION")))]), (24, vec![(1, MANIFEST.as_bytes().to_vec())])];
     let out = PathBuf::from(var("OUT_DIR")).join("resources.obj");
-    std::fs::write(&out, object(&types)).expect("resources.obj");
+    std::fs::write(&out, object(machine, &types)).expect("resources.obj");
     println!("cargo:rustc-link-arg-bins={}", out.display());
 }
 
+/// What Explorer (Properties, Details), the Task Manager and Windows' question for administrator rights show about the file.
+fn version(v: &str) -> Vec<u8> {
+    fn wide(s: &str) -> Vec<u8> {
+        s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()
+    }
+    /// Length, length of the value, 1 = text, key, value, then what belongs below it; everything begins at a multiple of 4.
+    fn block(key: &str, text: bool, value: &[u8], below: &[Vec<u8>]) -> Vec<u8> {
+        let mut b = [&[0; 6][..], &wide(key)].concat();
+        for part in std::iter::once(value).chain(below.iter().map(|x| &x[..])) {
+            b.resize(b.len().next_multiple_of(4), 0);
+            b.extend(part);
+        }
+        let head = [b.len(), value.len() / if text { 2 } else { 1 }, text as usize];
+        b[..6].copy_from_slice(&head.map(|n| (n as u16).to_le_bytes()).concat());
+        b
+    }
+    let n: Vec<u32> = v.split(['.', '-', '+']).take(3).map(|n| n.parse().unwrap_or(0)).collect();
+    let (high, low) = (n[0] << 16 | n[1], n[2] << 16);
+    // VS_FIXEDFILEINFO: mark, structure 1.0, file and product version, flags, Windows NT, a program
+    let fixed = [0xFEEF_04BD, 0x1_0000, high, low, high, low, 0x3F, 0, 0x4_0004, 1, 0, 0, 0].map(u32::to_le_bytes).concat();
+    let texts = [
+        ("CompanyName", "Hitchhound (open source)"),
+        ("FileDescription", "Hitchhound"),
+        ("FileVersion", v),
+        ("InternalName", "hitchhound"),
+        ("LegalCopyright", "MIT License, github.com/mxuende/hitchhound"),
+        ("OriginalFilename", "hitchhound.exe"),
+        ("ProductName", "Hitchhound"),
+        ("ProductVersion", v),
+    ];
+    let texts: Vec<_> = texts.iter().map(|(k, t)| block(k, true, &wide(t), &[])).collect();
+    // American English, UTF-16
+    let texts = block("StringFileInfo", true, &[], &[block("040904B0", true, &[], &texts)]);
+    let language = block("VarFileInfo", true, &[], &[block("Translation", false, &[0x09, 0x04, 0xB0, 0x04], &[])]);
+    block("VS_VERSION_INFO", false, &fixed, &[texts, language])
+}
+
 /// Three levels of directories (type, number, language), then data entries whose addresses the linker fills in.
-fn object(types: &[(u32, Vec<(u32, Vec<u8>)>)]) -> Vec<u8> {
+fn object((machine, address): (u16, u16), types: &[(u32, Vec<(u32, Vec<u8>)>)]) -> Vec<u8> {
     let table = |n: usize| [&[0u8; 12][..], &0u16.to_le_bytes(), &(n as u16).to_le_bytes()].concat();
     let items: Vec<&Vec<u8>> = types.iter().flat_map(|t| t.1.iter().map(|x| &x.1)).collect();
     let names_at = 16 + 8 * types.len();
@@ -71,8 +112,8 @@ fn object(types: &[(u32, Vec<(u32, Vec<u8>)>)]) -> Vec<u8> {
     let data_at = fix_at + 10 * fix.len();
     let symbols_at = data_at + data.len();
     let mut o = Vec::new();
-    // File header: x86-64, two sections, one symbol.
-    o.extend([0x8664u16, 2].map(u16::to_le_bytes).concat());
+    // File header: two sections, one symbol.
+    o.extend([machine, 2].map(u16::to_le_bytes).concat());
     o.extend([0u32, symbols_at as u32, 1, 0].map(u32::to_le_bytes).concat());
     for (name, size, at, fix_at, fixes) in [(b".rsrc$01", tree.len(), tree_at, fix_at, fix.len()), (b".rsrc$02", data.len(), data_at, 0, 0)] {
         o.extend(name);
@@ -85,7 +126,7 @@ fn object(types: &[(u32, Vec<(u32, Vec<u8>)>)]) -> Vec<u8> {
     for f in fix {
         o.extend(f.to_le_bytes());
         o.extend(0u32.to_le_bytes()); // symbol 0
-        o.extend(3u16.to_le_bytes()); // IMAGE_REL_AMD64_ADDR32NB: address relative to the start of the program
+        o.extend(address.to_le_bytes());
     }
     o.extend(data);
     // The symbol: start of the second section. Then an empty string table.

@@ -1,6 +1,6 @@
 //! One headline and one explaining sentence for every verdict. Plain words, no accusation without proof.
 use crate::lang::{begins_at, count, join, part, say, say_count, text};
-use crate::{names, when, Hiccup, Lang};
+use crate::{names, when, Hiccup, Lang, PRODUCT};
 use lagcam_core::model::{Culprit, How, Sure};
 
 /// How sure we may sound: a recording with gaps never sounds certain, and nobody is named when unsure.
@@ -315,6 +315,16 @@ pub struct Menu {
     pub needs_admin: &'static str,
     /// Shown when recording could not start or stopped.
     pub cannot_record: &'static str,
+}
+
+/// A newer file was started while an older version is installed.
+pub fn update(lang: Lang, old: &str, new: &str) -> String {
+    say(lang, "start.update", &[("product", PRODUCT), ("old", old), ("new", new)])
+}
+
+/// Shown instead of the question for administrator rights when this account does not have them.
+pub fn no_admin(lang: Lang) -> String {
+    say(lang, "start.no_admin", &[("product", PRODUCT)])
 }
 
 pub fn menu(lang: Lang) -> Menu {

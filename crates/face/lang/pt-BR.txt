@@ -227,6 +227,8 @@ icon.last = Último travamento: {day}, {clock}
 icon.cannot_record = Não foi possível começar a gravar, por isso não dá para saber quem causa os travamentos
 # Shown before Windows asks for permission. "Yes" is the button Windows shows.
 start.permission = Quando outro programa trava, este procura o motivo.\n\nO Windows vai pedir permissão agora. Escolha “Sim”: só um administrador pode ver qual programa espera por qual.\n\nOs registros ficam neste computador e nada é enviado. Para remover, vá em Configurações > Aplicativos.
+start.update = O {product} {old} está instalado. Substituir pela versão {new}? O histórico e as configurações continuam.
+start.no_admin = O {product} precisa de uma conta com direitos de administrador, e esta não tem. Sem eles, o Windows não mostra o que os outros programas estão fazendo.
 
 
 # ------------------------------------------------------------ The page

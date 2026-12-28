@@ -226,6 +226,8 @@ icon.last = 上次卡住：{day} {clock}
 icon.cannot_record = 沒能開始記錄，現在查不出是誰造成的
 # Shown before Windows asks for permission. "Yes" is the button Windows shows.
 start.permission = 程式卡住時，幫你查是誰造成的。\n\n接下來 Windows 會問你是否允許，請按「是」：只有系統管理員才能看到各個程式在互相等誰。\n\n記錄只留在這台電腦上，從不連上網路。哪天不想要了，在「設定 > 應用程式」裡就能解除安裝。
+start.update = 電腦上裝的是 {product} {old}，換成 {new} 嗎？記錄和設定都會保留。
+start.no_admin = {product} 需要有系統管理員權限的帳戶，這個帳戶沒有。沒有這個權限，Windows 不會讓我們看到其他程式在做什麼。
 
 
 # ------------------------------------------------------------ The page

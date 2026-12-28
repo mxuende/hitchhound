@@ -227,6 +227,8 @@ icon.last = Letzter Hänger: {day}, {clock}
 icon.cannot_record = Die Aufzeichnung ließ sich nicht starten, daher bleibt offen, wer Hänger verursacht
 # Shown before Windows asks for permission. "Yes" is the button Windows shows.
 start.permission = Wenn ein anderes Programm einfriert, sucht dieses hier nach dem Grund.\n\nWindows fragt gleich um Erlaubnis. Bitte wählen Sie „Ja“: Nur ein Administrator kann sehen, welches Programm auf welches wartet.\n\nDie Aufzeichnungen bleiben auf diesem Computer, es wird nie etwas gesendet. Entfernen können Sie es unter Einstellungen > Apps.
+start.update = {product} {old} ist installiert. Durch {new} ersetzen? Verlauf und Einstellungen bleiben erhalten.
+start.no_admin = {product} braucht ein Konto mit Administratorrechten, und dieses hat keine. Ohne sie zeigt Windows nicht, was andere Programme tun.
 
 
 # ------------------------------------------------------------ The page

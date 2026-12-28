@@ -322,7 +322,7 @@ pub(crate) mod tests {
         (advice::act_label(&Act::GoGentle, lang), advice::act_label(&Act::GentleScan, lang));
         (names::driver("", lang), names::driver("x.sys", lang), names::anyone("system", lang), names::anyone("memory", lang), names::anyone("network", lang));
         names::every_driver().iter().for_each(|d| drop(names::driver(d, lang)));
-        (words::menu(lang), words::tip(every.first(), lang), hello(lang, 3), lang.name());
+        (words::menu(lang), words::update(lang, "0.1.0", "0.2.0"), words::no_admin(lang), words::tip(every.first(), lang), hello(lang, 3), lang.name());
 
         let asked: BTreeSet<String> = ASKED.with(|a| a.borrow().iter().cloned().collect());
         // Not shown to anybody, or shown by the note itself, which only exists on Windows.
