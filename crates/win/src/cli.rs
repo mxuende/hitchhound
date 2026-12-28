@@ -107,12 +107,13 @@ fn analyze(args: &[String]) -> Result<Vec<String>, String> {
     let mut step = || steps.push(began.elapsed().as_millis());
     let file = args.first().ok_or("no file")?;
     let names = std::fs::read_to_string(std::path::Path::new(file).with_file_name("names.txt")); // the recording had to wait
-    let known = names.map_or_else(|_| tables::known(until), |n| known_read(&n)); // first, before more programs end
+    let mut known = names.map_or_else(|_| tables::known(until), |n| known_read(&n)); // first, before more programs end
     step();
     let lost = [1, 2].map(|i| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(0));
     let bytes = crate::setup::read_all(file).map_err(|e| format!("{file}: {e}"))?;
     let size = bytes.len();
     step();
+    known.files = crate::closer::swapped_to(file); // or a page read from the swap file has no name
     let mut r = explain::open(&bytes, &known, lost, args.get(3).and_then(|s| s.parse().ok()))?;
     let closer = closer::fill(&mut r.r, &bytes, file);
     let closer = if closer.is_empty() { closer } else { format!(",\"closer\":{}", quote(&closer)) };
