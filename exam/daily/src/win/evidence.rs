@@ -242,7 +242,7 @@ pub fn counters_are_right() -> bool {
         }
     }
     let mut buffer = vec![0u64; 262_144];
-    println!("counters: behind our threads: {}", behind(&mut buffer));
+    println!("counters: behind our threads: {}", what_moves(&mut buffer));
     good
 }
 /// How much Windows counts for us when we write so many MB.
@@ -266,22 +266,32 @@ fn written(mb: usize, direct: bool) -> Option<(f64, i64)> {
     done.ok()?;
     b.map(|b| ((b.0 - a.0) as f64 / 1048576.0, b.1 - a.1))
 }
-/// The raw numbers behind our own threads in the full table.
-fn behind(buffer: &mut Vec<u64>) -> String {
-    let Some(_) = table(buffer, 0) else { return "no table".into() };
-    let at = |i: usize| buffer.get(i).copied().unwrap_or(0);
-    let mut p = 0; // in steps of 8 bytes: everything in the table begins at such a place
+/// Our own raw part of the full table: number of threads and everything behind them.
+fn behind(buffer: &mut Vec<u64>) -> Option<(usize, Vec<u8>)> {
+    table(buffer, 0)?;
+    let bytes: &[u8] = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast(), buffer.len() * 8) };
+    let u32_at = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let mut p = 0;
     loop {
-        let (next, threads) = (at(p) as u32 as usize / 8, (at(p) >> 32) as usize);
-        if at(p + 10) as u32 == std::process::id() {
-            let end = if next == 0 { p + 32 + threads * 18 + 40 } else { p + next };
-            return format!("{threads} threads, {} bytes; {}", (end - p) * 8, (p + 32..end.min(p + 32 + threads * 18 + 40)).map(|i| format!("{:x}", at(i))).collect::<Vec<_>>().join(" "));
+        let (next, threads) = (u32_at(p)?, u32_at(p + 4)?);
+        if u32_at(p + 0x50)? == std::process::id() as usize {
+            let from = p + 0x100 + threads * 0x50;
+            return Some((threads, bytes.get(from..if next == 0 { from + threads * 0x40 + 0x180 } else { p + next })?.to_vec()));
         }
         if next == 0 {
-            return "we are not in it".into();
+            return None;
         }
         p += next;
     }
+}
+/// Which of these numbers move when we write 48 MB?
+fn what_moves(buffer: &mut Vec<u64>) -> String {
+    let (Some(a), _, Some(b)) = (behind(buffer), written(48, true), behind(buffer)) else { return "we are not in the table".into() };
+    let at = |v: &[u8], i: usize| v.get(i..i + 8).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap_or_default()));
+    let n = a.1.len().min(b.1.len()) / 8;
+    let moved: Vec<String> = (0..n).filter(|i| at(&a.1, i * 8) != at(&b.1, i * 8)).map(|i| format!("+{:#x}: {:x} -> {:x}", i * 8, at(&a.1, i * 8), at(&b.1, i * 8))).collect();
+    let tail: Vec<String> = (n.saturating_sub(48)..n).map(|i| format!("{:x}", at(&b.1, i * 8))).collect();
+    format!("{} then {} threads, {} then {} bytes; moved: {}; the last: {}", a.0, b.0, a.1.len(), b.1.len(), moved.join(", "), tail.join(" "))
 }
 
 // ---- the table of all threads ------------------------------------------------------------
