@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Security::*;
+use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::Memory::*;
 use windows_sys::Win32::System::ProcessStatus::*;
 use windows_sys::Win32::System::Threading::*;
@@ -327,6 +328,28 @@ pub fn balloon(mb: usize) {
     sleep(u32::MAX);
 }
 
+/// The programs of the play write too, and a disk without a single byte stops the machinery that writes our log (run 52202660596).
+/// So whenever less than half is left, a little is tidied up, as Windows does it.
+fn keep_free(mb: u64) {
+    let (root, mut free, mut tidied, mut next) = (wide("C:\\"), 0u64, 0, 0);
+    loop {
+        sleep(150);
+        if unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut free, null_mut(), null_mut()) } == 0 || free >> 20 >= mb / 2 {
+            continue;
+        }
+        let Ok(f) = std::fs::OpenOptions::new().write(true).open("C:\\dayfill.bin") else { return };
+        let more = (mb << 20) - free;
+        if f.metadata().and_then(|m| f.set_len(m.len().saturating_sub(more))).is_err() {
+            return;
+        }
+        tidied += more >> 20;
+        if tidied >= next {
+            next = tidied * 2;
+            say(&format!("disk: only {} MB were left, {tidied} MB tidied up so far", free >> 20));
+        }
+    }
+}
+
 /// Makes this computer the one the person has. What cannot be undone by ending programs is undone in `new_again`.
 fn computer(life: &Life, dir: &Path) {
     let old = life.old_computer();
@@ -355,6 +378,7 @@ fn computer(life: &Life, dir: &Path) {
     let room = [0u64, 1_200, 40][usize::from(life.level("disk"))];
     if room > 0 {
         say(&format!("disk: {}", ps(&format!("$f = (Get-PSDrive C).Free; fsutil file createnew C:\\dayfill.bin ($f - {room}MB) | Out-Null; [string][int]((Get-PSDrive C).Free / 1MB) + ' MB left on C:'"))));
+        std::thread::spawn(move || keep_free(room.min(40)));
     }
     if life.level("desktop") > 0 {
         ps("$d = [Environment]::GetFolderPath('Desktop'); New-Item -Force -ItemType Directory $d | Out-Null; 1..4000 | % { [IO.File]::WriteAllText(\"$d\\day $_.txt\", 'x') }");

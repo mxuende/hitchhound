@@ -217,8 +217,8 @@ const REASONS: &[&str] = &[
 const EVERYTHING: u32 = 15;
 
 /// Windows' own answer to "who has what this thread waits for": text, and the program at the end.
-/// Windows' wait chains. Two threads that open such a session at the same moment: one of them gets none, and asking without one
-/// is a crash inside advapi32.dll (25 of 28 people, run 52169872161). So one after the other, and never without one.
+/// Windows' wait chains. Two threads that close such sessions at the same moment crash inside advapi32.dll, which cost 25 of 28
+/// people (run 52169872161, found in 52201491622). So sessions are opened and closed one after the other.
 pub struct Chains(*const core::ffi::c_void);
 static ONE_BY_ONE: Mutex<()> = Mutex::new(());
 impl Chains {
@@ -247,7 +247,7 @@ impl Drop for Chains {
     }
 }
 
-fn wait_chain(session: *const core::ffi::c_void, tid: u32) -> (String, Option<String>) {
+pub fn wait_chain(session: *const core::ffi::c_void, tid: u32) -> (String, Option<String>) {
     let mut n = WCT_MAX_NODE_COUNT;
     let mut nodes: [WAITCHAIN_NODE_INFO; WCT_MAX_NODE_COUNT as usize] = unsafe { std::mem::zeroed() };
     let mut cycle = 0;

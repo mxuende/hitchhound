@@ -1,0 +1,10 @@
+# People who once found a mistake, of our program or of this test. They are played again with people=cases.
+# One person a line, written as for "people"; after the # stands what went wrong.
+1001 # "memory ran short" while Paint was busy itself (run 52128796053)
+2003 # the virus scanner was named for a network folder that did not answer (run 52128796053)
+2008 # "the browser itself" while another program ate the memory; the truth list was wrong (run 52165632242)
+1000 # 40 MB left on the disk: no answer had any evidence; one session for wait chains too few crashed the test (52169872161)
+1008 # our own program stood in the chain of an unsure answer (run 52165632242)
+2005 # started a second time, the second copy stayed for more than 10 s (run 52128796053)
+2007 # paused and resumed: it was measured after 2.5 s, and had not begun again (run 52165632242)
+2011 # two notes without a freeze: the watcher had begun too late (run 52128796053)

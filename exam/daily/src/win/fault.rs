@@ -1,6 +1,6 @@
 //! A crash of the test itself must say where it happened. `chains` tries out, before anybody plays, whether the way we ask
 //! Windows for wait chains is safe.
-use super::evidence::Chains;
+use super::evidence::{wait_chain, Chains};
 use super::sys::*;
 use std::os::windows::process::CommandExt;
 use windows_sys::Win32::Foundation::GetLastError;
@@ -37,31 +37,38 @@ pub fn guard() {
     unsafe { SetUnhandledExceptionFilter(Some(crashed)) };
 }
 
-/// Two threads at a time, as in the watcher, open their wait chains and ask about every window, again and again, while programs
-/// come and go. Ends with 6 when that crashes. First it counts how often Windows gives none to one of two who ask at once.
-pub fn chains(seconds: u32) -> i32 {
-    let mut none = [0u32; 2];
-    for _ in 0..50 {
-        let both: Vec<_> = (0..2)
-            .map(|_| {
-                std::thread::spawn(|| unsafe {
-                    let s = OpenThreadWaitChainSession(0, None);
-                    let e = GetLastError();
-                    if !s.is_null() {
-                        CloseThreadWaitChainSession(s);
+/// What crashed 25 of 28 people: two threads ask, and then close their sessions at the same moment. In a process of its own.
+fn both_close() {
+    for round in 1..=50 {
+        let line = std::sync::Barrier::new(2);
+        std::thread::scope(|s| {
+            for _ in 0..2 {
+                s.spawn(|| unsafe {
+                    let c = OpenThreadWaitChainSession(0, None);
+                    if c.is_null() {
+                        println!("round {round}: no session, error {}", GetLastError());
                     }
-                    s.is_null().then_some(e)
-                })
-            })
-            .collect();
-        for t in both {
-            if let Ok(Some(e)) = t.join() {
-                none = [none[0] + 1, e];
+                    wait_chain(c, front().tid);
+                    line.wait();
+                    CloseThreadWaitChainSession(c);
+                });
             }
-        }
+        });
     }
-    println!("chains: opened 50 times by two at the same moment, {} of 100 got none (error {})", none[0], none[1]);
-    let end = qpc() + i64::from(seconds) * freq();
+}
+
+/// Two threads at a time, as in the watcher, open their wait chains and ask about every window, again and again, while programs
+/// come and go. Ends with 6 when that crashes.
+pub fn chains(what: &str) -> i32 {
+    if what == "both-close" {
+        both_close();
+        return 0;
+    }
+    if let Some(o) = std::env::current_exe().ok().and_then(|me| std::process::Command::new(me).args(["chains", "both-close"]).creation_flags(NORMAL).output().ok()) {
+        println!("chains: two that close at the same moment without care end with {:?}: {}", o.status.code(), String::from_utf8_lossy(&o.stdout).replace("::error::", ""));
+    }
+    let seconds = what.parse().unwrap_or(15);
+    let end = qpc() + seconds * freq();
     let mut asked = 0;
     while qpc() < end {
         let round = (qpc() + freq()).min(end);
