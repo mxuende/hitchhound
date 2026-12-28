@@ -311,6 +311,11 @@ impl Hub {
                 self.s.slept.store(slept_ms(), Relaxed);
                 Some(1)
             }
+            // An answer to write down, or our icon: that is work, and nobody else shall wait for it.
+            WM_FRESH | WM_TRAY => {
+                urgent(false);
+                None
+            }
             _ => None,
         }
     }

@@ -31,6 +31,8 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | Somebody comes back in the middle of a freeze after nobody was there for 40 s | ✅ noticed 40 of 40 times: 32 right, 8 "not sure", 0 wrong ([run](https://github.com/mxuende/hitchhound/actions/runs/52096858572)); ❌ on Windows 11 ARM with full processors 10 of 24 later left no trace; 🔧 repaired, to be repeated |
 | Programs that start slowly | 🔧 now judged and logged, no note yet |
 | Freezes in a row, two at once, very long ones | ✅ found on three Windows systems ([run](https://github.com/mxuende/hitchhound/actions/runs/52065748664)); ❌ a first freeze of 3 s stayed without an answer twice; three in a row all within 1.2 s (18 of 18 right); ❌ in a row of ten the later answers come up to 8.2 s late ([run](https://github.com/mxuende/hitchhound/actions/runs/52096817874)) |
+| Freezes of 0.3 to 0.5 s on Windows 10 and Server 2022 | ❌ can be missed, a limit: Windows reports nothing below about 0.5 s there (26 in the big test of 2026-12-28). The page and [WINDOWS.md](WINDOWS.md) say so |
+| A freeze under bursts of a program that Windows prefers (high-burst) | ⬜ one of 0.67 s was missed on Server 2022 (seed 10027), not explained |
 | A late mouse, stutter in full-screen games | ⬜ not noticed today |
 | Slow boot, slow after waking up | ⬜ 👤 |
 | Never reports a freeze that did not happen | ❌ a few in the log, none shown to the user |
