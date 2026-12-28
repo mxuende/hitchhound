@@ -160,6 +160,19 @@ const CALLS_ADD_ONS: [&str; 15] = [
 /// They ask an input method, and never sleep themselves.
 const INPUT: [&str; 2] = ["msctf.dll", "imm32.dll"];
 
+/// Why a thread that was ready could have had a processor, although it did not get one.
+enum Held {
+    No,
+    /// one did nothing
+    Idle,
+    /// all of them worked for somebody less important at the same time
+    Everywhere,
+    /// somebody less important was given one meanwhile, or had it for longer than any slice
+    Chosen,
+    /// somebody less important went on with the slice he had begun before
+    GoesOn,
+}
+
 /// The frozen thread was refused a file from `from` to `to`; proven is only the middle.
 #[derive(Clone, Copy)]
 struct Refusal {
@@ -1096,7 +1109,14 @@ impl<'a> Blame<'a> {
         self.guessing |= doubtful;
         self.guessing |= hole > 0.2 * span;
         self.guessing |= bound && others > 0.0 && !self.stays_on(th, home);
-        self.guessing |= self.held_back(th, before, after, home, a, b);
+        // (each reason has its own line here too: which of them real Windows gives is not known yet)
+        match self.held_back(th, before, after, home, a, b) {
+            Held::No => {}
+            Held::Idle => self.guessing |= true,
+            Held::Everywhere => self.guessing |= true,
+            Held::Chosen => self.guessing |= true,
+            Held::GoesOn => self.guessing |= true,
+        }
         if sum > 0.0 {
             for u in users {
                 let ns = explained * u.ns / sum;
@@ -1126,17 +1146,24 @@ impl<'a> Blame<'a> {
     /// `th` was ready from `a` to `b` and did not run. Was there a processor it could have had, for a good part of that time:
     /// one that did nothing, or worked for somebody less important? Then nobody next door robbed it. The system held it back:
     /// a ration of processor time, for instance.
-    fn held_back(&self, th: Th, before: Option<Run>, after: Option<Run>, home: usize, a: Ns, b: Ns) -> bool {
+    /// The weakest sign is somebody less important who was in the middle of his slice next door: Windows is said to compare a
+    /// thread that gets ready only with the one on its usual processor, and a slice takes up to 188 ms on a server.
+    fn held_back(&self, th: Th, before: Option<Run>, after: Option<Run>, home: usize, a: Ns, b: Ns) -> Held {
+        const SLICE: Ns = 200 * MS;
         let ix = self.ix;
         if len(a, b) < 5e6 {
-            return false;
+            return Held::No;
         }
         // Windows lends importance to whoever has waited for long, and takes it back later: the lower one counts
         let of = |r: Option<Run>| r.map_or(NO_PRIO, |r| r.prio);
         let prio = if ix.less_important(of(before), of(after)) || of(after) == NO_PRIO { of(before) } else { of(after) };
-        let free = |c: usize| {
+        // when it was not to be had, if `low` says which of the less important ones are no excuse either
+        let taken = |c: usize, low: &dyn Fn(&Run) -> bool| {
             let mut taken: Vec<(Ns, Ns)> = ix.driver_on(c, a, b).map(|d| (d.0, d.1)).collect();
-            taken.extend(ix.on_cpu(c, a, b).filter(|r| ix.sort(r.th) != Sort::Idle && r.th != th && !ix.less_important(r.prio, prio)).map(|r| (r.a.max(a), r.b.min(b))));
+            taken.extend(ix.on_cpu(c, a, b).filter(|r| ix.sort(r.th) != Sort::Idle && r.th != th && (!ix.less_important(r.prio, prio) || !low(r))).map(|r| (r.a.max(a), r.b.min(b))));
+            taken
+        };
+        let gaps = |mut taken: Vec<(Ns, Ns)>| {
             taken.sort_unstable();
             let (mut gaps, mut at) = (vec![], a);
             for (x, y) in taken {
@@ -1160,7 +1187,19 @@ impl<'a> Blame<'a> {
             all
         };
         let much = 0.2 * len(a, b);
-        sum(free(home)) > much || !self.stays_on(th, home) && sum((0..ix.cpus.len()).flat_map(free).collect()) > much
+        let cpus = if self.stays_on(th, home) { home..home + 1 } else { 0..ix.cpus.len() };
+        let any = |low: &dyn Fn(&Run) -> bool| sum(cpus.clone().flat_map(|c| gaps(taken(c, low))).collect()) > much;
+        if any(&|_| false) {
+            Held::Idle
+        } else if sum(gaps(cpus.clone().flat_map(|c| taken(c, &|_| true)).collect())) > much {
+            Held::Everywhere
+        } else if any(&|r| r.a > a || r.b.min(b).saturating_sub(a) > SLICE) {
+            Held::Chosen
+        } else if any(&|_| true) {
+            Held::GoesOn
+        } else {
+            Held::No
+        }
     }
 
     /// Has `th` always run on this one processor, although it changed places often enough to notice?
@@ -2459,6 +2498,20 @@ impl<'a> Blame<'a> {
         }
         let half = g0 + tw.saturating_sub(g0) / 2;
         self.finished(&ix.threads[th as usize].ios, g0, tw, 2 * MS).is_some_and(|io| ix.ios[io as usize].a <= half)
+    }
+
+    /// For the notes, unless plenty was free: is memory short, and who took it?
+    pub fn about_memory(&self) -> Option<String> {
+        let short = match self.short() {
+            Some(false) => return None,
+            Some(true) => "short",
+            None => "tight or not known",
+        };
+        let mb = |bytes: u64| bytes >> 20;
+        let free = self.ix.trace.free.map_or(String::new(), |f| format!(", {} of {} MB free", mb(f.0), mb(f.1)));
+        let who = self.grower.map_or(String::new(), |p| format!(", taken by {}", self.ix.programs[p as usize].name));
+        let waited = if self.no_page { ", a program had to wait for a page" } else { "" };
+        (self.ix.trace.free.is_some() || self.no_page).then(|| format!("memory {short}{waited}{free}{who}"))
     }
 
     /// Was memory short during the stall? `None`: nobody looked, or it is neither clearly short nor clearly plenty.
