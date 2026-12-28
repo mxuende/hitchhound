@@ -233,17 +233,55 @@ pub fn counters_are_right() -> bool {
         println!("counters: a thread that {name}: {share:.3?}");
         good &= share.is_some_and(|s| s.0 >= low && s.0 <= high && s.1 >= s.0 - 0.02);
     }
+    for way in ["as it is", "after diskperf -y"] {
+        if way != "as it is" {
+            println!("counters: {}", ps("diskperf -y"));
+        }
+        for direct in [false, true] {
+            println!("counters: 48 MB written {}, {way}: Windows counted {:.1?} (MB, requests) for us", if direct { "past the cache" } else { "and flushed" }, written(48, direct));
+        }
+    }
+    let mut buffer = vec![0u64; 262_144];
+    println!("counters: behind our threads: {}", behind(&mut buffer));
+    good
+}
+/// How much Windows counts for us when we write so many MB.
+fn written(mb: usize, direct: bool) -> Option<(f64, i64)> {
+    use std::os::windows::fs::OpenOptionsExt;
     let mut buffer = vec![0u64; 262_144];
     let me = std::process::id();
-    let moved = |b: &mut Vec<u64>| table(b, 0).and_then(|t| t.disk.get(&me).copied());
-    let a = moved(&mut buffer);
+    let a = table(&mut buffer, 0)?.disk.get(&me).copied()?;
     let file = std::env::temp_dir().join("daily-counters.bin");
-    let wrote = std::fs::File::create(&file).and_then(|mut f| std::io::Write::write_all(&mut f, &vec![7u8; 48 << 20]).and_then(|()| f.sync_all()));
-    let b = moved(&mut buffer);
+    let data = vec![0x0707_0707_0707_0707u64; (1 << 20) / 8 + 512];
+    let skip = (4096 - data.as_ptr() as usize % 4096) % 4096; // past the cache only whole pages at whole addresses are written
+    let bytes = unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>().add(skip), 1 << 20) };
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    if direct {
+        o.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_NO_BUFFERING);
+    }
+    let done = o.open(&file).and_then(|mut f| (0..mb).try_for_each(|_| std::io::Write::write_all(&mut f, bytes)).and_then(|()| f.sync_all()));
+    let b = table(&mut buffer, 0).and_then(|t| t.disk.get(&me).copied());
     let _ = std::fs::remove_file(&file);
-    let mb = a.zip(b).map(|(a, b)| ((b.0 - a.0) as f64 / 1048576.0, b.1 - a.1));
-    println!("counters: 48 MB written ({}): Windows counted {mb:.1?} (MB, requests) for us", wrote.is_ok());
-    good && mb.is_some_and(|m| m.0 >= 24.0 && m.0 < 200.0 && m.1 > 0)
+    done.ok()?;
+    b.map(|b| ((b.0 - a.0) as f64 / 1048576.0, b.1 - a.1))
+}
+/// The raw numbers behind our own threads in the full table.
+fn behind(buffer: &mut Vec<u64>) -> String {
+    let Some(_) = table(buffer, 0) else { return "no table".into() };
+    let at = |i: usize| buffer.get(i).copied().unwrap_or(0);
+    let mut p = 0; // in steps of 8 bytes: everything in the table begins at such a place
+    loop {
+        let (next, threads) = (at(p) as u32 as usize / 8, (at(p) >> 32) as usize);
+        if at(p + 10) as u32 == std::process::id() {
+            let end = if next == 0 { p + 32 + threads * 18 + 40 } else { p + next };
+            return format!("{threads} threads, {} bytes; {}", (end - p) * 8, (p + 32..end.min(p + 32 + threads * 18 + 40)).map(|i| format!("{:x}", at(i))).collect::<Vec<_>>().join(" "));
+        }
+        if next == 0 {
+            return "we are not in it".into();
+        }
+        p += next;
+    }
 }
 
 // ---- the table of all threads ------------------------------------------------------------

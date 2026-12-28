@@ -77,7 +77,7 @@ jobs:
           cargo build --release --locked --manifest-path exam/daily/Cargo.toml 2>&1 | tail -3
           mkdir -p play && cp target/release/lagcam.exe exam/daily/target/release/daily.exe play/
           git log -1 --format='version %h of %ci' | tee play/version.txt; ls -l play
-      - name: Is the way we ask Windows for wait chains safe?
+      - name: Do the watcher's own signs say what is known, and is asking safe?
         timeout-minutes: 3
         run: ./play/daily.exe chains
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
