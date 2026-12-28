@@ -310,7 +310,7 @@ fn real_pieces() {
         ("a foreign file in System32 sleeps", r"C:\Windows\System32\hhplant.ime"),
         ("hook.dll, brought in by another program, sleeps", r"C:\planted\hook.dll"),
     ];
-    let mut facts = |f: &str| Facts { by_windows: f.starts_with(r"C:\Windows\") && !f.ends_with(".ime"), company: String::new() };
+    let mut facts = |f: &str| Some(Facts { by_windows: f.starts_with(r"C:\Windows\") && !f.ends_with(".ime"), company: String::new() });
     let (mut pieces, mut damaged) = (0, 0);
     for text in [include_str!("pieces/x64.txt"), include_str!("pieces/arm64.txt")] {
         for piece in text.split("P\t").skip(1) {

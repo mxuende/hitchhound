@@ -13,7 +13,7 @@ use std::mem::{size_of, zeroed};
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::ptr::{null, null_mut};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{FILETIME, HANDLE, INVALID_HANDLE_VALUE};
@@ -23,6 +23,7 @@ use windows_sys::Win32::System::Diagnostics::Etw::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::ProcessStatus::{K32GetMappedFileNameW, K32GetProcessImageFileNameW};
 use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 use windows_sys::Win32::UI::Shell::CSIDL_WINDOWS;
 
 /// Every stack costs 0.02 to 0.05 ms. With so many a second that would be felt, so we do not even begin. For four processors;
@@ -606,8 +607,8 @@ fn holders(path: &str) -> Vec<Pid> {
 /// Which programs have this file open, or its code in their memory? Opening it only to ask is never refused and stands in
 /// nobody's way.
 fn users(path: &str) -> Option<Vec<Pid>> {
-    if path.starts_with('\\') {
-        return None; // not on a disk of this computer
+    if drive(path) != DRIVE_FIXED {
+        return None; // nothing is ever asked on a drive that may not answer
     }
     let mut ids = vec![0usize; 4096];
     unsafe {
@@ -632,8 +633,9 @@ fn beside(etl: &str) -> String {
 }
 
 /// Puts what a closer look has seen into the recording `r`, read from `bytes`. Does nothing if there was none.
-/// Says for the log what was done.
+/// Says for the log what was done, and how long it took.
 pub fn fill(r: &mut Recording, bytes: &[u8], etl: &str) -> String {
+    let began = Instant::now();
     let Ok(text) = std::fs::read_to_string(beside(etl)) else { return String::new() };
     let mut notes = String::new();
     let mut programs: Vec<(Inside, &str)> = vec![];
@@ -663,17 +665,82 @@ pub fn fill(r: &mut Recording, bytes: &[u8], etl: &str) -> String {
         }
     }
     let windows = crate::setup::folder(CSIDL_WINDOWS);
+    let (mut left, mut unknown) = (ASKING, 0);
     for (mut inside, exe) in programs.into_iter().filter(|p| !p.0.loaded.is_empty()) {
         inside.calls = calls(&inside.loaded);
-        let mut others = Others::new(&inside, exe, &windows);
-        let part_of = &mut |f: &str| match whose(f, exe, &windows, &mut facts) {
-            Some(PartOf::Others) if others.may_pass_on(f) => Some(PartOf::Everywhere),
-            p => p,
+        let files = asker(inside.clone(), exe.into(), windows.clone());
+        let mut said = String::new();
+        let part_of = &mut |f: &str| {
+            let mut needed = false;
+            let known = whose(f, exe, &windows, &mut |_| {
+                needed = true;
+                None
+            });
+            if !needed {
+                return known; // the paths say enough
+            }
+            let answer = files.ask(f, &mut left);
+            unknown += answer.is_none() as u32;
+            let (part_of, note) = answer?;
+            said += &note;
+            part_of
         };
         let n = r.add_stacks(bytes, &inside, part_of).unwrap_or(0);
-        notes += &format!("{n} stacks of {}. {}{}", inside.pid, others.notes, last_wait(&r.trace, r.thread_at(inside.tid, u64::MAX)));
+        notes += &format!("{n} stacks of {}. {said}{}", inside.pid, last_wait(&r.trace, r.thread_at(inside.tid, u64::MAX)));
     }
-    notes
+    notes + &format!("fill {} ms, asking {} ms, {unknown} files not known. ", began.elapsed().as_millis(), (ASKING - left).as_millis())
+}
+
+/// So long may all questions about files take together. On a full disk each one waits in the queue: 105 seconds were
+/// measured. Whose file it is stays unknown then, and nobody is blamed because of it.
+const ASKING: Duration = Duration::from_millis(700);
+/// Whose file it is, and what the log should know.
+type Answer = (Option<PartOf>, String);
+
+/// Somebody who answers questions about files on a thread of its own: nobody can end a question to a disk, but we can stop
+/// waiting for it.
+struct Asker<T> {
+    questions: mpsc::Sender<String>,
+    answers: mpsc::Receiver<T>,
+}
+
+impl<T: Send + 'static> Asker<T> {
+    fn new(work: impl FnOnce(mpsc::Receiver<String>, mpsc::Sender<T>) + Send + 'static) -> Asker<T> {
+        let ((questions, q), (a, answers)) = (mpsc::channel(), mpsc::channel());
+        std::thread::spawn(move || work(q, a));
+        Asker { questions, answers }
+    }
+
+    /// Nothing if the answer does not come in the time that is `left`. Then nothing is left, and nobody is asked again: the
+    /// late answer would be taken for that of the next file.
+    fn ask(&self, file: &str, left: &mut Duration) -> Option<T> {
+        let began = Instant::now();
+        let answer = (!left.is_zero() && self.questions.send(file.into()).is_ok()).then(|| self.answers.recv_timeout(*left).ok()).flatten();
+        *left = if answer.is_some() { left.saturating_sub(began.elapsed()) } else { Duration::ZERO };
+        answer
+    }
+}
+
+/// Answers whose file it is.
+fn asker(inside: Inside, exe: String, windows: String) -> Asker<Answer> {
+    Asker::new(move |questions, answers| {
+        let mut others = Others::new(&inside, &exe, &windows);
+        for f in questions {
+            let part_of = match whose(&f, &exe, &windows, &mut facts) {
+                Some(PartOf::Others) if others.may_pass_on(&f) => Some(PartOf::Everywhere),
+                p => p,
+            };
+            if answers.send((part_of, std::mem::take(&mut others.notes))).is_err() {
+                break; // nobody waits any more
+            }
+        }
+    })
+}
+
+/// What kind of disk a file is on; 0 without a letter. The disk itself is not touched.
+fn drive(file: &str) -> u32 {
+    let root = file.get(..3).filter(|r| r.ends_with(":\\"));
+    root.map_or(0, |r| unsafe { GetDriveTypeW(wide(r).as_ptr()) })
 }
 
 /// The last long wait of this thread and whose code it was in, for the log.
@@ -864,14 +931,17 @@ fn calls(loaded: &[Loaded]) -> Vec<(u64, String)> {
     all
 }
 
-/// Files of Windows belong to its installer; a file that somebody else put beside them does not.
-fn facts(file: &str) -> Facts {
+/// Files of Windows belong to its installer; a file that somebody else put beside them does not. Nothing if we cannot look.
+fn facts(file: &str) -> Option<Facts> {
+    if drive(file) != DRIVE_FIXED {
+        return None; // the computer behind it may not answer
+    }
     let mut b = [0u8; 512];
     let ok = unsafe { GetFileSecurityW(wide(file).as_ptr(), OWNER_SECURITY_INFORMATION, b.as_mut_ptr() as *mut c_void, 512, &mut 0) } != 0;
     let at = u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as usize;
     // S-1-5-80-956008885-...: the service "TrustedInstaller"
     let sid = [&[1u8, 6, 0, 0, 0, 0, 0, 5][..], &80u32.to_le_bytes(), &956_008_885u32.to_le_bytes()].concat();
-    Facts { by_windows: ok && b.get(at..at + 16) == Some(&sid[..]), company: company(file).unwrap_or_default() }
+    ok.then(|| Facts { by_windows: b.get(at..at + 16) == Some(&sid[..]), company: company(file).unwrap_or_default() })
 }
 
 fn company(file: &str) -> Option<String> {
@@ -890,5 +960,38 @@ fn company(file: &str) -> Option<String> {
         let (l, _) = ask("\\VarFileInfo\\Translation").filter(|x| x.1 >= 4)?;
         let (text, n) = ask(&format!("\\StringFileInfo\\{:04x}{:04x}\\CompanyName", l.read_unaligned(), l.add(1).read_unaligned()))?;
         Some(String::from_utf16_lossy(std::slice::from_raw_parts(text, n)).trim_end_matches('\0').to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_disk_that_does_not_answer_is_left_alone() {
+        let files = Asker::new(|questions, answers| {
+            for f in questions {
+                std::thread::sleep(Duration::from_millis(if f == "slow" { 400 } else { 0 }));
+                let _ = answers.send(f);
+            }
+        });
+        let (mut left, began) = (Duration::from_millis(200), Instant::now());
+        assert_eq!(files.ask("a", &mut left).as_deref(), Some("a"));
+        assert!(!left.is_zero());
+        assert_eq!(files.ask("slow", &mut left), None);
+        assert!(began.elapsed() < Duration::from_millis(390), "waited for it: {:?}", began.elapsed());
+        // The answer about "slow" is there by now. It must not be taken for that about "b".
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(files.ask("b", &mut left), None);
+    }
+
+    #[test]
+    fn files_on_other_computers_are_not_touched() {
+        let ours = std::env::current_exe().unwrap();
+        assert_eq!(drive(ours.to_str().unwrap()), DRIVE_FIXED);
+        for f in [r"\\192.0.2.1\share\x.dll", r"\Device\Mup\server\share\x.dll", "", "C", "C:", "é:\\x"] {
+            assert_eq!(drive(f), 0, "{f}");
+            assert_eq!((facts(f), users(f)), (None, None), "{f}");
+        }
     }
 }

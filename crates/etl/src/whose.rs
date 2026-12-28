@@ -53,7 +53,7 @@ fn trunk(a: &str, b: &str) -> String {
 
 /// Have two programs nothing to do with each other? If the same file of a third one is loaded in both, somebody puts it
 /// into every program. Doubtful = yes. The makers are asked only if the paths do not say enough.
-pub fn strangers(a: &str, b: &str, windows: &str, facts: &mut dyn FnMut(&str) -> Facts) -> bool {
+pub fn strangers(a: &str, b: &str, windows: &str, facts: &mut dyn FnMut(&str) -> Option<Facts>) -> bool {
     let [x, y, w] = [a, b, windows].map(str::to_lowercase);
     if x == y {
         return false;
@@ -61,15 +61,15 @@ pub fn strangers(a: &str, b: &str, windows: &str, facts: &mut dyn FnMut(&str) ->
     let trunk = trunk(folder(&x), folder(&y));
     if below(&x, &w) || below(&y, &w) || shared_by_many(&trunk) || heap(&trunk) {
         // Windows consists of many programs, and Microsoft makes many that have nothing in common.
-        let [x, y] = [a, b].map(|p| facts(p).company.trim().to_lowercase());
+        let [x, y] = [a, b].map(|p| facts(p).map_or(String::new(), |f| f.company.trim().to_lowercase()));
         return x.is_empty() || x != y || x.starts_with("microsoft");
     }
     false
 }
 
 /// `file` is loaded in the program `exe`; `windows` is Windows' folder. Whole paths with drive letters.
-/// `None`: not certain. `facts` is asked only if the paths do not say enough.
-pub fn whose(file: &str, exe: &str, windows: &str, facts: &mut dyn FnMut(&str) -> Facts) -> Option<PartOf> {
+/// `None`: not certain. `facts` is asked only if the paths do not say enough; if it does not know, nobody is certain.
+pub fn whose(file: &str, exe: &str, windows: &str, facts: &mut dyn FnMut(&str) -> Option<Facts>) -> Option<PartOf> {
     let [f, e, w] = [file, exe, windows].map(str::to_lowercase);
     let drive = |p: &str| p.as_bytes().get(1..3) == Some(b":\\");
     if !drive(&f) || !drive(&e) || !drive(&w) {
@@ -92,7 +92,7 @@ pub fn whose(file: &str, exe: &str, windows: &str, facts: &mut dyn FnMut(&str) -
     if below(&f, &w) && DRAWING.iter().any(|d| name.starts_with(d)) {
         return None;
     }
-    let about = facts(file);
+    let about = facts(file)?;
     if about.by_windows {
         return Some(PartOf::Windows);
     }
@@ -117,7 +117,7 @@ pub fn whose(file: &str, exe: &str, windows: &str, facts: &mut dyn FnMut(&str) -
     if packages || of_a_language || RUNTIMES.iter().any(|r| name.starts_with(r)) {
         return None;
     }
-    if !below(&e, &w) && !company.is_empty() && (microsoft || company == facts(exe).company.trim().to_lowercase()) {
+    if !below(&e, &w) && !company.is_empty() && (microsoft || company == facts(exe)?.company.trim().to_lowercase()) {
         return None; // the same maker, or a library of Microsoft's that anybody may use
     }
     Some(PartOf::Others)
@@ -130,14 +130,14 @@ mod tests {
 
     #[test]
     fn programs_that_have_nothing_in_common() {
-        let mut facts = |f: &str| Facts {
+        let mut facts = |f: &str| (!f.contains("unread")).then(|| Facts {
             by_windows: false,
             company: [("WINWORD.EXE", "Microsoft Corporation"), ("Teams.exe", "Microsoft Corporation"), ("notepad.exe", "Microsoft Corporation"), ("explorer.exe", "Microsoft Corporation")]
                 .into_iter()
                 .chain([("Acrobat.exe", "Adobe Systems"), ("Photoshop.exe", "adobe systems ")])
                 .find(|m| f.ends_with(m.0))
                 .map_or(String::new(), |m| m.1.into()),
-        };
+        });
         let office = r"C:\Program Files\Microsoft Office\root\Office16\";
         for (a, b, right) in [
             (r"C:\Tool\tool.exe", r"c:\tool\TOOL.exe", false),
@@ -153,6 +153,7 @@ mod tests {
             (r"C:\Windows\System32\notepad.exe", r"C:\Windows\System32\notepad.exe", false),
             (r"C:\Users\Ann\Downloads\a.exe", r"C:\Users\Ann\Downloads\b.exe", true),
             (r"\Device\Mup\server\a.exe", r"C:\Tool\tool.exe", true),
+            (r"C:\Program Files\Adobe\Acrobat\Acrobat.exe", r"C:\Users\Ann\unread.exe", true),
         ] {
             assert_eq!(strangers(a, b, r"C:\Windows", &mut facts), right, "{a} {b}");
             assert_eq!(strangers(b, a, r"C:\Windows", &mut facts), right, "{b} {a}");
@@ -172,10 +173,10 @@ mod tests {
             ("7-zip.dll", "Igor Pavlov"),
             ("mscorlib.ni.dll", "Microsoft Corporation"),
         ];
-        let mut facts = |f: &str| Facts {
+        let mut facts = |f: &str| (!f.contains("unread")).then(|| Facts {
             by_windows: by_windows.contains(&f),
             company: makers.iter().find(|m| f.ends_with(&format!("\\{}", m.0))).map_or(String::new(), |m| m.1.into()),
-        };
+        });
         let editor = r"D:\Tools\Editor\editor.exe";
         let explorer = r"C:\Windows\explorer.exe";
         let word = r"C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE";
@@ -219,6 +220,11 @@ mod tests {
             (r"C:\Users\Ann\Downloads\help.dll", r"C:\Users\Ann\Downloads\tool.exe", Some(TheProgram)),
             (r"C:\Users\Ann\Downloads\other\help.dll", r"C:\Users\Ann\Downloads\tool.exe", None),
             (r"C:\Program Files\Keys\hook.dll", r"C:\tool.exe", Some(Others)),
+            // nobody could look at the file, or at the program
+            (r"C:\Windows\System32\unread.dll", editor, None),
+            (r"C:\Program Files\Keys\unread.dll", editor, None),
+            (r"C:\Program Files\7-Zip\7-zip.dll", r"D:\unread\tool.exe", None),
+            (r"D:\unread\x.dll", r"D:\unread\tool.exe", Some(TheProgram)),
             // no letters
             (r"\Device\Mup\server\share\x.dll", editor, None),
             (r"C:\Program Files\Keys\hook.dll", r"\Device\Mup\server\share\tool.exe", None),
