@@ -322,6 +322,8 @@ mod windows {
                 unsafe { CloseHandle(h) };
             }
             18 => dll("wrapper", 1, sleeps),
+            // This address belongs to nobody. Windows gives up after about 21 seconds. A new one each time, or it remembers.
+            19 => drop(std::fs::File::open(format!(r"\\192.0.2.{}\folder\file.txt", 20 + std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_secs() % 200)))),
             _ => {}
         }
     }
@@ -491,6 +493,7 @@ mod windows {
         Inside,
         AddOn(&'static str),
         Program(&'static [&'static str]),
+        Network,
     }
     use Truth::*;
     const HOLDER: &str = "holder.exe";
@@ -526,6 +529,7 @@ mod windows {
         ("saves without end, a reader disturbs nobody", 12, Inside, Has(&[(READER, 7)])),
         ("wants to read, somebody has the file", 13, Program(&[HOLDER]), Has(&[(HOLDER, 0)])),
         ("wants to read, has the file itself", 14, Inside, Nothing),
+        ("a file on a computer that does not answer", 19, Network, Nothing),
         ("an add-on sleeps, very many switches", 0, AddOn("sleeper.dll"), Switches),
         ("the program sleeps, very many switches", 15, Inside, Switches),
         (".NET sleeps", 100, Inside, Nothing),
@@ -564,6 +568,7 @@ mod windows {
             ("add_on", AddOn(n)) if is(n) => 0,
             ("program", Program(n)) if n.iter().any(|n| is(n)) => 0,
             ("itself", Inside) => 0,
+            ("network", Network) => 0,
             ("itself", _) => 1,
             _ => 4,
         }
@@ -669,7 +674,7 @@ mod windows {
                 if beside != Hook {
                     unsafe { PostMessageW(app.window, 0x8001, case, long as isize) };
                 }
-                let l = app.p.line(20);
+                let l = app.p.line(40);
                 drop(noise);
                 if hook != 0 {
                     unsafe { UnhookWindowsHookEx(hook) };

@@ -29,9 +29,12 @@ use windows_sys::Win32::UI::Shell::CSIDL_WINDOWS;
 /// more of them share the cost.
 const TOO_BUSY: u64 = 20_000;
 /// So many stacks at most (0.4 KB each): the ring must still hold the beginning of the freeze.
-const MOST: u64 = 15_000;
+const MOST: u64 = 20_000;
+/// After this time we save: only the stacks that help, and seldom a look at the files. A folder on a computer that does not
+/// answer keeps a program for 20 seconds in one single wait, and only the end of the wait tells what it was.
+const LONG: Duration = Duration::from_secs(5);
 /// Whatever happens, after this time everything is off.
-const LONGEST: Duration = Duration::from_secs(5);
+const LONGEST: Duration = Duration::from_secs(60);
 /// The recording of opened files ends when it is this large.
 const FILES_MB: u32 = 32;
 /// How often we look whether it is getting too much, and at the refused files. The recording of these is read from the start
@@ -425,7 +428,7 @@ fn stacks(s: &Shared, pid: Pid, tid: Tid, began: Instant) -> Result<(), String> 
         if let Some(before) = seen.len().checked_sub(5).map(|i| seen[i]) {
             let needed = now.needed(&before);
             let too_much = now.too_much(&before, want);
-            if (too_much || want != Want::Both) && needed != want && changes < 3 && !now.too_much(&before, needed) {
+            if (too_much || want != Want::Both || began.elapsed() > LONG) && needed != want && changes < 3 && !now.too_much(&before, needed) {
                 (want, changes, seen) = (needed, changes + 1, vec![]);
                 on.only(want);
                 s.note(began, if want == Want::Waits { "only of waits" } else { "only of computing" });
@@ -576,6 +579,9 @@ fn files(s: &Shared, pid: Pid, tid: Tid, began: Instant) -> Result<(), String> {
             held.answer(f, &holders(&with_letter(f, &letters)), qpc());
         }
         step = (start.elapsed() * 9).clamp(FILES_STEP, FILES_STEP * 10);
+        if began.elapsed() > LONG {
+            step = (step * 5).max(FILES_STEP * 10);
+        }
     }
     drop(opens); // or the folder cannot go
     drop(folder);
