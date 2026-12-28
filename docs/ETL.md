@@ -93,6 +93,12 @@ Things to know when using the trace:
 - Windows gives the number of an ended thread or program to a new one. In the trace the newest owner keeps it, earlier
   ones get numbers from 0x8000_0001 on. The border is the start event in the file; what the caller knows from
   elsewhere (`Known`) never overrules the file. `Recording::thread_at(number, time)` gives the number in the trace.
+- `started` = when a program was started. A start in the recording counts first. 0 ("it was there before") is said only
+  if the program is in the list at the beginning, or if nothing at all is missing and no start was seen. In a ring that has
+  gone round, everything from before `whole_from` is left out, because the number may have a new owner since. Windows
+  still knows the start of programs that live (`Known::born`): measured against the start events of 120 programs on Server
+  2022, Server 2025 and Windows 11 on ARM it is 0.3 to 14.8 ms too early, never too late, and does not move when
+  somebody sets the clock (run 52241820298). The reader counts it as up to 20 ms too early. What nobody knows is missing.
 - `lost` = what Windows says it lost + damaged places + events that were too short + switches whose old thread is not
   the one that was running (then something before them is missing) + gaps in the running numbers of the buffers.
   One sort of gap is no loss: when a ring has gone round, the oldest buffers are gone, while a quiet processor may still
@@ -117,7 +123,12 @@ Things to know when using the trace:
 | reason 4, 11 (delay) | `Sleep` |
 | reason 2, 9, 39 (page in) | `PageIn` |
 | reason 0, 7 (executive) | `Io` if one of the thread's own disk requests ended during the wait or is still open, otherwise `Object` |
-| reason 6, 13-17, 20, 21, 25-29, 34-37, 40-42 (request, queue, message, lock, ...) | `Object` |
+| reason 15, 16 (a queue, a message from whoever asks) | `Queue`: waits for work |
+| reason 17 (the answer to a message) | `Reply` |
+| reason 13 (a message of its windows, the answer of another window) | `Window` |
+| reason 27, 28, 34 (resource, push lock, fast mutex) | `Lock` |
+| reason 8 (free page), but only if a program waits, not a thread of System | `NoMemory` |
+| reason 6, 14, 20, 21, 25, 26, 29, 35-37, 40-42 (request, keyed event, mutex, ...) | `Object` |
 | the rest | `Unknown` |
 
 The numbers are Microsoft's KTHREAD_STATE and KWAIT_REASON. This is only the first guess; how the wait ended can
@@ -127,6 +138,19 @@ correct it:
   becomes `Object`.
 - A wait for a timer object is a `Sleep` too. Rust's `thread::sleep` works that way.
 - A wait that ended with the thread's own disk request is `Io`, whatever its reason was.
+- A `Queue`, `Reply` or `Window` whose time limit ran out stays what it is: whoever asked somebody did not want to sleep.
+
+What the reasons are worth was counted on Server 2022 and Server 2025 (`examples/reasons.rs`, workflow `waits`, job
+`reasons`, run 52239840279; 20 situations of 4 seconds on each, the one without memory 30 seconds):
+
+| reason | when it appears | who ends it |
+|---|---|---|
+| 8, free page | on a healthy computer all the time, but only in resting threads of System (38 of 38 situations). In programs 0 times there, and 679 and 1150 times while another thread of the program ate all memory | System, other threads, the clock |
+| 1, free page | never | |
+| 24, processor ration | never as a wait. A program that may use 10% of the computer (hard limit) is *ready* and gets no processor for up to 376 ms at a time, 2.4 of 4 seconds, while others are free. With a weight instead of a limit it is not held back while a processor is free | |
+| 27, 28, 34, locks of Windows' core | 524 000 of 526 000 while eight threads work with the same files (two machines). On a healthy computer up to 5000 in 4 seconds, together less than 0.3 s, the longest 63 ms | a thread, in all but 5 of about 524 000 waits; never the clock |
+| 29, 35 | never | |
+| 13, window | `SendMessage` to a window of another program, `GetMessage` | a thread, 505 of 505 |
 
 ### Who ended the wait
 
@@ -138,7 +162,7 @@ processor recorded since its last switch or the end of its last routine:
 |---|---|
 | the timer that this thread had set for its own wait ran out | `Timer`: a time limit was reached, and what the thread waited for had not come |
 | a timer object ran out, and no driver routine was running | `Timer`, and the wait is a `Sleep` |
-| within 0.1 ms, data arrived for the program of the thread | `Driver("tcpip.sys")`: the network |
+| within 0.1 ms, data from another computer arrived for the program of the thread, or its connection was accepted, *and* Windows raised the priority of the woken thread by two | `Network` |
 | within 0.1 ms, a disk request of that program ended | `Driver("disk.sys")`: the disk |
 | a deferred routine of a driver was running (it is recorded when it ends, so the reader looks back) | `Driver(its file)` |
 | a timer routine of Windows' core was running | `Timer` |
@@ -146,6 +170,24 @@ processor recorded since its last switch or the end of its last routine:
 
 The network and disk signs also count when a thread of the System process woke the program: some Windows versions
 deliver network data that way.
+
+The second half of the network sign was added when we looked for a program that loads something without pause while
+another of its threads waits for something else. Data that arrived was then no proof: 31 of 4048 sleeps and time
+limits ended by chance within 0.1 ms after data, in the same routine, and were called the network (24 in run 52238699304,
+7 in run 52239840279). Windows itself knows
+better: it raises the woken thread by 2 if a network driver has finished its request, by 1 after a disk, by 0 if the clock
+ended the wait (run 52239840279, both servers):
+
+| the thread waited for | waits | raised by | called the network, before / now |
+|---|---|---|---|
+| a server far away, in the same or another program that loads | 466 answers with data | 2, all of them | 466 / 466 |
+| the disk, while data arrives | 62 844 | 1, all but 6 (those: by a thread) | 0 / 0 |
+| a lock, while data arrives | 3 030 | 1 | 0 / 0 |
+| the clock (a sleep, a time limit), while data arrives | 2 694 | 0 | 7 / 0 |
+| the window of another program, while data arrives | 229 | 2, by a thread | 0 / 0 |
+
+With the new rule all 780 planted answers from the network are still found, and none of 4944 other waits is called the
+network (run 52242289117, six machines). What a program sends to another one on the same computer is never the network.
 
 Nothing is concluded from the absence of a sign. An earlier version did ("no routine, so it was the clock") and was
 wrong for 15 of 20 answers from the network.
@@ -303,7 +345,7 @@ scanners.
 
 ## The closer look, as it is built in
 
-`crates/win/src/closer.rs`. When the window in front has not answered for 300 ms, a thread of our own does both
+`crates/win/src/closer.rs`. When the window in front has not answered for 250 ms, a thread of our own does both
 experiments from above at once:
 
 1. a small recording of file events only starts (32 MB at most),
@@ -313,8 +355,11 @@ experiments from above at once:
 Nothing waits for it: starting it takes the caller 0.2 ms, ending it 0.03 ms. When the freeze is over, the verdict waits
 up to 300 ms for what is still under way, usually 0.5 ms. We never pause a thread of another program, and never look at our own.
 
-**Limits.** No stacks above 20 000 a second, off after 15 000 stacks, off after 5 seconds. On a computer
-that switches without end it tries for about 0.3 seconds and then leaves it.
+**Limits.** No stacks above 20 000 a second on four processors (more if there are more), off after 20 000 stacks, off
+after 60 seconds. If it gets too much, or after 5 seconds, only one sort is recorded: the switches if the frozen thread waits,
+the samples if it computes. Windows cannot write stacks for one thread only. On a computer that switches without end it tries
+for about 0.3 seconds and then leaves it. The recording of refused files is read every 100 ms, and more seldom if
+reading it takes long.
 
 **Nothing stays behind.** A recording belongs to Windows, not to the program that started it. So a second small process
 of ours (1.1 to 1.5 MB, asleep, never woken up in 10 seconds of watching) waits until the first one is gone, ends the
@@ -325,7 +370,19 @@ temporary folder within 1 second (the folder was checked 40 times).
 **What the reader makes of it** (`add_stacks`, `refusals`): every address becomes a file, and every file belongs to
 the program, to Windows or to others. What is not clear cuts the stack off at that place: runtimes (.NET, Java, Python and so on),
 graphics drivers, other products of the same maker, files without a known owner. A stack counts as whole only if it reaches the
-very beginning of the thread.
+very beginning of the thread. It may lead through a call from Windows' core back into the program, as with hooks and
+messages sent to a window.
+
+**A folder on a computer that does not answer.** A stack begins with the drivers a thread waited in. Windows' driver
+mup.sys gets only paths of the form `\\name\folder`, so a thread that waits in there waits for another computer. Seen on
+Server 2022: one wait of 22.1 seconds, `NtCreateFile` through mup.sys and dfsc.sys, 2 of 2 (run 52242098248). If a driver is
+loaded that answers such paths from this computer (Linux in Windows, VMware, VirtualBox, Parallels, WinFsp, Dokan, CBFS,
+WebDAV), these names are left out and nothing is concluded.
+
+**Who is in the way of a file that is saved.** Programs save by writing a new file and giving it the name of the old one.
+`ReplaceFile` opens the old file, and that is refused like any other opening. `MoveFileEx` tries the old way first, which
+is refused as soon as anybody has the file open, whatever he allows (0xC0000022, no proof), and then the newer way,
+which is refused with 0xC0000043 only if somebody really is in the way (run 52238176932). The reader takes the second.
 
 **A DLL that only passes calls on must never be named.** Protection software, sandboxes and overlays put a DLL into other
 programs, between the program and Windows. Whatever the program waits for then looks like the waiting of that DLL. So a file
@@ -352,10 +409,16 @@ Measured with the closer look alone, on Server 2022, Server 2025 and Windows 11 
 
 Known limits:
 
-- One single wait of more than 5 seconds gets no stack: it would come with the end of the wait, and we have stopped by then.
-- On a busy computer, computing often stays "not sure": the closer look comes too late to have seen most of it.
+- One single wait of more than 60 seconds gets no stack: it would come with the end of the wait, and we have stopped by then.
+- On a busy computer, computing often stays "not sure": the closer look comes too late to have seen most of it. With more
+  than about 20 000 switches a second (on four processors) there are no stacks at all.
+- An add-on written in .NET is not named: its code lies in no file that a stack could show. An add-on in ordinary code is, also
+  inside a .NET program.
+- A DLL that watches others through a hook of Windows is also loaded in the program that set the hook, so it counts as "also in
+  others" and is not named.
+- If the window waits for a thread of an add-on, the add-on is named only if the waiting can be followed to that thread.
+- If two programs have the file open, none of them is named.
 - On a computer whose protection software changes Windows' code in every program, no add-on is ever named.
 - A DLL in between that only one program has, and that neither changes code nor the table of addresses, would not be recognised.
-- Saving by replacing a file is not recognised, because Windows does not refuse the opening there.
 - Freezes below about half a second get no closer look.
 - Only the window in front is asked, so only that one gets a closer look.

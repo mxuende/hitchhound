@@ -72,6 +72,8 @@ mod windows {
         fn LoadLibraryW(name: *const u16) -> isize;
         fn GetProcAddress(module: isize, name: *const u8) -> *const c_void;
         fn CreateFileW(name: *const u16, access: u32, share: u32, security: usize, how: u32, flags: u32, template: isize) -> isize;
+        fn SetFilePointerEx(h: isize, to: i64, new: usize, from: u32) -> i32;
+        fn ReadFile(h: isize, to: *mut u8, n: u32, got: *mut u32, overlapped: usize) -> i32;
         fn CloseHandle(h: isize) -> i32;
         fn ReplaceFileW(old: *const u16, new: *const u16, backup: *const u16, flags: u32, a: usize, b: usize) -> i32;
         fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
@@ -324,8 +326,54 @@ mod windows {
             18 => dll("wrapper", 1, sleeps),
             // This address belongs to nobody. Windows gives up after about 21 seconds. A new one each time, or it remembers.
             19 => drop(std::fs::File::open(format!(r"\\192.0.2.{}\folder\file.txt", 20 + std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_secs() % 200)))),
+            // The same way through Windows, but the computer is this one, and its disk is busy.
+            20 => {
+                let here = std::env::current_dir().unwrap().join(BIG).display().to_string();
+                let path = format!(r"\\localhost\{}", here.replacen(':', "$", 1));
+                let mut read = from_disk(&path);
+                let end = until(ms);
+                while Instant::now() < end {
+                    read();
+                }
+            }
             _ => {}
         }
+    }
+
+    const BIG: &str = "big.bin";
+    /// Reads 64 KB somewhere in the file, past the memory Windows keeps for files.
+    fn from_disk(path: &str) -> impl FnMut() {
+        let h = unsafe { CreateFileW(wide(path).as_ptr(), 0x8000_0000, 7, 0, 3, 0x2000_0000, 0) };
+        if h == -1 {
+            eprintln!("{path}: {}", std::io::Error::last_os_error());
+        }
+        let mut memory = vec![0u8; (64 << 10) + 4096];
+        let to = (memory.as_mut_ptr() as usize).next_multiple_of(4096);
+        let mut n = std::process::id() as u64;
+        move || {
+            let _ = &mut memory;
+            n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            let at = (n >> 33) % (BIG_MB * 16) * (64 << 10);
+            unsafe {
+                SetFilePointerEx(h, at as i64, 0, 0);
+                ReadFile(h, to as *mut u8, 64 << 10, &mut 0, 0);
+            }
+        }
+    }
+    const BIG_MB: u64 = 512;
+    /// Keeps the disk busy.
+    fn flood() {
+        println!("ok");
+        std::thread::scope(|s| {
+            for _ in 0..32 {
+                s.spawn(|| {
+                    let mut read = from_disk(BIG);
+                    loop {
+                        read();
+                    }
+                });
+            }
+        });
     }
 
     extern "system" fn window(h: isize, msg: u32, w: usize, l: isize) -> isize {
@@ -506,6 +554,8 @@ mod windows {
         Has(&'static [(&'static str, u32)]),
         Switches,
         Hook,
+        /// This one reads from the disk without pause.
+        Floods(&'static str),
     }
     use Beside::*;
 
@@ -530,6 +580,7 @@ mod windows {
         ("wants to read, somebody has the file", 13, Program(&[HOLDER]), Has(&[(HOLDER, 0)])),
         ("wants to read, has the file itself", 14, Inside, Nothing),
         ("a file on a computer that does not answer", 19, Network, Nothing),
+        ("a folder of this computer as if it were another, the disk is busy", 20, Program(&[READER]), Floods(READER)),
         ("an add-on sleeps, very many switches", 0, AddOn("sleeper.dll"), Switches),
         ("the program sleeps, very many switches", 15, Inside, Switches),
         (".NET sleeps", 100, Inside, Nothing),
@@ -586,6 +637,7 @@ mod windows {
             }
             "holder" => return holder(),
             "switcher" => return switcher(),
+            "flood" => return flood(),
             _ => {}
         }
         let (program, folder, others, rounds) = (a(1), a(2), a(3), a(4).parse::<usize>().unwrap_or(1));
@@ -599,6 +651,7 @@ mod windows {
             SetCursorPos(300, 300);
         }
         std::fs::write(FILE, "old").unwrap();
+        std::fs::write(BIG, vec![7u8; (BIG_MB << 20) as usize]).unwrap();
         // Somebody is there.
         std::thread::spawn(|| {
             unsafe { SetThreadPriority(GetCurrentThread(), 15) };
@@ -656,6 +709,12 @@ mod windows {
                                 println!("{n}: {said:?}");
                             }
                         }
+                    }
+                    Floods(n) => {
+                        let p = Program::start(&exe(n), &["flood"]);
+                        p.line(5);
+                        std::thread::sleep(Duration::from_millis(1500));
+                        noise = Some(p);
                     }
                     Switches => {
                         let p = Program::start(&exe("switcher.exe"), &["switcher"]);

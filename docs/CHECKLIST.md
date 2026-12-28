@@ -16,11 +16,11 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | A program that froze itself is not blamed on others | ✅ never in round 3 of the secret exam (0 of 59; 4 of 82 in round 2), real Windows 88 of 88 said rightly (third full run); ❌ in the exam it said so only 53 of 59 times, 95% wanted |
 | "Not sure" in at most 20% | ❌ secret exam 28.1% in the first third of round 4 (31.6% in round 3, 34.6% in round 2, 17% in round 1); real Windows 96 of 425 = 22.6% in the third full run |
 | Right for random people with random habits, not only for causes we thought of ([how](TESTPLAN.md#random-people-line-10)) | ❌ 17 people counted of 28 ([run](https://github.com/mxuende/hitchhound/actions/runs/52128796053)): of 148 planted ones 44 right, 99 not sure, 2 wrong; on full disks no answer at all. Repairs under way; then the same people again, then 100 |
-| Tells apart: clock, network, disk, another program | 🔧 measured on six machines |
+| Tells apart: clock, network, disk, another program | ✅ 780 of 780 answers from the network found, none of 4,944 other waits called the network, on six machines ([run](https://github.com/mxuende/hitchhound/actions/runs/52242289117)); also right while the same program loads something ([numbers](ETL.md#who-ended-the-wait)) |
 | Gaps in a recording make it less sure, never wrong | 🔧 |
-| Names the plug-in, input method or right-click add-on inside a program | 🔧 being built in; the experiment named 270 of 270 planted DLLs and never a wrong one in 822 freezes ([how](ETL.md)); real add-ons not tried yet |
-| Names who keeps a file locked | 🔧 being built in; the experiment named 149 of 180 and never a wrong one in 480 freezes ([how](ETL.md)); saving by replacing a file is not recognised |
-| Names the network drive, printer or disk | ⬜ |
+| Names the plug-in, input method or right-click add-on inside a program | ✅ planted ones on real Windows: 12 of 24 freezes named, 10 not sure, 2 "inside the program", none wrong ([run](https://github.com/mxuende/hitchhound/actions/runs/52207258594)); ❌ add-ons written in .NET, hooks, and an add-on's own thread are not named ([limits](ETL.md#the-closer-look-as-it-is-built-in)); 👤 real add-ons not tried yet |
+| Names who keeps a file locked | ✅ opening, and saving with `ReplaceFile`: 8 of 8 on real Windows ([run](https://github.com/mxuende/hitchhound/actions/runs/52207258594)); 🔧 saving with `MoveFileEx`: the proof is found, not run yet; ❌ two programs at once: not sure |
+| Names the network drive, printer or disk | 🔧 network drive: a folder on a computer that does not answer shows itself in the stack, 2 of 2 on real Windows ([run](https://github.com/mxuende/hitchhound/actions/runs/52242098248)), the engine does not use it yet; ⬜ printer |
 | The 3 real complaints where our design would be wrong (driver of a backup drive, storage driver, folder watcher) | ⬜ |
 
 ## 2. It notices
