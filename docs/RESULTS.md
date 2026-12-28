@@ -342,3 +342,22 @@ Version 2195e48 on three systems, 33 planted causes, 6 machines with 2 rounds ea
 * When memory was short most answers came after 22 s or more, the slowest after 57 s; allowed are 2 s. The recording waits until memory is back.
 
 There is still nothing to download.
+
+## 2026-12-28: secret exam round 4, the other two thirds: not passed
+39 worlds on Linux that nobody but the examiner had seen, judged once with 2195e48.
+
+| | rules as written before | after corrections |
+| --- | --- | --- |
+| named and right | 435 of 444 (98.0%) | 429 of 436 (98.4%) |
+| innocents blamed | 7 of 1,190 | 7 of 1,130 |
+| other wrong answers | 2 | 0 |
+| not sure | 514 (43.2%) | 462 (40.9%) |
+| own freeze blamed on others | 0 of 134 | 0 of 134 |
+| own freeze, and we said so | 59 of 134 (44%) | the same |
+
+The left column counts. The corrections (freezes that belonged to another incident, one broken world) were found after the answers were known.
+
+* Four of the seven: the frozen program was only allowed a ration of processor time, and we named a program that happened to compute at the same time. Three: memory was short, and we blamed the frozen program itself.
+* The first third of this round had 81.9% right and 28% "not sure" with the version before. The new version is far less often wrong and more often "not sure": on that same third 41%.
+* 90 recordings with holes: nobody named in any, as it should be.
+* All worlds of this round are known now. The next version gets a new round.

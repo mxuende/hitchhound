@@ -27,8 +27,8 @@
 
 | | Goal | Latest result |
 | --- | --- | --- |
-| Right when it names a cause | at least 99% | **81.9%** in the first third of the fourth secret exam (Linux, 20 new causes); 98.98% in the third. Real Windows, the big test on three systems with 33 causes: **1,485 of 1,490 named causes right (99.7%)**, but 27% "not sure" or left alone (allowed: 20%) and 143 of 2,242 freezes not noticed. 25 people drawn by lot: none wrong of 236 |
-| Innocent programs blamed | 0 | 54 of 572 in the first third of the fourth secret exam (Linux); 3 of 750 in the third. Real Windows: **3 of 2,242 in the big test, so it is not passed**; 0 of 236 with people drawn by lot |
+| Right when it names a cause | at least 99% | **98.0%** in the last part of the fourth secret exam (Linux, new version), with 43% "not sure"; 81.9% in its first part (version before). Real Windows, the big test on three systems with 33 causes: **1,485 of 1,490 named causes right (99.7%)**, but 27% "not sure" or left alone (allowed: 20%) and 143 of 2,242 freezes not noticed. 25 people drawn by lot: none wrong of 236 |
+| Innocent programs blamed | 0 | 7 of 1,190 in the last part of the fourth secret exam (Linux, new version); 54 of 572 in its first part (version before). Real Windows: **3 of 2,242 in the big test, so it is not passed**; 0 of 236 with people drawn by lot |
 | Processor use of its own process | under 0.1% of one core | 0 at rest, 0.04 to 0.09% while watching a busy computer |
 | Memory | under 10 MB, plus at most 32 MB of buffers | 2 to 3 MB, plus 24 MB of buffers |
 
