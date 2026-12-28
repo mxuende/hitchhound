@@ -270,14 +270,16 @@ impl Day {
         let mut whys: BTreeMap<&str, usize> = BTreeMap::new();
         self.said.iter().filter(|s| s.empty).for_each(|s| *whys.entry(if s.why.is_empty() { "no reason given" } else { &s.why }).or_default() += 1);
         whys.iter().for_each(|(w, n)| println!("EMPTY {n} answers: {}", w.chars().take(160).collect::<String>()));
+        let late: Vec<&Said> = self.said.iter().filter(|s| s.after_ms > 5_000.0).collect();
+        late.iter().take(40).for_each(|s| println!("LATE {} {} {:.0} ms, answer {:.0} ms after it: {}", time(s.from), s.hiccup.victim, s.to - s.from, s.after_ms, s.cost));
         let after: Vec<f64> = self.said.iter().map(|s| s.after_ms).collect();
         let total = format!(
-            "TOTAL {{\"day\":\"{}\",\"minutes\":{:.1},\"felt\":{},\"starting\":{},\"planted\":{planted},\"right\":{},\"unsure\":{},\"missed\":{},\"half\":{},\"wrong_kind\":{},\"innocent\":{},\"natural\":{},\"agrees\":{},\"n_unsure\":{},\"n_missed\":{},\"unexplained\":{},\"false_alarms\":{false_alarms},\"verdicts\":{},\"notes\":{},\"notes_right\":{},\"notes_no_freeze\":{},\"real_notes\":{},\"bad_moment\":{},\"slowest_verdict_ms\":{:.0},\"cpu_own_percent\":{:.4},\"cpu_all_percent\":{:.4},\"looks\":{},\"private_kb\":{},\"working_kb\":{},\"written_mb\":{:.1},\"watcher_late\":{},\"handles\":{},\"unwatched\":{unwatched},\"broken\":{},\"empty\":{},\"empty_planted\":{},\"short\":{short},\"unjudged\":{unjudged},\"unjudged_wrong\":{unjudged_wrong},\"rested\":{},\"n_rested\":{},\"no_limit\":{}}}",
+            "TOTAL {{\"day\":\"{}\",\"minutes\":{:.1},\"felt\":{},\"starting\":{},\"planted\":{planted},\"right\":{},\"unsure\":{},\"missed\":{},\"half\":{},\"wrong_kind\":{},\"innocent\":{},\"natural\":{},\"agrees\":{},\"n_unsure\":{},\"n_missed\":{},\"unexplained\":{},\"false_alarms\":{false_alarms},\"verdicts\":{},\"notes\":{},\"notes_right\":{},\"notes_no_freeze\":{},\"real_notes\":{},\"bad_moment\":{},\"slowest_verdict_ms\":{:.0},\"cpu_own_percent\":{:.4},\"cpu_all_percent\":{:.4},\"looks\":{},\"private_kb\":{},\"working_kb\":{},\"written_mb\":{:.1},\"watcher_late\":{},\"handles\":{},\"unwatched\":{unwatched},\"broken\":{},\"empty\":{},\"empty_planted\":{},\"short\":{short},\"unjudged\":{unjudged},\"unjudged_wrong\":{unjudged_wrong},\"rested\":{},\"n_rested\":{},\"no_limit\":{},\"late\":{}}}",
             self.title, self.minutes, felt.len(), felt.iter().filter(|x| x.starting).count(),
             count(&[Mark::Right], true), count(&[Mark::Unsure], true), count(&[Mark::Missed], true), count(&[Mark::Half], true), count(&[Mark::WrongKind], true), count(&[Mark::Innocent], true),
             felt.len() - planted - unjudged, count(&[Mark::Agrees], false), count(&[Mark::Unsure], false), count(&[Mark::Missed], false), count(&[Mark::Unexplained], false),
             self.said.len(), shown[0], shown[1], shown[2], self.seen.len(), shown[3], after.iter().copied().fold(0.0, f64::max),
-            c.own_ms / (self.minutes * 600.0), c.all_ms / (self.minutes * 600.0), c.looks, c.private_kb, c.working_kb, c.written as f64 / 1048576.0, self.late.len(), c.handles, broken.len(), empty(false), empty(true), count(&[Mark::Rested], true), count(&[Mark::Rested], false), u8::from(self.no_limit)
+            c.own_ms / (self.minutes * 600.0), c.all_ms / (self.minutes * 600.0), c.looks, c.private_kb, c.working_kb, c.written as f64 / 1048576.0, self.late.len(), c.handles, broken.len(), empty(false), empty(true), count(&[Mark::Rested], true), count(&[Mark::Rested], false), u8::from(self.no_limit), late.len()
         );
         println!("{total}");
         Verdict { broken, wrong, total }

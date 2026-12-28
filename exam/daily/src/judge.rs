@@ -79,6 +79,8 @@ pub struct Said {
     pub starting: bool,
     /// What our program itself says about its doubt.
     pub why: String,
+    /// What the time went into, as our program noted it.
+    pub cost: String,
     /// Neither a chain nor shares: nothing was recorded or saved.
     pub empty: bool,
     pub hiccup: Hiccup,
@@ -167,6 +169,11 @@ pub fn said(j: &Json, clock: impl Fn(i64) -> f64) -> Said {
         why: match j.get("why") {
             Json::Arr(a) => a.iter().map(Json::str).collect::<Vec<_>>().join("; "),
             w => w.str().into(),
+        },
+        cost: {
+            let n = |k: &str| j.get(k).num();
+            let steps: Vec<String> = j.get("steps_ms").arr().iter().map(|s| format!("{:.0}", s.num())).collect();
+            format!("look {:.0} ms after it, saving {:.0}, helper {:.0} (processor {:.0}, steps {}), file {:.0} MB", n("look_after_ms"), n("saved_ms"), n("helper_ms"), n("helper_cpu_ms"), steps.join(" "), n("file_bytes") / 1048576.0)
         },
         empty: j.get("shares").arr().is_empty() && j.get("chain").arr().is_empty(),
         hiccup: Hiccup { at: (to / 1000.0) as i64, victim: if j.get("desktop").bool() { String::new() } else { j.get("victim").get("name").str().into() }, verdict, complete: j.get("complete").bool(), unrecorded: lagcam_face::Unrecorded::from_log(j.get("why").str()) },
@@ -297,7 +304,9 @@ pub fn natural(e: &Evidence, s: &Said, victim: &str) -> Mark {
 
 /// Verdicts about this silence: the same time, and the same program or everybody.
 pub fn about<'a>(x: &Silence, all: &'a [Said]) -> Vec<(usize, &'a Said)> {
-    all.iter().enumerate().filter(|(_, s)| s.from < x.to + 20.0 && s.to > x.from - 20.0 && (s.pid == x.pid || s.desktop)).collect()
+    // They must share a good part of the shorter one: an answer about the freeze before may just touch this one.
+    let same = |s: &Said| s.to.min(x.to) - s.from.max(x.from) + 20.0 >= 0.3 * (s.to - s.from).min(x.ms());
+    all.iter().enumerate().filter(|(_, s)| same(s) && (s.pid == x.pid || s.desktop)).collect()
 }
 
 /// How much of a silence the answers talk about, 0 to 1. Whoever waited 11 s and reads "2.7 seconds" does not believe the rest.
@@ -384,6 +393,13 @@ mod tests {
         }
         assert!(!why.is_empty() && why.iter().all(|w| restraint(w)), "{why:?}");
         assert!(!restraint("shorter than 200 ms") && !restraint("not the window in front") && !restraint("never seen"));
+    }
+    #[test]
+    fn an_answer_about_the_freeze_before_is_not_about_this_one() {
+        let x = silence(None); // 1000 to 1600
+        let n = |a, b| about(&x, &[line("program", "a.exe", "Certain", a, b)]).len();
+        assert_eq!([n(100, 1050), n(400, 1000), n(1590, 2500)], [0, 0, 0]);
+        assert_eq!([n(100, 1200), n(1000, 1100), n(1300, 9000), n(500, 9000)], [1, 1, 1, 1]);
     }
     #[test]
     fn how_much_of_a_freeze_is_told() {

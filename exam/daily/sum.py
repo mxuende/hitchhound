@@ -4,7 +4,7 @@ the fourth of them, and whoever left no file, or did not get to the end, is coun
 import collections, json, os, pathlib, re, sys
 
 HIGHEST = ("slowest_verdict_ms", "private_kb", "working_kb", "handles", "cpu_all_percent", "cpu_own_percent")
-SHORT = ("felt", "planted", "right", "unsure", "missed", "rested", "half", "wrong_kind", "innocent", "unjudged", "unjudged_wrong", "natural", "agrees", "n_unsure", "n_missed", "n_rested", "unexplained", "empty", "short", "real_notes", "bad_moment", "broken")
+SHORT = ("felt", "planted", "right", "unsure", "missed", "rested", "half", "wrong_kind", "innocent", "unjudged", "unjudged_wrong", "natural", "agrees", "n_unsure", "n_missed", "n_rested", "unexplained", "empty", "short", "late", "real_notes", "bad_moment", "broken")
 
 
 def plain(line):  # a job log puts its name and the time in front
@@ -25,7 +25,7 @@ def ending(lines):
 def main(folder, asked):
     total, people, broke = {}, [], {}
     seen = set()
-    parts = {"wrong answers": [], "rules broken": [], "notes": [], "answers without evidence": [], "only a part of the freeze told": [], "how they ended": []}
+    parts = {"wrong answers": [], "rules broken": [], "notes": [], "answers without evidence": [], "only a part of the freeze told": [], "answers later than 5 s": [], "how they ended": []}
     told = collections.Counter()
     kinds, doubts = collections.defaultdict(collections.Counter), collections.Counter()
     for f in sorted(pathlib.Path(folder).rglob("*.txt")):
@@ -62,6 +62,8 @@ def main(folder, asked):
                 told[m[1]] += 1
             if l.startswith("  a real note") or l.startswith("  note at"):
                 parts["notes"].append(f"{who} {l.strip()}")
+            elif l.startswith("LATE "):
+                parts["answers later than 5 s"].append(f"{who} {l[5:]}")
             elif l.startswith("EMPTY "):
                 parts["answers without evidence"].append(f"{who} {l[6:]}")
             elif re.match(r"ENDED .* with [^0]", l) or l.startswith("::error::stuck") or l.startswith("##[error]stuck"):
@@ -73,7 +75,7 @@ def main(folder, asked):
     print("Of", total.get("felt", 0), "freezes:", ", ".join(f"{k} {n}" for k, n in seen_.items() if n))
     for name, all_ in parts.items():
         print(f"\n== {name}: {len(all_)}")
-        for x in all_:
+        for x in all_[:60] if name.startswith("answers later") else all_:
             print("\n".join(y[: 260 if name.startswith("only") else 640] for y in x.split("\n")))
     print("\n== freezes we caused, by cause")
     for k, c in sorted(kinds.items()):
