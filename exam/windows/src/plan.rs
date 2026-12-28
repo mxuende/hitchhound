@@ -8,6 +8,10 @@ use crate::rng::Rng;
 pub const LEAD_MS: u32 = 40;
 /// The memory culprit needs this long before the stall to drive the victim's memory to the disk.
 pub const PRESSURE_MS: u32 = 4_000;
+/// How long before the freeze the one starts who eats the memory and then ends, and how long before
+/// it has to end. More than 10 s, because LagCam looks at one freeze in ten seconds at most, and the
+/// whole computer may already stand still while the memory is being eaten.
+pub const EATEN_MS: (u32, u32) = (30_000, 13_000);
 /// A silence of the victim this long is written down, and voids the round if the culprit was silent.
 pub const STALL_MS: f64 = 100.0;
 /// A planted stall counts from here on. None is planned shorter; one that is did not work.
@@ -59,10 +63,12 @@ pub enum Cause {
     DeadFolder,
     /// The opposite case: `Memory`, while two others start.
     MemoryStart,
+    /// The one who ate the memory is gone; only then the victim uses its old pages again.
+    MemoryOld,
 }
 
 impl Cause {
-    pub const ALL: [Cause; 28] = [
+    pub const ALL: [Cause; 29] = [
         Cause::Hog,
         Cause::HighBurst,
         Cause::ChildSwarm,
@@ -91,6 +97,7 @@ impl Cause {
         Cause::ColdStartScan,
         Cause::DeadFolder,
         Cause::MemoryStart,
+        Cause::MemoryOld,
     ];
 
     pub fn key(self) -> &'static str {
@@ -123,6 +130,7 @@ impl Cause {
             Cause::ColdStartScan => "cold-start-scan",
             Cause::DeadFolder => "dead-folder",
             Cause::MemoryStart => "memory-start",
+            Cause::MemoryOld => "memory-old",
         }
     }
 
@@ -156,6 +164,7 @@ impl Cause {
             Cause::ColdStartScan => "like cold-start, while a scanner reads many files",
             Cause::DeadFolder => "a program that starts waits for a network folder that does not answer; two others start beside it",
             Cause::MemoryStart => "like memory, while two others start and read their own files",
+            Cause::MemoryOld => "another program took more memory than there is and has ended since; then the victim, which has been there for longer, needs from the disk what it had in memory",
         }
     }
 
@@ -172,7 +181,7 @@ impl Cause {
             Cause::HogBack | Cause::HogAlone => Cause::Hog,
             Cause::Chain3Back | Cause::Chain3Alone => Cause::Chain3,
             Cause::HungWindowBack => Cause::HungWindow,
-            Cause::MemoryStart => Cause::Memory,
+            Cause::MemoryStart | Cause::MemoryOld => Cause::Memory,
             c => c,
         }
     }
@@ -200,6 +209,11 @@ impl Cause {
     /// Two innocent programs start at the same moment and read their own files from the disk.
     pub fn others_start(self) -> bool {
         self.starts() || self == Cause::MemoryStart
+    }
+
+    /// Another program of the play starts and ends during the round, under the name of `Role::Child`.
+    pub fn has_child(self) -> bool {
+        self.starts() || matches!(self, Cause::ChildSwarm | Cause::MemoryOld)
     }
 
     /// Nobody touches the computer for more than 40 s before each freeze.
@@ -297,6 +311,7 @@ impl Plan {
         let names = r.names(24);
         // Memory first has to be filled, which takes time.
         let first = match cause.plain() {
+            _ if cause == Cause::MemoryOld => EATEN_MS.0 + 12_000,
             Cause::Memory => 13_000,
             // The round begins with a mouse move. Then nobody must be there for long.
             _ if cause.lonely() => ALONE_MS + 11_000,
@@ -312,7 +327,7 @@ impl Plan {
             list.push(Planned { at_ms: at, hold_ms: r.range(least, most) });
             // Our own program looks at one stall in 10 s at most, by default. The pause keeps it at
             // its normal settings, and gives every press of "I felt it" a window of its own.
-            at += if cause == Cause::DeadFolder { GIVES_UP_MS + 15_000 } else if cause.lonely() { ALONE_MS + 14_000 } else { 11_000 } + r.range(0, 1_500);
+            at += if cause == Cause::DeadFolder { GIVES_UP_MS + 15_000 } else if cause.lonely() { ALONE_MS + 14_000 } else if cause == Cause::MemoryOld { EATEN_MS.0 + 4_000 } else { 11_000 } + r.range(0, 1_500);
         }
         let takes_processors = matches!(cause.plain(), Cause::Hog | Cause::HighBurst | Cause::ChildSwarm | Cause::Memory);
         let decoy = match r.range(0, 5) {
@@ -322,7 +337,7 @@ impl Plan {
             3 | 4 => Decoy::Sleeper,
             _ => Decoy::None,
         };
-        Plan { seed, cause, stalls: list, hand: r.chance(67) && !cause.lonely(), busy: r.chance(50), decoy, names }
+        Plan { seed, cause, stalls: list, hand: (r.chance(67) || cause == Cause::MemoryOld) && !cause.lonely(), busy: r.chance(50), decoy, names }
     }
 
     /// When somebody comes back, from the common start: 40 to 55 % into every freeze.
@@ -395,6 +410,7 @@ impl Plan {
     pub fn truth(&self) -> &str {
         match self.cause {
             Cause::DeadFolder => "network",
+            Cause::MemoryOld => self.exe(Role::Child),
             c if c.starts() => self.exe(Role::Child),
             c if c.own_fault() => self.exe(Role::Victim),
             _ => self.exe(Role::Culprit),
@@ -436,7 +452,8 @@ mod tests {
             for c in Cause::ALL {
                 let p = Plan::new(seed, c, 2);
                 let cast = p.cast();
-                let all = cast.iter().copied().chain(c.starts().then_some(Role::Child));
+                // Whoever started the eater has a part in it, as with the swarm.
+                let all = cast.iter().copied().filter(|r| c != Cause::MemoryOld || *r != Role::Culprit).chain((c.has_child() && c != Cause::ChildSwarm).then_some(Role::Child));
                 let guilty: Vec<Role> = all.filter(|r| p.part(*r) == "culprit").collect();
                 assert_eq!(guilty.len(), usize::from(c != Cause::DeadFolder), "{c:?}");
                 assert!(guilty.iter().all(|r| (*r == p.frozen()) == c.own_fault() && p.exe(*r) == p.truth()));

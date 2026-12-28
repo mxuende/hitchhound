@@ -10,9 +10,7 @@ use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex};
-use windows_sys::Win32::System::Threading::{
-    GetCurrentThread, SetThreadPriority, ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS, THREAD_PRIORITY_HIGHEST,
-};
+use windows_sys::Win32::System::Threading::{ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS};
 
 /// What every member of the cast is told on its first input line.
 #[derive(Clone)]
@@ -212,38 +210,38 @@ fn one_worker_service(each_ms: f64) -> impl Fn(u64) + Send + Sync + 'static {
     }
 }
 
+/// The lowest priority that holds up the window in front. Windows for people lifts what the program
+/// in front does after a wait from 8 up to 12, so 10 and 12 are too little there.
+fn just_above() -> u32 {
+    if for_people() {
+        HIGH_PRIORITY_CLASS
+    } else {
+        ABOVE_NORMAL_PRIORITY_CLASS
+    }
+}
+
 fn culprit(o: Orders) -> Result<Play, String> {
     let n = processors();
     Ok(match o.plan.cause.plain() {
-        Cause::Chain2Known | Cause::SlowNetKnown | Cause::OwnWorkBack | Cause::HogBack | Cause::Chain3Back | Cause::HungWindowBack | Cause::HogAlone | Cause::Chain3Alone | Cause::MemoryStart => {
+        Cause::Chain2Known | Cause::SlowNetKnown | Cause::OwnWorkBack | Cause::HogBack | Cause::Chain3Back | Cause::HungWindowBack | Cause::HogAlone | Cause::Chain3Alone | Cause::MemoryStart | Cause::MemoryOld => {
             return Err("not a plain cause".into())
         }
         Cause::Hog | Cause::HighBurst => {
             let high = o.plan.cause == Cause::HighBurst;
             // At normal priority Windows lets the window in front pass, and nothing freezes.
-            process_class(if high { HIGH_PRIORITY_CLASS } else { ABOVE_NORMAL_PRIORITY_CLASS });
-            // Windows for people gives it more priority still, so there "just above" is not enough.
-            let more = !high && for_people();
+            process_class(if high { HIGH_PRIORITY_CLASS } else { just_above() });
             from_start(move |start| {
                 o.at_each_stall(start, 0, |end| {
                     if !o.silent {
                         let count = if high { n } else { 4 * n };
-                        let busy = move |_| {
-                            std::thread::spawn(move || {
-                                if more {
-                                    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
-                                }
-                                spin_until(end)
-                            })
-                        };
-                        together((0..count).map(busy).collect());
+                        together((0..count).map(|_| std::thread::spawn(move || spin_until(end))).collect());
                     }
                 })
             })
         }
         Cause::ChildSwarm => {
             let exe = format!("{}\\{}.exe", o.dir, o.plan.exe(Role::Child));
-            process_class(ABOVE_NORMAL_PRIORITY_CLASS);
+            process_class(just_above());
             from_start(move |start| {
                 o.at_each_stall(start, 0, |end| {
                     let starter = |_| {
@@ -251,7 +249,7 @@ fn culprit(o: Orders) -> Result<Play, String> {
                         std::thread::spawn(move || {
                             let mut pids = Vec::new();
                             while qpc() < end {
-                                match run_program(&exe, "150", ABOVE_NORMAL_PRIORITY_CLASS, 10_000) {
+                                match run_program(&exe, "150", just_above(), 10_000) {
                                     Some(pid) => pids.push(Json::from(i64::from(pid))),
                                     None => sleep_ms(5),
                                 }
@@ -391,6 +389,28 @@ fn culprit(o: Orders) -> Result<Play, String> {
             });
             Box::new(|_| ())
         }
+        Cause::Memory if o.plan.cause == Cause::MemoryOld => {
+            let exe = format!("{}\\{}.exe", o.dir, o.plan.exe(Role::Child));
+            from_start(move |start| {
+                for (i, s) in o.plan.stalls.iter().enumerate().filter(|_| !o.silent) {
+                    let used = start + ticks(f64::from(s.at_ms + 2 * LEAD_MS));
+                    let (from, to) = (used - ticks(f64::from(EATEN_MS.0)), used - ticks(f64::from(EATEN_MS.1)));
+                    sleep_until(from);
+                    let (exe, words) = (exe.clone(), format!("eat {} {} {to}", o.memory_cap_mb, to - ticks(f64::from(PRESSURE_MS))));
+                    let eater = std::thread::spawn(move || run_program(&exe, &words, 0, 40_000));
+                    let mut least = u64::MAX;
+                    while !eater.is_finished() {
+                        least = least.min(memory_mb().1);
+                        sleep_ms(50);
+                    }
+                    let gone = ms(used - qpc());
+                    let pid = eater.join().ok().flatten();
+                    println!("{}", Json::obj([("children", Json::Arr(pid.iter().map(|p| i64::from(*p).into()).collect()))]));
+                    let (all, free) = memory_mb();
+                    note(&format!("eater {} left {least} of {all} MB free and was gone {gone:.0} ms before the freeze, then {free} MB free", i + 1));
+                }
+            })
+        }
         Cause::Memory => from_start(move |start| {
             if !o.silent {
                 let greedy = |s: &Planned| (start + ticks(f64::from(s.at_ms)) - ticks(f64::from(PRESSURE_MS)), start + ticks(f64::from(s.at_ms + s.hold_ms)));
@@ -399,6 +419,14 @@ fn culprit(o: Orders) -> Result<Play, String> {
         }),
         Cause::OwnWork | Cause::OwnWait | Cause::OwnTimer | Cause::ColdStart | Cause::ColdStartScan | Cause::DeadFolder => return Err("the victim has nobody else to blame here".into()),
     })
+}
+
+/// `eat CAP FROM TO`: takes nearly all memory, from FROM on more than there is, and ends at TO.
+pub fn eater(args: &[String]) {
+    let number = |n: usize| args.get(n).and_then(|a| a.parse::<i64>().ok()).unwrap_or(0);
+    let (from, to) = (number(1), number(2));
+    eat_memory(number(0).max(0) as u64, vec![(from, to)]);
+    sleep_until(to);
 }
 
 /// Free memory the culprit leaves at first, and what it takes on top of that during a stall.

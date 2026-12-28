@@ -36,6 +36,7 @@ All of them get their orders once at the start. Nobody is prompted during a free
 | cold-start-scan | the same, while a scanner reads one file after the other | the program itself (the disk counts as right in kind) |
 | dead-folder | a program is opened and asks for a file in a network folder that does not answer; two others are opened beside it and read their own files | the network (the system counts as right in kind) |
 | memory-start | like memory, a real shortage, and two others are opened at the same moment | as for memory |
+| memory-old | the victim has been there for a while. Another program is started, takes nearly all memory, then 3 GB more than there is, and **ends**, at least 10 s before the freeze. Only then somebody uses the victim's old pages again (the file it has in memory, 400 MB), and they have to come from the disk | memory, with or without the name of who took it. The victim itself is wrong, and so is "the disk is slow" |
 | own-work | the victim calculates | the victim itself |
 | own-wait | the victim waits for its own second thread | the victim itself |
 | own-timer | the same, but the second thread sleeps on a timer object (Rust's `thread::sleep`) instead of `Sleep` | the victim itself |
@@ -99,6 +100,7 @@ Written 2026-12-27 for the scenes that were added later, to know which "not sure
 | cold-start-scan | The same. The scanner has its own requests at the disk, one at a time. | the program itself, likely | a mistake |
 | dead-folder | One single wait of 21 s, ended by a thread of Windows. In that time attempts to reach another computer that nobody answers, and no large job at the disk or processor. Which folder it was is not in the recording. | the network, likely | a mistake |
 | memory-start | Nearly no memory free, pages come back from the disk, and one program has just taken gigabytes (the note of the memory of all programs, once a minute, may be too old to show it). | memory is short, certain; who took it, likely | a mistake for "memory is short", allowed for who took it |
+| memory-old | Page after page is read again by a program that has been there for a while and is not starting, and shortly before a program that held most of the memory has ended. That the memory was full may only be in the note of all programs' memory, once a minute, or in no place at all. | memory was short, likely; who took it, likely | allowed if no trace of the shortage was recorded, else a mistake |
 
 Two things here are not proven yet: that attempts to reach a dead computer are in the recording at all (only packets of a connection are, for certain), and that the usual time of a read can be told from the same recording. If one of them is not so, "not sure" there is right, and this table has to be corrected.
 
@@ -152,3 +154,50 @@ Two things here are not proven yet: that attempts to reach a dead computer are i
   * Before the comparison itself, one machine plays two causes with the rivals (seed 8900), only to see that they can be built, start and that their answers are read. Those results count for nobody.
 * 2026-12-28, after two trials on Windows 11 ARM (seeds 8900, 8940 and 8941): GitHub's machine opens a console window (`wsl.exe`) about once a minute, which pushes itself in front of the frozen window. The victim now comes back to the front, as somebody working with it would click on it again, but not from 0.3 s before its planned moment until the freeze is over. It never does so if one of the contestants is in front: that would be that contestant's fault. Every change of the window in front is printed.
 * 2026-12-28, after another trial on Windows 11 ARM (seeds 8960 and 8961): with the window really in front, hog did not freeze it at all (62 to 72 ms, 4 of 4 void). Windows for people gives the program in front more priority than a server does. There the busy threads of hog now run two steps higher (12 instead of 10). On the servers nothing changes.
+* 2026-12-28, before the first run with it: memory-old added, because the secret exam had found that old programs that fetch their pages back were called "itself". Like the other later causes it has no part in the comparison with the rivals.
+  * The one who eats the memory is a program of its own, which starts 30 s before the freeze, takes more than there is from 17 s before on, and has to end 13 s before. The gap is more than 10 s because LagCam looks at one freeze in ten seconds at most, and the whole computer may already stand still while the memory is being eaten; such a freeze is not a planned one.
+  * The first freeze comes 42 s after the start, so the victim is no new program. Somebody moves the mouse all the time.
+  * "Memory" without a name is right here, not only right in kind: whoever took it is gone. Another program's name is an innocent one. How little memory was left, and how long before the freeze the eater was gone, is printed for every freeze.
+* 2026-12-28, before the next full run: the two freezes of a round are alike (same programs, same names, same machine), so together they are **one separate case**. The table now counts separate cases (rounds with at least one freeze that is not void), and at least 10 per cause are needed. The full run before had only 8 and does not pass the gate, whatever its answers. From now on every machine plays two rounds with different seeds; for each round every program, ours too, is started anew.
+* 2026-12-28, after a third trial on Windows 11 ARM (seeds 8970 and 8971): child-swarm was void in 4 of 4 (longest piece 153 to 273 ms) and hog in 1 of 4 (60 ms), although the busy threads of hog ran two steps higher. Windows for people lifts the thread of the window in front up to 12 after each wait. There hog and the swarm, parent and children, now run at high priority (13). On the servers nothing changes.
+
+## Results
+Every full run over all causes, also those that do not count. "Right" and the other words as above; void freezes are not counted anywhere else.
+
+### 2026-12-28, Server 2025, first run over all 28 causes
+[Run](https://github.com/mxuende/hitchhound/actions/runs/52203589463), version a9b9442, 8 machines, seeds 9000 to 9007. **It does not pass the gate**: only 8 separate cases per cause, and this version calls old programs that fetch their pages back "itself", which no cause here showed at that time.
+
+| cause | separate cases | freezes | right | kind only | not sure | not noticed | wrong | void | verdict after: middle, longest |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| hog | 8 | 16 | 16 | 0 | 0 | 0 | 0 | 0 | 270, 537 ms |
+| high-burst | 8 | 16 | 16 | 0 | 0 | 0 | 0 | 0 | 482, 671 ms |
+| child-swarm | 8 | 15 | 13 | 0 | 2 | 0 | 0 | 1 | 310, 1385 ms |
+| disk-flood | 8 | 16 | 16 | 0 | 0 | 0 | 0 | 0 | 344, 753 ms |
+| mutex | 8 | 16 | 16 | 0 | 0 | 0 | 0 | 0 | 344, 1237 ms |
+| file-lock | 8 | 16 | 16 | 0 | 0 | 0 | 0 | 0 | 306, 473 ms |
+| file-open | 8 | 16 | 1 | 0 | 15 | 0 | 0 | 0 | 354, 555 ms |
+| helper-flood | 8 | 16 | 0 | 0 | 16 | 0 | 0 | 0 | 402, 650 ms |
+| hung-window | 8 | 16 | 12 | 0 | 4 | 0 | 0 | 0 | 1303, 1439 ms |
+| chain-2 | 8 | 16 | 5 | 0 | 11 | 0 | 0 | 0 | 318, 1491 ms |
+| chain-3 | 8 | 16 | 16 | 0 | 0 | 0 | 0 | 0 | 356, 1206 ms |
+| memory | 8 | 16 | 16 | 0 | 0 | 0 | 0 | 0 | 1339, 5275 ms |
+| own-work | 8 | 16 | 16 | 0 | 0 | 0 | 0 | 0 | 324, 448 ms |
+| own-wait | 8 | 14 | 14 | 0 | 0 | 0 | 0 | 2 | 290, 487 ms |
+| own-timer | 8 | 16 | 16 | 0 | 0 | 0 | 0 | 0 | 353, 499 ms |
+| slow-net | 8 | 16 | 10 | 0 | 6 | 0 | 0 | 0 | 319, 1397 ms |
+| chain-2-known | 8 | 16 | 8 | 0 | 8 | 0 | 0 | 0 | 323, 1315 ms |
+| slow-net-known | 8 | 16 | 8 | 0 | 8 | 0 | 0 | 0 | 325, 509 ms |
+| own-work-back | 8 | 16 | 16 | 0 | 0 | 0 | 0 | 0 | 463, 762 ms |
+| hog-back | 8 | 15 | 13 | 0 | 2 | 0 | 0 | 1 | 427, 655 ms |
+| chain-3-back | 8 | 16 | 16 | 0 | 0 | 0 | 0 | 0 | 458, 757 ms |
+| hung-window-back | 8 | 16 | 10 | 0 | 6 | 0 | 0 | 0 | 1476, 1760 ms |
+| hog-alone | 8 | 16 | 1 | 0 | 2 | 13 | 0 | 0 | 1270, 1295 ms |
+| chain-3-alone | 8 | 16 | 16 | 0 | 0 | 0 | 0 | 0 | 1285, 1558 ms |
+| cold-start | 7 | 13 | 13 | 0 | 0 | 0 | 0 | 3 | 427, 533 ms |
+| cold-start-scan | 7 | 13 | 13 | 0 | 0 | 0 | 0 | 3 | 441, 584 ms |
+| dead-folder | 8 | 16 | 0 | 0 | 16 | 0 | 0 | 0 | 437, 706 ms |
+| memory-start | 8 | 16 | 16 | 0 | 0 | 0 | 0 | 0 | 1173, 4234 ms |
+| **all** | | 438 | 329 | 0 | 96 | 13 | 0 | 10 | |
+
+* No wrong answer, no innocent program. "Not sure" or not noticed: 96 + 13 of 438. All 13 not noticed are hog-alone, where our program rests because nobody is there.
+* Our own program had a share in 25 of 438 freezes. In 7 of them 158 to 958 ms: there it had asked the frozen window whether it still answers, and the wait was booked on that question; the answer was "not sure" each time. This mistake is repaired since 795328f. In the other 18 it was 7 to 30 ms, with memory, memory-start and the cold starts.

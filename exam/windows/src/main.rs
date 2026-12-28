@@ -40,6 +40,11 @@ fn main() {
             win::start::run(&args[1..]);
             return;
         }
+        // Eats the memory and ends.
+        Some(s) if s == "eat" => {
+            win::cast::eater(&args[1..]);
+            return;
+        }
         // One of the many short-lived children: works for that many milliseconds.
         Some(n) if n.parse::<u16>().is_ok() => {
             win::sys::spin_until(win::sys::qpc() + win::sys::ticks(n.parse::<f64>().unwrap_or(0.0)));

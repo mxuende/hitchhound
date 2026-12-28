@@ -11,10 +11,10 @@ on:
         type: boolean
         default: true
       jobs:
-        description: How many machines play, 1 to 10
+        description: How many machines play
         type: choice
         default: "10"
-        options: ["1", "2", "4", "5", "8", "10"]
+        options: ["1", "2", "4", "5", "6", "7", "8", "10", "12"]
       system:
         description: Which Windows (arm is Windows 11 on ARM, without rivals)
         type: choice
@@ -29,6 +29,10 @@ on:
         description: First seed; take one that was never played before
         type: string
         default: "1000"
+      version:
+        description: Our program from this commit, all 40 digits (empty for the newest); the contest itself is always the newest
+        type: string
+        default: ""
       causes:
         description: Only these causes, separated by commas (empty for all)
         type: string
@@ -69,10 +73,20 @@ jobs:
           JOBS: ${{ inputs.jobs }}
           FIRST: ${{ inputs.first_seed }}
           CAUSES: ${{ inputs.causes }}
+          VERSION: ${{ inputs.version }}
         run: |
+          [[ "$VERSION" =~ ^([0-9a-f]{40})?$ ]] || { echo "::error::version must have all 40 digits"; exit 1; }
           [[ "$FIRST" =~ ^[0-9]{1,9}$ ]] || { echo "::error::first_seed must be a number"; exit 1; }
           [[ "$CAUSES" =~ ^[a-z0-9,-]*$ ]] || { echo "::error::causes: only names and commas"; exit 1; }
           echo "machines=[$(seq -s, 0 $((JOBS - 1)))]" >> "$GITHUB_OUTPUT"
+
+      - name: Our program in the version asked for
+        if: inputs.version != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.version }}
+          path: ours
+          persist-credentials: false
 
       - name: Build the contest and our program
         timeout-minutes: 10
@@ -81,8 +95,10 @@ jobs:
           mkdir -p players
           cargo build --release --locked --manifest-path exam/windows/Cargo.toml
           cp exam/windows/target/release/arena.exe players/
-          cargo build --release --locked --manifest-path crates/win/Cargo.toml
-          cp target/release/lagcam.exe players/
+          ours=.; [ -d ours ] && ours=ours
+          echo "the contest is $(git rev-parse HEAD), our program is $(git -C $ours rev-parse HEAD)"
+          (cd $ours && cargo build --release --locked --manifest-path crates/win/Cargo.toml)
+          cp $ours/target/release/lagcam.exe players/
 
       # An early answer, before anything else takes time: does recording really work here?
       - name: Can the contest take place on this kind of machine?

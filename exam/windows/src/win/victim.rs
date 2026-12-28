@@ -227,7 +227,7 @@ fn play(o: &Orders, start: i64, mut act: Action, w: HWND, screen: &mut Screen) {
         })
         .collect();
     // From when to when the culprit means to be at it.
-    let before = 2 * LEAD_MS + if o.plan.cause.plain() == Cause::Memory { PRESSURE_MS } else { 0 };
+    let before = 2 * LEAD_MS + if o.plan.cause.plain() == Cause::Memory && o.plan.cause != Cause::MemoryOld { PRESSURE_MS } else { 0 };
     let windows: Vec<(i64, i64)> = moments.iter().map(|(begin, end)| (begin - ticks(f64::from(before)), *end)).collect();
     let mut next = 0;
     let mut next_chat = 0;
@@ -304,7 +304,7 @@ type Action = Box<dyn FnMut(usize, i64)>;
 fn action(o: &Orders) -> Result<Action, String> {
     let p = &o.plan;
     Ok(match p.cause.plain() {
-        Cause::Chain2Known | Cause::SlowNetKnown | Cause::OwnWorkBack | Cause::HogBack | Cause::Chain3Back | Cause::HungWindowBack | Cause::HogAlone | Cause::Chain3Alone | Cause::MemoryStart => {
+        Cause::Chain2Known | Cause::SlowNetKnown | Cause::OwnWorkBack | Cause::HogBack | Cause::Chain3Back | Cause::HungWindowBack | Cause::HogAlone | Cause::Chain3Alone | Cause::MemoryStart | Cause::MemoryOld => {
             return Err("not a plain cause".into())
         }
         Cause::Hog | Cause::HighBurst | Cause::ChildSwarm => {

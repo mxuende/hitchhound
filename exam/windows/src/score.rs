@@ -247,6 +247,8 @@ fn lagcam(s: &Scene, files: &[String], planned: usize, of: &Found) -> Answers {
             "system" if s.cause == Cause::DeadFolder => Kind,
             // It may say who took the most. Then that has to be the culprit.
             "memory" if s.cause.plain() == Cause::Memory => match j.get("name").str() {
+                // Whoever took it is gone when the victim freezes.
+                "" if s.cause == Cause::MemoryOld => Right,
                 "" => Kind,
                 name => s.part_of(name, 0).map_or(Innocent, by_part),
             },
@@ -687,6 +689,12 @@ mod tests {
         assert_eq!(says("memory-start", "memory", "culpriba.exe"), "right");
         assert_eq!(says("memory-start", "memory", "decoyabc.exe"), "WRONG");
         assert_eq!(says("memory-start", "program", "culpriba.exe"), "right");
+        assert_eq!(says("memory-old", "memory", ""), "right");
+        assert_eq!(says("memory-old", "memory", "culpriba.exe"), "right");
+        assert_eq!(says("memory-old", "memory", "decoyabc.exe"), "WRONG");
+        assert_eq!(says("memory-old", "itself", ""), "WRONG");
+        assert_eq!(says("memory-old", "slow_disk", ""), "WRONG");
+        assert_eq!(says("memory-old", "unknown", ""), "not sure");
         // The others made it much longer: no truth, no case.
         let slowed = round("cold-start", "lagcam").to_string().replace("\"ms\":999.5", "\"ms\":999.5,\"alone_ms\":600");
         assert!(slowed.contains("alone_ms"));

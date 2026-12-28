@@ -102,7 +102,9 @@ fn lines_of_design(rows: &[&Row], out: &mut String) {
     let mut after: Vec<f64> = real.iter().filter_map(|r| r.after_ms).collect();
     after.sort_by(f64::total_cmp);
     let share = |n: usize, of: usize| if of == 0 { "-".into() } else { format!("{:.1}%", 100.0 * n as f64 / of as f64) };
-    let fewest = Cause::ALL.iter().map(|c| real.iter().filter(|r| r.cause == *c && (!r.alone || c.lonely())).count()).min().unwrap_or(0);
+    // The freezes of one round are alike, so they are one case together.
+    let separate = |c: Cause| real.iter().filter(|r| r.cause == c && (!r.alone || c.lonely())).map(|r| r.seed).collect::<BTreeSet<_>>().len();
+    let fewest = Cause::ALL.into_iter().map(separate).min().unwrap_or(0);
     let says = |ok: bool| if ok { "holds" } else { "**FAILS**" };
     let _ = writeln!(out, "## LagCam against the lines of docs/DESIGN.md\n");
     let _ = writeln!(out, "| line | result | |\n|---|---|---|");
@@ -116,8 +118,8 @@ fn lines_of_design(rows: &[&Row], out: &mut String) {
     }
     let ours: Vec<f64> = real.iter().map(|r| r.ours_ms).filter(|x| *x > 0.0).collect();
     let _ = writeln!(out, "| no time booked on our own program | {} of {total}, the most {:.0} ms | {} |", ours.len(), ours.iter().fold(0.0, |a: f64, b| a.max(*b)), says(ours.is_empty()));
-    let _ = writeln!(out, "| cases per cause: at least 10 | {fewest} for the rarest | {} |\n", says(fewest >= 10));
-    let _ = writeln!(out, "| cause | right | kind only | not sure | not noticed | WRONG | of these innocent | nobody there: right / not sure / not noticed / WRONG | all together | void | verdict after, middle and longest ms |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+    let _ = writeln!(out, "| separate cases per cause: at least 10 | {fewest} for the rarest | {} |\n", says(fewest >= 10));
+    let _ = writeln!(out, "| cause | right | kind only | not sure | not noticed | WRONG | of these innocent | nobody there: right / not sure / not noticed / WRONG | all together | separate cases | void | verdict after, middle and longest ms |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
     for c in Cause::ALL {
         let mine: Vec<&&Row> = rows.iter().filter(|r| r.cause == c).collect();
         if mine.is_empty() {
@@ -133,7 +135,7 @@ fn lines_of_design(rows: &[&Row], out: &mut String) {
         let alone = |word: &str| mine.iter().filter(|r| r.alone && r.result() == word).count();
         let _ = write!(out, " {} / {} / {} / {} |", alone("right") + alone("kind only"), alone("not sure"), alone("not noticed"), alone("WRONG"));
         let void = mine.iter().filter(|r| r.top.is_none()).count();
-        let _ = write!(out, " {} | {void} |", mine.len() - void);
+        let _ = write!(out, " {} | {} | {void} |", mine.len() - void, separate(c));
         let _ = write!(out, " {:.0}, {:.0} |", after.get(after.len() / 2).unwrap_or(&0.0), after.last().unwrap_or(&0.0));
         out.push('\n');
     }
@@ -343,12 +345,16 @@ mod tests {
         let mut alone = all.clone();
         alone.extend((10..40).map(|i| Row { alone: true, noticed: false, ..row(i, "lagcam", Cause::Hog, Outcome::Nothing) }));
         let t = table(alone.clone());
-        assert!(!t.contains("FAILS") && t.contains("| 0 / 0 / 30 / 0 | 40 | 0 |") && t.contains("not noticed 30 |"), "{t}");
+        assert!(!t.contains("FAILS") && t.contains("| 0 / 0 / 30 / 0 | 40 | 10 | 0 |") && t.contains("not noticed 30 |"), "{t}");
         alone.last_mut().unwrap().top = Some(Outcome::Innocent);
         assert!(table(alone).contains("innocent programs named: 0 | 1 | **FAILS**"));
         let mut booked = all.clone();
         booked[3].ours_ms = 32.0;
-        assert!(table(booked).contains("our own program | 1 of 280, the most 32 ms | **FAILS**"));
+        assert!(table(booked).contains("our own program | 1 of 290, the most 32 ms | **FAILS**"));
+        // The two freezes of a round are one case.
+        let mut pairs = all.clone();
+        pairs.iter_mut().for_each(|r| (r.seed, r.stall) = (r.seed / 2, r.seed as usize % 2));
+        assert!(table(pairs).contains("5 for the rarest | **FAILS**"));
         let mut few = all;
         few.retain(|r| r.cause != Cause::Mutex || r.seed == 0);
         assert!(table(few).contains("1 for the rarest | **FAILS**"));

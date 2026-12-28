@@ -31,7 +31,7 @@ impl Cast {
         let job = Job::new()?;
         let mut cast = Cast { programs: Vec::new(), dir: work.to_path_buf(), picture: Json::Null, early: Vec::new(), _job: job };
         let mut roles = plan.cast();
-        if plan.cause == Cause::ChildSwarm || plan.cause.starts() {
+        if plan.cause.has_child() {
             std::fs::copy(&me, work.join(format!("{}.exe", plan.exe(Role::Child)))).map_err(|e| e.to_string())?;
         }
         for role in roles.drain(..) {
@@ -65,7 +65,7 @@ impl Cast {
             ])
         };
         let mut v: Vec<Json> = self.programs.iter().map(one).collect();
-        if plan.cause == Cause::ChildSwarm || plan.cause.starts() {
+        if plan.cause.has_child() {
             // The short-lived ones: all under one name, their numbers as whoever started them noted them.
             let pids = said.iter().flat_map(|j| j.get("children").arr().to_vec()).collect();
             v.push(Json::obj([
