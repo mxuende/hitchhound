@@ -102,6 +102,12 @@ impl Draw {
         self.other.push(Event { t: ms(b), kind: Kind::IoDone { id, dev } });
         self
     }
+    /// At `t` a request ends that began before the recording.
+    #[allow(dead_code)]
+    pub fn stray(&mut self, t: f64) -> &mut Draw {
+        self.other.push(Event { t: ms(t), kind: Kind::IoDone { id: u64::MAX - self.other.len() as u64, dev: 1 } });
+        self
+    }
     /// The least free memory and all memory, in MB.
     pub fn free(&mut self, free: u64, all: u64) -> &mut Draw {
         self.trace.free = Some((free << 20, all << 20));

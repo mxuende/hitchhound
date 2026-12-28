@@ -1301,13 +1301,13 @@ fn whoever_moves_the_mouse_ends_no_wait_for_a_window() {
 }
 
 /// app.exe waits from 1000.5 to 1700 for hung.exe, which sleeps. A program called `us` asks both every 100 ms whether they still
-/// answer; app.exe does, even while it waits. From 1300 on it is asked no more.
-fn asked_by_us(us: &str, wait: Off) -> Verdict {
+/// answer; app.exe does, even while it waits, and works for `work` ms then. From 1300 on it is asked no more.
+fn asked_by_us(us: &str, wait: Off, work: f64) -> Verdict {
     let mut d = Draw::new(4);
     let (app, hung, we) = (d.program("app.exe"), d.program("hung.exe"), d.program(us));
     d.driver(3, 1.0, 1.1, "storport.sys");
     let ask = |d: &mut Draw, cpu: u16, whom: Tid, t: f64, off: Off| {
-        d.woken_by(t, we, Waker::Timer).run(2, we, t + 0.05, t + 0.25, WAIT).wake(t + 0.2, whom, we).run(cpu, whom, t + 0.25, t + 0.31, off);
+        d.woken_by(t, we, Waker::Timer).run(2, we, t + 0.05, t + 0.25, WAIT).wake(t + 0.2, whom, we).run(cpu, whom, t + 0.25, t + 0.25 + work, off);
         d.wake(t + 0.28, we, whom).run(2, we, t + 0.32, t + 0.4, SLEEP);
     };
     for i in 0..9 {
@@ -1325,10 +1325,10 @@ fn asked_by_us(us: &str, wait: Off) -> Verdict {
 #[test]
 fn our_own_question_ends_no_wait() {
     for wait in [WAIT, REPLY, Off::Wait(Why::Window)] {
-        let v = asked_by_us("lagcam.exe", wait);
+        let v = asked_by_us("lagcam.exe", wait, 0.06);
         assert!(name(&v.culprit) == "hung.exe" && v.sure == Certain, "{wait:?} {v:#?}");
     }
-    let v = asked_by_us("other.exe", WAIT);
+    let v = asked_by_us("other.exe", WAIT, 0.06);
     assert!(v.sure == Unsure || name(&v.culprit) == "hung.exe", "{v:#?}");
 }
 
@@ -1712,4 +1712,192 @@ fn a_message_of_somebody_who_was_idle_is_no_answer() {
             assert!(v.sure == Unsure || !["hung.exe", "other.exe"].contains(&name(&v.culprit).as_str()), "{rest:?} {other} {answers} {v:#?}");
         }
     }
+}
+
+#[test]
+fn a_slow_disk_is_no_answer_for_pages_that_were_lost() {
+    // An old program, or one that was started just now, fetches its pages one by one from a disk that needs 60 ms for each.
+    // Memory was eaten a while ago, and nearly all is free again.
+    for (started, old) in [(None, true), (Some(0.0), true), (Some(20_000.0), true), (Some(29_800.0), false)] {
+        for faults in [true, false] {
+            let mut d = Draw::new(4);
+            let app = d.program("app.exe");
+            let pid = d.trace.threads[&app].pid;
+            if let Some(t) = started {
+                d.trace.started.insert(pid, ms(t));
+            }
+            d.driver(3, 1.0, 1.1, "storport.sys").loads(0, app, 30_000.0, 10, 5.0, "C:\\app\\app.exe");
+            for i in 0..12 {
+                let t = 30_060.0 + 61.0 * i as f64;
+                // (a page that came with another one shows only as a request)
+                if faults {
+                    d.loads(0, app, t, 1, 60.0, "C:\\app\\app.exe");
+                } else {
+                    d.run(0, app, t, t + 0.9, Off::Wait(Why::Io)).disk(app, t + 0.9, t + 60.9, 64).interrupt(t + 60.9, app);
+                }
+            }
+            d.run(0, app, 30_792.0, 30_793.0, WAIT).free(15_000, 16_384);
+            let v = d.ask(app, 30_000.0, 30_793.0);
+            assert!(!old || v.sure == Unsure || memory(&v), "{started:?} {faults} {v:#?}");
+        }
+    }
+}
+
+/// app.exe waits from 1000 for the window of hung.exe, which hangs until 2100. busy.exe sends app.exe something at 1860, and that
+/// takes app.exe `work` ms (so it is no mere poke). Before that busy.exe slept, or computed. `asked`: app.exe had turned to
+/// busy.exe first, and asks hung.exe only then.
+fn something_sent_meanwhile(work: f64, computes: bool, asked: bool, replies: bool) -> Verdict {
+    let window = Off::Wait(Why::Window);
+    let mut d = Draw::new(4);
+    let (app, hung, busy) = (d.program("app.exe"), d.program("hung.exe"), d.program("busy.exe"));
+    d.driver(3, 1.0, 1.1, "storport.sys").run(1, hung, 0.0, if asked { 0.5 } else { 990.0 }, if asked { WAIT } else { SLEEP });
+    d.run(2, busy, 900.0, 900.5, if asked { WAIT } else { SLEEP });
+    d.interrupt(999.9, app).run(0, app, 1000.0, 1000.5, window);
+    if asked {
+        d.wake(1000.4, busy, app);
+    }
+    if asked {
+        d.run(2, busy, 1000.6, 1001.0, SLEEP).woken_by(1859.9, busy, Waker::Timer).run(2, busy, 1860.0, 1860.5, WAIT);
+    } else if computes {
+        d.interrupt(1000.45, busy).run(2, busy, 1000.6, 1860.5, SLEEP);
+    } else {
+        d.woken_by(1859.9, busy, Waker::Timer).run(2, busy, 1860.0, 1860.5, SLEEP);
+    }
+    d.wake(1860.3, app, busy).run(0, app, 1860.5, 1860.5 + work, window);
+    if asked {
+        d.wake(1860.4 + work, hung, app).run(1, hung, 1860.6 + work, 2100.5, WAIT);
+    } else {
+        if replies {
+            d.wake(1860.4 + work, busy, app);
+        }
+        d.woken_by(2100.0, hung, Waker::Timer).run(1, hung, 2100.1, 2100.5, SLEEP);
+    }
+    d.wake(2100.3, app, hung).run(0, app, 2100.6, 2106.0, WAIT);
+    d.ask(app, 1000.5, 2101.0)
+}
+
+#[test]
+fn whoever_only_sends_a_window_something_did_not_hold_it_up() {
+    for work in [0.2, 1.5, 3.0, 12.0] {
+        for (computes, replies) in [(false, false), (true, false), (false, true), (true, true)] {
+            let v = something_sent_meanwhile(work, computes, false, replies);
+            assert!(v.sure == Unsure || name(&v.culprit) == "hung.exe", "{work} {computes} {replies} {v:#?}");
+        }
+        // it had been asked, and only after its answer comes the next question
+        expect(&something_sent_meanwhile(work, false, true, false), "busy.exe", How::SlowAnswer, Likely);
+    }
+}
+
+#[test]
+fn our_own_question_ends_no_wait_even_if_the_window_has_more_to_do_then() {
+    for work in [1.9, 2.1, 5.0, 20.0] {
+        let v = asked_by_us("lagcam.exe", Off::Wait(Why::Window), work);
+        assert!(name(&v.culprit) == "hung.exe" && v.sure >= Likely, "{work} {v:#?}");
+    }
+}
+
+/// app.exe waits from 1000 for the window of hung.exe, which hangs until 2100. From `first` on the mouse moves every `every` ms, and
+/// each move that wakes app.exe costs it `work` ms. A real mouse arrives through Windows (csrss.exe or a driver); a program for
+/// remote control sends it itself.
+fn the_mouse_moves(from: Option<&str>, first: f64, every: f64, work: f64) -> Verdict {
+    let window = Off::Wait(Why::Window);
+    let mut d = Draw::new(4);
+    let (app, hung) = (d.program("app.exe"), d.program("hung.exe"));
+    let mouse = from.map(|n| d.program(n));
+    d.driver(3, 1.0, 1.1, "storport.sys").run(1, hung, 0.0, 990.0, SLEEP);
+    d.interrupt(999.9, app).run(0, app, 1000.0, 1000.5, window);
+    let mut t = first;
+    while t < 2090.0 {
+        match mouse {
+            Some(m) => drop(d.woken_by(t, m, Waker::Timer).run(2, m, t + 0.05, t + 0.2, SLEEP).wake(t + 0.1, app, m)),
+            None => {
+                let by = Waker::Driver(d.text("mouclass.sys"));
+                d.woken_by(t + 0.1, app, by);
+            }
+        }
+        d.run(0, app, t + 0.25, t + 0.25 + work, window);
+        t += every;
+    }
+    d.woken_by(2100.0, hung, Waker::Timer).run(1, hung, 2100.1, 2100.5, SLEEP).wake(2100.3, app, hung).run(0, app, 2100.6, 2106.0, WAIT);
+    d.ask(app, 1000.5, 2101.0)
+}
+
+#[test]
+fn the_mouse_answers_no_question_wherever_it_comes_from() {
+    let mut named = 0;
+    for from in [Some("csrss.exe"), None, Some("remote.exe")] {
+        for first in [1005.0, 1300.0, 1860.0, 2050.0] {
+            for every in [8.0, 90.0, 5000.0] {
+                // (4 ms of work in every 8 would be its own doing)
+                for work in [0.1, if every < 10.0 { 0.5 } else { 1.5 }, if every < 10.0 { 1.0 } else { 4.0 }] {
+                    let v = the_mouse_moves(from, first, every, work);
+                    assert!(v.sure == Unsure || name(&v.culprit) == "hung.exe", "{from:?} {first} {every} {work} {v:#?}");
+                    named += (v.sure > Unsure) as u32;
+                }
+            }
+        }
+    }
+    println!("hung.exe named in {named} of 108");
+    // (the rest is "not sure": it may have waited for its own timer first and for hung.exe only then)
+    assert!(named >= 24, "{named} of 108");
+}
+
+/// For 300 ms app.exe reads `mine` KB in every request, and other.exe `theirs`; `n` and `m` requests of them are open all the time.
+/// The disk manages 200 MB/s and works them off in turn. Every wait of app.exe is for one of its own requests.
+fn both_read(n: usize, mine: u32, m: usize, theirs: u32) -> Verdict {
+    let mut d = Draw::new(4);
+    let (app, other) = (d.program("app.exe"), d.program("other.exe"));
+    let more = d.thread(app);
+    d.driver(3, 1.0, 1.1, "storport.sys").run(1, other, 90.0, 90.5, WAIT).run(2, more, 90.0, 90.5, WAIT);
+    let took = |kb: u32| 0.1 + f64::from(kb) / 200.0;
+    // the queue: whose, and since when
+    let mut queue: std::collections::VecDeque<(bool, f64)> = (0..n.max(m)).flat_map(|i| [(i < m).then_some((false, 100.0)), (i < n).then_some((true, 100.0))]).flatten().collect();
+    let (mut t, mut last) = (100.0, 100.0);
+    d.run(0, app, 99.0, 100.1, Off::Wait(Why::Io));
+    while t < 400.0 {
+        let (ours, since) = queue.pop_front().unwrap();
+        t += took(if ours { mine } else { theirs });
+        d.disk(if ours { app } else { other }, since, t, if ours { mine } else { theirs });
+        if ours && t < 400.0 && t > last + 0.3 {
+            d.interrupt(t + 0.01, app).run(0, app, t + 0.05, t + 0.15, Off::Wait(Why::Io));
+            last = t + 0.15;
+        }
+        queue.push_back((ours, t));
+    }
+    d.interrupt(t + 0.01, app).run(0, app, t + 0.05, t + 5.0, WAIT);
+    d.ask(app, 100.1, t + 1.0)
+}
+
+#[test]
+fn whoever_filled_the_queue_himself_was_not_held_up_by_the_other() {
+    // most of the bytes are its own, however many small requests the other one has
+    for (n, mine, m, theirs) in [(8, 1024, 8, 64), (4, 512, 32, 4), (8, 256, 8, 256), (16, 64, 4, 256), (2, 1024, 32, 16), (32, 4, 1, 256), (32, 4, 2, 192)] {
+        let v = both_read(n, mine, m, theirs);
+        assert!(v.sure == Unsure || v.culprit == Culprit::Itself, "{n} {mine} {m} {theirs} {v:#?}");
+    }
+    // the other one wants far more
+    for (n, mine, m, theirs) in [(1, 64, 16, 1024), (1, 256, 32, 256), (2, 64, 16, 512)] {
+        expect(&both_read(n, mine, m, theirs), "other.exe", How::FloodedDisk, Likely);
+    }
+}
+
+/// culprit.exe filled the disk's queue just before the recording begins; app.exe waits for a small request behind it.
+fn queue_from_before(told: bool) -> Verdict {
+    let mut d = Draw::new(4);
+    let app = d.program("app.exe");
+    d.driver(3, 1.0, 1.1, "storport.sys").run(0, app, 99.0, 100.0, Off::Wait(Why::Io)).disk(app, 100.0, 700.0, 16);
+    if told {
+        for i in 0..40 {
+            d.stray(110.0 + 14.5 * i as f64);
+        }
+    }
+    d.interrupt(700.0, app).run(0, app, 700.1, 705.0, WAIT);
+    d.ask(app, 100.0, 701.0)
+}
+
+#[test]
+fn a_disk_with_requests_from_before_the_recording_is_not_called_slow() {
+    assert_eq!(queue_from_before(true).sure, Unsure);
+    let v = queue_from_before(false);
+    assert!(matches!(v.culprit, Culprit::SlowDisk { .. }) || v.sure == Unsure, "{v:#?}");
 }

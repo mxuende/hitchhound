@@ -210,6 +210,8 @@ pub struct Blame<'a> {
     speeds: Map<u32, (Speed, Speed)>,
     /// How long requests of a kind (disk, writing, size) take while nobody else wants anything from the disk.
     alone: Map<(u32, bool, u32), Option<f64>>,
+    /// Per disk: what everybody wanted from it during the stall, in bytes and in time of the disk.
+    loads: Map<u32, Vec<(Actor, f64, f64)>>,
     refusals: Vec<Refusal>,
     /// Own time of the frozen thread by whose code it was in (`None`: its own), as far as anybody looked.
     inside: Map<Option<Str>, f64>,
@@ -259,6 +261,7 @@ impl<'a> Blame<'a> {
             relations: Map::default(),
             speeds: Map::default(),
             alone: Map::default(),
+            loads: Map::default(),
             refusals: vec![],
             inside: Map::default(),
             unseen: Map::default(),
@@ -434,6 +437,7 @@ impl<'a> Blame<'a> {
             // a closer look shows every single pause of the frozen thread
             let seen = known && q.depth == 0 && q.owner == NOBODY && by >= SPECIAL && self.seen(th, by, a, tw.min(b), tw);
             let real = if known && !seen { self.goes_on(th, k) } else { None };
+            let real = if real.is_none() && known && why == Why::Window { self.goes_on_after_ours(th, by, g0, tw) } else { real };
             if let Some(real) = real {
                 // only a poke: the wait went on afterwards
                 self.guessing |= !real.sure;
@@ -533,6 +537,31 @@ impl<'a> Blame<'a> {
         Some(if passed_on || self.poke(th, k) == Some(true) { Real { by: end.by, from, to: end.t, sure: false } } else { Real { by: here.by, from, to: here.t, sure: false } })
     }
 
+    /// The window `th` waited for another one from `from` on, and at `tw` we asked it whether it still answers. That ends no wait,
+    /// even if it had more to do then than to answer us (it works off whatever has come in). Who ended it later?
+    fn goes_on_after_ours(&self, th: Th, by: Th, from: Ns, tw: Ns) -> Option<Real> {
+        let ix = self.ix;
+        if by >= SPECIAL || !self.ours.contains(&ix.prog(by)) || ix.prog(by) == ix.prog(th) {
+            return None;
+        }
+        let me = &ix.threads[th as usize];
+        let run = |k: usize| me.runs.get(k).map(|r| ix.runs[*r as usize]);
+        let first = me.runs.partition_point(|r| ix.runs[*r as usize].b <= tw);
+        for k in (first..me.runs.len()).take(2_000) {
+            let (r, next) = (run(k)?, run(k + 1)?);
+            match r.end {
+                End::Ready => continue,
+                End::Wait(Why::Window) if r.b < self.to => {}
+                _ => return None,
+            }
+            let end = self.woken(th, r.b, next.a, r.a).filter(|w| !w.odd)?;
+            if end.by < SPECIAL && !self.ours.contains(&ix.prog(end.by)) && !self.passes_on(end.by) {
+                return Some(Real { by: end.by, from, to: end.t, sure: self.steady(end.by, from.max(self.from), end.t) });
+            }
+        }
+        None
+    }
+
     /// Did `th` do one and the same thing from `a` to `b`: one long sleep, one long wait, or computing without a break?
     /// After every poke we queue up anew, so somebody may have come in between who did not hold us up for the whole time.
     /// Whoever lives a life of its own meanwhile, with many short sleeps and waits, is such a one.
@@ -618,6 +647,14 @@ impl<'a> Blame<'a> {
 
     #[allow(clippy::too_many_arguments)]
     fn waiting(&mut self, th: Th, why: Why, by: Th, g0: Ns, tw: Ns, a: Ns, b: Ns, at: usize, q: Quest) {
+        let was = self.guessing;
+        self.guessing |= why == Why::Window && self.still_waits_for_another(th, by, tw);
+        self.waited(th, why, by, g0, tw, a, b, at, q);
+        self.guessing = was;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn waited(&mut self, th: Th, why: Why, by: Th, g0: Ns, tw: Ns, a: Ns, b: Ns, at: usize, q: Quest) {
         let ix = self.ix;
         let me = &ix.threads[th as usize];
         if why == Why::NoMemory {
@@ -1032,6 +1069,51 @@ impl<'a> Blame<'a> {
         let w = &ix.threads[th as usize].wakes;
         let k = w.partition_point(|w| ix.wakes[*w as usize].t < g0.saturating_sub(MS));
         ix.prog(by) != p && w[k..].iter().map(|w| ix.wakes[*w as usize]).take_while(|x| x.t < tw).take(1000).any(|x| ix.prog(x.target) == ix.prog(by))
+    }
+
+    /// `by` ended a wait of the window thread `th` for another window at `tw`. Every message that is sent to `th` ends it too, and
+    /// then `th` waits on for the answer. So if it went on waiting for a window during the stall, and somebody else ended that,
+    /// was `by` the one that was asked, or did it only send something? It was asked if `th` visibly asked the other one only
+    /// afterwards. (That `th` had turned to `by` before proves nothing: that may have been a note, or an answer.)
+    fn still_waits_for_another(&self, th: Th, by: Th, tw: Ns) -> bool {
+        let ix = self.ix;
+        let me = &ix.threads[th as usize];
+        let run = |k: usize| me.runs.get(k).map(|r| ix.runs[*r as usize]);
+        // whom did it wake in this run, and who had woken it for that?
+        let told = |r: Run, p: Prog| {
+            let n = me.wakes.partition_point(|w| ix.wakes[*w as usize].t < r.a);
+            me.wakes[n..].iter().map(|w| ix.wakes[*w as usize]).take_while(|w| w.t <= r.b).any(|w| ix.prog(w.target) == p)
+        };
+        let woken = |k: usize| run(k).and_then(|r| { let p = run(k.checked_sub(1)?)?; self.woken(th, p.b, r.a, p.a) });
+        let of = |w: Option<Wake>| w.filter(|w| w.by < SPECIAL).map(|w| ix.prog(w.by));
+        let first = me.runs.partition_point(|r| ix.runs[*r as usize].b <= tw);
+        let p = if by < SPECIAL { Some(ix.prog(by)) } else { None };
+        let much = (2e6f64).max(0.02 * len(self.from, self.to));
+        let mut more = 0.0;
+        for k in (first..me.runs.len()).take(2_000) {
+            let (Some(r), Some(next)) = (run(k), run(k + 1)) else { break };
+            if r.b >= self.to {
+                break;
+            }
+            let waited = len(r.b, next.a.min(self.to));
+            match r.end {
+                End::Wait(Why::Window) => {}
+                End::Wait(_) if waited > 2e6 => break,
+                _ => continue,
+            }
+            let Some(end) = woken(k + 1) else { break };
+            let other = of(Some(end)).filter(|x| Some(*x) != p && !self.ours.contains(x));
+            if other.is_some_and(|x| told(r, x) && of(woken(k)) != Some(x)) {
+                return false; // a new question
+            }
+            if end.by >= SPECIAL || other.is_some() {
+                more += waited;
+                if more >= much {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Did `th` wake a thread shortly before or during this wait of which the recording does not say whose it is?
@@ -2302,6 +2384,33 @@ impl<'a> Blame<'a> {
         (users, least, others)
     }
 
+    /// Did `who` want clearly more from the disk during the stall than `own`, in bytes and in time of the disk? If not, `own`
+    /// filled the queue itself as much, or one of them had many small requests and the other few large ones: then who held
+    /// up whom depends on the disk.
+    fn wanted_more(&mut self, dev: u32, who: Actor, own: Actor) -> bool {
+        let ix = self.ix;
+        if !self.loads.contains_key(&dev) {
+            let (from, to) = (self.from, self.to);
+            let (s, _) = self.speed(dev);
+            let mut all: Vec<(Actor, f64, f64)> = vec![];
+            if let Some(d) = ix.devs.get(&dev) {
+                let k = d.reach.partition_point(|r| *r <= from);
+                for x in d.ios[k..].iter().take(50_000).map(|i| ix.ios[*i as usize]).take_while(|x| x.a < to).filter(|x| x.b > from) {
+                    let who = self.asker_of(&x).0;
+                    let (bytes, cost) = (x.bytes as f64, s.seek + x.bytes as f64 * s.per_byte);
+                    match all.iter_mut().find(|a| a.0 == who) {
+                        Some(a) => (a.1, a.2) = (a.1 + bytes, a.2 + cost),
+                        None => all.push((who, bytes, cost)),
+                    }
+                }
+            }
+            self.loads.insert(dev, all);
+        }
+        let of = |who: Actor| self.loads[&dev].iter().find(|a| a.0 == who).map_or((0.0, 0.0), |a| (a.1, a.2));
+        let (them, us) = (of(who), of(own));
+        them.0 > 1.5 * us.0 && them.1 > 1.5 * us.1
+    }
+
     /// All bytes wanted from the disk in this time.
     fn wanted(&self, dev: u32, since: Ns, tw: Ns) -> f64 {
         let ix = self.ix;
@@ -2404,6 +2513,8 @@ impl<'a> Blame<'a> {
                 // the system hardly ever reads or writes for itself: somebody made it do so, and we do not see who
                 let was = self.guessing;
                 self.guessing |= u.who == Actor::System || u.doubt > 0.2 * u.ns;
+                let more = self.wanted_more(io.dev, u.who, own);
+                self.guessing |= !more;
                 let n = self.step(at, u.who, How::FloodedDisk);
                 self.charge_servant(n, u.hand, ns, u.ns > 0.2 * total, since, tw);
                 self.guessing = was;
@@ -2413,6 +2524,12 @@ impl<'a> Blame<'a> {
             // Slow by itself, or slower than we thought under what others had given it to do? The second cannot be
             // ruled out if that was a lot: a disk with a full cache is many times slower than before.
             self.guessing |= others > 4 << 20;
+            // Requests from before the recording were still open: nobody knows whose they were, or how much they wanted.
+            let k = ix.strays.partition_point(|t| *t < since);
+            self.guessing |= ix.strays.get(k).is_some_and(|t| *t <= tw);
+            // Lost pages that are fetched back one by one: the disk may be slow, but why had they been lost?
+            let paging = io.paging || self.pages(ix.prog(io.th));
+            self.guessing |= paging && !self.first_time(io.th);
             let n = self.step(at, Actor::Disk(io.dev), How::SlowAnswer);
             self.charge(n, NOBODY, span * (1.0 - explained));
         }
