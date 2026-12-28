@@ -27,12 +27,12 @@
 
 | | Goal | Latest result |
 | --- | --- | --- |
-| Right when it names a cause | at least 99% | 98.98% in the third secret exam (Linux). Real Windows: 88 of 90 in the last full run; since then 5 wrong answers in smaller runs, 4 of them the mistake below |
-| Innocent programs blamed | 0 | 3 of 750 in the third secret exam (Linux). Real Windows: 2 of 152 in the last full run, both times Hitchhound blamed itself; since then one virus scanner that was only waiting for a dead network folder |
-| Processor use of its own process | under 0.1% of one core | 0.02% while watching |
-| Memory | under 10 MB, plus at most 32 MB of buffers | 1.5 MB, plus 24 MB of buffers |
+| Right when it names a cause | at least 99% | 98.98% in the third secret exam (Linux). Real Windows: 88 of 90 in the last full run; since then 11 wrong answers in smaller runs, 9 of them the mistake below. In the newest ones none in 2,837 freezes with causes we had planned, one in 98 of people drawn by lot |
+| Innocent programs blamed | 0 | 3 of 750 in the third secret exam (Linux). Real Windows: 2 of 152 in the last full run, both times Hitchhound blamed itself; since then one virus scanner that was only doing what the frozen program had asked for, and one browser |
+| Processor use of its own process | under 0.1% of one core | 0 at rest, 0.04 to 0.09% while watching a busy computer |
+| Memory | under 10 MB, plus at most 32 MB of buffers | 2 to 3 MB, plus 24 MB of buffers |
 
-**Known mistake, repaired but not proven yet:** when a program has just been opened, it can say "memory ran short" although the program was only reading its own files. The first test with people drawn by lot showed it ([results](docs/RESULTS.md)). Another gap: when the system disk is full, it has no answer at all. There is no download until every planted cause passes on real Windows.
+**A mistake we made:** when a program had just been opened, it said "memory ran short" although the program was only reading its own files. The first test with people drawn by lot showed it ([results](docs/RESULTS.md)). Since the repair 24 of 26 such freezes were answered rightly and none wrongly; the big run over all causes is still to come. There is no download until every planted cause passes on real Windows.
 
 What it does not notice yet: a late mouse, stutter in full-screen games, a slow boot. When the computer is very busy it still misses freezes.
 Every detail that has to be right, and where it stands: [checklist](docs/CHECKLIST.md).

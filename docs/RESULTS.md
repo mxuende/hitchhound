@@ -203,7 +203,7 @@ Engine 77ea8f1. It has learned from both, so this proves nothing about new cause
 ## 2026-12-27: 28 people drawn by lot: failed. A full disk made us silent
 Run: https://github.com/mxuende/hitchhound/actions/runs/52128796053, version 5e0bf4b (before the repair of the "memory ran short" mistake). The logs of 11 people were lost at GitHub, so 17 people count: 210 minutes, 534 freezes a person would feel (132 of them while a program was starting), 148 of them planted.
 
-* Planted: 44 right, 99 "not sure", 2 right in kind, 1 not noticed, **1 wrong kind** ("memory ran short" while Paint was busy itself), **1 innocent**: a network folder did not answer, and we named the virus scanner that was waiting for the same folder.
+* Planted: 44 right, 99 "not sure", 2 right in kind, 1 not noticed, **1 wrong kind** ("memory ran short" while Paint was busy itself), **1 innocent**: a network folder did not answer, and we named the virus scanner. (Looked at later: the scanner was computing for the frozen program at that moment. It did what it had been asked to do, and that is not its fault. Repaired in facf208.)
 * Not planted: nobody knows the truth, but five times "it was busy itself" does not fit what an independent watcher saw, and once "memory ran short" could not be true.
 * **On computers whose disk is full we could not save a recording, and so never had an answer**: 179 of the answers contain nothing at all, for one person 77 of 84. A full disk is one of the main reasons why a computer is slow.
 * Of 26 notes 9 came at a bad moment. Three notes came without a freeze.
@@ -222,3 +222,23 @@ Runs: https://github.com/mxuende/hitchhound/actions/runs/52130321129, https://gi
 ## 2026-12-27: two contests with a fault in the test itself
 * Version 4c1fa89 (https://github.com/mxuende/hitchhound/actions/runs/52129626553), 33 freezes that count: 1 right, 3 right in kind, 14 "not sure", **15 wrong**. Five are the known mistake (a cold start called short memory). In the other ten, a dead network folder, the test program itself broke off the wait, and we said "it waited by itself": the scene was wrong, not the answer. It now waits until Windows gives up.
 * Version 5e9c2db on Windows 11 on ARM (https://github.com/mxuende/hitchhound/actions/runs/52165760409): 70 of 83 freezes not noticed, 0 wrong. In 68 of them the log says that the test window was not in front, and such windows are left out on purpose. The test has to be repeated with the window in front; until then nothing is known about these causes on ARM.
+
+## 2026-12-27/28: the causes that were hard, again on real Windows: no wrong answer
+* Version abc0e11, four machines (https://github.com/mxuende/hitchhound/actions/runs/52169563695), 122 freezes that count: **0 wrong**, 72 right, 16 right in kind (short memory, without the name of who took it), 34 "not sure" (28%). Programs that were just starting: 24 of 26 right; two days before it was wrong or unsure in nearly all of them. A dead network folder: 16 of 16 "not sure".
+* Version 5e9c2db (before the change above), Windows Server 2022 (https://github.com/mxuende/hitchhound/actions/runs/52165639953), 89 freezes that count: 0 wrong, 38 right, 3 right in kind, 44 "not sure", 4 not noticed.
+
+## 2026-12-27/28: one hour without a break: passed again, our memory stays flat
+Run: https://github.com/mxuende/hitchhound/actions/runs/52170294041, version da00f96, six machines. 2416 freezes: 1587 right, 829 "not sure" (34%), **0 wrong**, none without an answer. Private memory 2.1 to 2.8 MB from the first minute to the last on all six. (Ten freezes in a row are still late in the same run: up to 5.6 s.)
+
+## 2026-12-27/28: add-ons and files that somebody holds, first time in the whole program
+Run: https://github.com/mxuende/hitchhound/actions/runs/52171376789, version e2ecc41, Windows Server 2022 and 2025, 210 freezes: **0 wrong**, 94 right, 45 "inside this program" without naming the add-on, 71 "not sure". Files that somebody else has open are never named yet, all of them are "not sure". A DLL that only passes calls on was never blamed.
+
+## 2026-12-27/28: random people, again
+* Version 5e9c2db (https://github.com/mxuende/hitchhound/actions/runs/52165632242), 11 people counted, 98 planted freezes: 27 right, 67 "not sure", 2 right in kind, 1 not noticed, **1 wrong** ("the browser itself" while another program ate the memory; being checked).
+* Version e7f49f7 (https://github.com/mxuende/hitchhound/actions/runs/52169872161): of 28 people 25 could not be played, the test program crashed (not ours). To be repeated.
+
+## 2026-12-27/28: cost
+Runs https://github.com/mxuende/hitchhound/actions/runs/52167007782 and https://github.com/mxuende/hitchhound/actions/runs/52169762207: slowdown 0.40% (give or take 0.23) and 0.65% (0.42); 0.04 to 0.07% of a core while always watching; 1.9 MB plus 24 MB of buffers; nothing written while all is well, except 74 bytes in the first of the two.
+
+## 2026-12-27/28: a full disk no longer makes us silent
+Run: https://github.com/mxuende/hitchhound/actions/runs/52170254999, version 741bee0, Windows Server 2022, 2025 and Windows 11 on ARM. With 40, 20 and 0 MB left on the system disk: 36 of 36 freezes answered rightly. If Hitchhound is started for the first time when the disk is already full (20 or 0 MB), all 24 are "not sure", and it says why. Nothing is left on the disk. Once an answer took 63 s while something filled the disk at the same moment.
