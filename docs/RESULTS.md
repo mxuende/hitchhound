@@ -383,3 +383,12 @@ Version 2c45711, only the causes that had gone wrong or badly in the gate. Runs:
 * 29 of the 46 that were not noticed had nobody at the computer.
 
 The next version gets a new trial with new seeds. The gate is repeated only after a trial without a wrong answer.
+
+## 2026-12-28, evening: eleven people drawn by lot, again
+Version 10dfee9 with the looser limits, run https://github.com/mxuende/hitchhound/actions/runs/52337173230. Ten people finished, one was lost through a fault of the test.
+
+* 304 freezes, **0 wrong names**. Of the 74 planted ones 33 right, 31 "not sure", 10 left alone.
+* The same seven people as in the morning: 25.5 planted freezes right instead of 18.
+* **Open, and more important than that:** these seven felt 232.5 freezes instead of 189. Nearly all of the difference comes from two people. One day each cannot tell chance from our own doing, so the same days are now played with and without our program.
+* In 8 freezes the window waited for the disk while our own program was writing its recording and moved most of the bytes, twice for 2.6 and 4.4 s. That does not prove that we caused them, but it must not happen.
+* Once our program used 21 MB of memory; allowed are 10.
