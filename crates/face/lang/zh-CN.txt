@@ -66,6 +66,7 @@ unsure.no_room = 没查清是谁干的，所以不点名。装 Windows 的硬盘
 unsure.spared_memory = 看到它卡了，但没去查：当时内存快用光了，去查只会更卡。所以不点名。
 unsure.spared_disk = 看到它卡了，但没去查：当时硬盘忙不过来，去查只会更卡。所以不点名。
 unsure.spared_often = 看到它卡了，但没去查：一小时里卡的次数太多，只查时间长的。所以不点名。
+unsure.spared_woke = 看到它卡了，但没去查：电脑刚从睡眠中醒来，这时候总会慢一点。所以不点名。
 clue.processor = 当时处理器一直没空下来
 clue.disk = 当时硬盘特别忙
 clue.in_use = 它在等别人放手
@@ -78,6 +79,7 @@ clue.no_room = 硬盘太满，没地方存记录
 clue.spared_memory = 当时内存快用光了，所以没去查
 clue.spared_disk = 当时硬盘忙不过来，所以没去查
 clue.spared_often = 一小时里卡的次数太多，没有每次都查
+clue.spared_woke = 电脑刚从睡眠中醒来，所以没去查
 
 inside.sure = 问题出在{program}里面：{what}。是它自己，还是装在它里面的插件，现在还看不出来。
 inside.likely = 问题多半出在{program}里面：{what}。是它自己，还是装在它里面的插件，现在还看不出来。
@@ -246,6 +248,7 @@ next.no_room = 在装 Windows 的硬盘（一般是 C 盘）上腾出几百 MB�
 next.spared_memory = 先关掉暂时不用的软件或网页。等内存够用了，再卡住就会接着查。
 next.spared_disk = 你什么都不用做。等硬盘缓过来，再卡住就会接着查。
 next.spared_often = 可以看看前面几次卡顿，那些查过。等卡得没那么频繁了，短的也会接着查。
+next.spared_woke = 你什么都不用做。醒来十秒之后，再卡住就会接着查。
 
 bar.stood_still = 停着不动
 bar.somebody = 不知道是谁

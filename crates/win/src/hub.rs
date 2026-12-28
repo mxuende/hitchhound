@@ -109,6 +109,8 @@ struct Shared {
     busy: AtomicBool,
     /// awake_clock_ms at the last resume from sleep, 0 = never.
     resumed: AtomicU64,
+    /// How long the computer has slept since it was started, as far as we noticed.
+    slept: AtomicU64,
     /// From the start of the last look to its answer, in ms.
     pace: AtomicU64,
     /// The last trouble we told.
@@ -207,6 +209,7 @@ impl Hub {
             busy: AtomicBool::new(false),
             pace: AtomicU64::new(0),
             resumed: AtomicU64::new(0),
+            slept: AtomicU64::new(slept_ms()),
             trouble: Mutex::new(String::new()),
             room: Room::new(cfg.ring.kb as u64 * 1024),
             asking: Mutex::default(),
@@ -283,6 +286,7 @@ impl Hub {
             }
             WM_POWERBROADCAST if w as u32 == PBT_APMRESUMEAUTOMATIC => {
                 self.s.resumed.store(awake_clock_ms().max(1), Relaxed);
+                self.s.slept.store(slept_ms(), Relaxed);
                 Some(1)
             }
             _ => None,
@@ -492,6 +496,7 @@ impl Watch {
         let now = awake_clock_ms();
         let late = now.saturating_sub(self.last + BEAT_MS);
         self.last = now;
+        self.notice_sleep();
         self.look_at_front();
         self.look_closer();
         // Something may be going on. Otherwise once a second must do: these two were a fifth of what we cost.
@@ -612,7 +617,17 @@ impl Watch {
         }
     }
 
+    /// Windows tells us in a message that the computer woke up, but that can take its time, and the first freeze may be over by then.
+    /// Its clocks know at once: one goes on during sleep, the other does not.
+    fn notice_sleep(&self) {
+        let slept = slept_ms();
+        if slept > self.hub.s.slept.swap(slept, Relaxed) + 1_000 {
+            self.hub.s.resumed.store(awake_clock_ms().max(1), Relaxed);
+        }
+    }
+
     fn facts(&self, f: &Found) -> Facts {
+        self.notice_sleep();
         let since = qpc_ms(qpc().saturating_sub(f.to), freq());
         let process = open_process(f.pid, PROCESS_QUERY_INFORMATION).or_else(|| open_process(f.pid, PROCESS_QUERY_LIMITED_INFORMATION));
         let resumed = self.hub.s.resumed.load(Relaxed);
@@ -622,7 +637,7 @@ impl Watch {
             debugged: process.as_ref().is_some_and(debugged),
             others: !f.desktop() && of_another_user(f.pid),
             input_ago_ms: if self.hub.cfg.always { 0 } else { nobody_for_ms().saturating_sub(since) },
-            awake_ms: (resumed != 0).then(|| awake_clock_ms().saturating_sub(resumed)),
+            awake_ms: (resumed != 0).then(|| awake_clock_ms().checked_sub(resumed + since)).flatten(),
         }
     }
 
@@ -646,6 +661,7 @@ impl Watch {
         for mut f in merge(all) {
             let what = seen(&mut self.done, &f, freq());
             let facts = self.facts(&f);
+            after_sleep(&mut f, facts.awake_ms, freq());
             let verdict = if what == Seen::Known { Err("already reported") } else { felt(&f, &facts, freq()) };
             f.starting = !f.desktop() && facts.age_ms.is_some_and(|a| a < STARTING_MS);
             f.again = what == Seen::CameBack;
@@ -660,7 +676,13 @@ impl Watch {
             }
             match verdict {
                 Ok(()) => keep.push(f),
-                Err(why) => self.skip(&f, why),
+                Err(why) => {
+                    self.skip(&f, why);
+                    if let Some(x) = spared(&f, why) {
+                        self.done.push((f.tid, f.to, f.by == By::Hung));
+                        tell(self.hwnd, vec![x]);
+                    }
+                }
             }
         }
         self.done.extend(keep.iter().map(|f| (f.tid, f.to, f.by == By::Hung)));
@@ -906,12 +928,13 @@ fn unexplained(hub: &Hub, hwnd: isize, found: &[Found], why: &str) {
 }
 
 /// For the history: we saw this freeze, but did not look into it. It names nobody, not even the frozen program: without a recording
-/// its own work on the processor may as well be the search for memory. A late heartbeat proves nothing here either.
+/// its own work on the processor may as well be the search for memory. A late heartbeat proves nothing here either, and other reasons
+/// not to look (nobody was there, not the window in front) are no news for anybody.
 fn spared(f: &Found, why: &str) -> Option<Fresh> {
     let at = local_now() - (qpc_ms(qpc().saturating_sub(f.to), freq()) / 1000) as i64;
     let victim = if f.name.is_empty() { "?".into() } else { f.name.clone() };
     let hiccup = Hiccup { at, victim, verdict: nobody(f, freq()), complete: false, unrecorded: Unrecorded::from_log(why) };
-    (!f.desktop()).then_some(Fresh { hiccup, starting: f.starting, again: f.again })
+    (!f.desktop() && hiccup.unrecorded.spared()).then_some(Fresh { hiccup, starting: f.starting, again: f.again })
 }
 
 fn tell(hwnd: isize, fresh: Vec<Fresh>) {

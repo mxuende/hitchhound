@@ -24,6 +24,8 @@ public static class U {
   [StructLayout(LayoutKind.Sequential)] public struct R { public int l, t, r, b; }
   [StructLayout(LayoutKind.Sequential)] public struct I { public int size; public IntPtr h; public uint id; public Guid g; }
   [DllImport("shell32.dll")] public static extern int Shell_NotifyIconGetRect(ref I i, out R r);
+  [DllImport("shell32.dll")] public static extern int SHQueryUserNotificationState(out int state);
+  [DllImport("wtsapi32.dll")] public static extern bool WTSDisconnectSession(IntPtr server, int session, bool wait);
   public static List<string> All() {
     var all = new List<string>();
     EnumWindows((h, l) => { if (IsWindowVisible(h)) { var t = new StringBuilder(200); var c = new StringBuilder(200); int p;
@@ -84,7 +86,7 @@ function Tasks { @(schtasks /query /fo csv /nh 2>$null | Where-Object { $_ -matc
 # A real double-click with the mouse in the window of the folder: who is clicked may come to the front, who is only started may not.
 function DoubleClick($file) {
   $folder = Split-Path $file; $name = [IO.Path]::GetFileNameWithoutExtension($file); $before = [U]::All()
-  Start-Process explorer "`"$folder`""
+  Start-Process explorer "/select,`"$file`"" # opens the folder and scrolls to the file
   $w = Await $before "CabinetWClass" 15
   if (!$w) { Say "the folder does not open: $folder"; return }
   Start-Sleep 2; [void][U]::SetForegroundWindow($w.h); $script:folder = $w.h
@@ -159,12 +161,22 @@ $before = [U]::All()
 $f = Start-Process $Freeze -ArgumentList '--ms', '3000', '--every', '15000', '--count', '1', '--input' -PassThru
 $t = Get-Date; $note = $null
 while (((Get-Date) - $t).TotalSeconds -lt 60 -and !$note) { $note = News $before | Where-Object { $_ -match '\|Hitchhound[^|\\]*\|' -or ($_ -match '\|[^|]*Note[^|]*\|') } | Select-Object -First 1; Start-Sleep -Milliseconds 200 }
+$quiet = 0; [void][U]::SHQueryUserNotificationState([ref]$quiet) # 6: Windows keeps the first hour of a new account quiet, and so do we; 5: notes are welcome
 Start-Sleep 1; Picture 'note'
 Say ("STEP the note after {0:0.0} s: {1}: {2}" -f ((Get-Date) - $t).TotalSeconds, $note, $(if ($note) { Words ([IntPtr][int64]($note -split '\|')[0]) }))
 $data = "$env:ProgramFiles\Hitchhound\data\$sid"
 Start-Sleep 3
 Check 'first-freeze' (Test-Path "$data\history.txt") "history=$(if (Test-Path "$data\history.txt") { (Get-Content "$data\history.txt" | Measure-Object -Line).Lines }) note=$([bool]$note)"
 Stop-Process $f -Force -ErrorAction SilentlyContinue
+Get-Content "$data\history.txt" -ErrorAction SilentlyContinue | ForEach-Object { Say "history: $_" }
+Check 'note-by-itself' ([bool]$note -or $quiet -eq 6) "note=$([bool]$note) windows_says=$quiet"
+# The menu of our icon, first line: show the last one again.
+$before = [U]::All(); [void][U]::SetCursorPos(500, 300)
+[void][U]::PostMessageW((Ours), 0x8003, [IntPtr]::Zero, [IntPtr]0x205); Start-Sleep 1; Picture 'menu'
+[Windows.Forms.SendKeys]::SendWait('{DOWN}{ENTER}')
+$note = Await $before 'HitchhoundNote' 8
+Start-Sleep 1; Picture 'note-from-the-menu'
+Check 'note-from-the-menu' ([bool]$note) "$(if ($note) { $note.text; Words $note.h })"
 
 $r = Walk 'started-again' "$down\Hitchhound.exe"
 Check 'started-again-shows-the-page' ($r.page -and !$r.box) "question=$($r.box) seconds=$([int]$r.s)"
@@ -234,13 +246,13 @@ function As-System($name, $program, $arguments) {
 }
 $r = Walk 'for-two-users' "$down\Hitchhound.exe"; Start-Sleep 3; $with = Recording
 $my = (Get-Process -Id $PID).SessionId
-Say "screens: $((query session 2>&1) -join ' ;; ')"; Say "taking it away: $(tsdiscon $my 2>&1)"; Start-Sleep 4; Say "screens: $((query session 2>&1) -join ' ;; ')"; $gone = Recording
+Say "screens: $((query session 2>&1) -join ' ;; ')"; Say "taking it away: $([U]::WTSDisconnectSession([IntPtr]::Zero, $my, $false)) $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"; Start-Sleep 4; Say "screens: $((query session 2>&1) -join ' ;; ')"; $gone = Recording
 As-System 'walk back' "$env:WINDIR\System32\tscon.exe" "$my /dest:console"; Start-Sleep 6; $back = Recording
 Check 'another-user-takes-the-screen' ($with -eq 1 -and $gone -eq 0 -and $back -eq 1) "recordings: before=$with meanwhile=$gone afterwards=$back"
 # Does every switch cost something that is never given back? Which kinds of handles, before and after each.
 $id = (Get-Process hitchhound | Select-Object -First 1).Id; $counts = @()
 foreach ($n in 0..10) {
-  if ($n) { tsdiscon $my; Start-Sleep 3; As-System 'walk back' "$env:WINDIR\System32\tscon.exe" "$my /dest:console"; Start-Sleep 5 }
+  if ($n) { [void][U]::WTSDisconnectSession([IntPtr]::Zero, $my, $false); Start-Sleep 3; As-System 'walk back' "$env:WINDIR\System32\tscon.exe" "$my /dest:console"; Start-Sleep 5 }
   $line = & $Handles $id; $counts += [int]($line | ConvertFrom-Json).all; Say "handles after $n switches: $line"
 }
 Check 'switching-costs-nothing' ($counts[10] -le $counts[6] -and $counts[10] - $counts[1] -le 6) "handles=[$($counts -join ', ')]"

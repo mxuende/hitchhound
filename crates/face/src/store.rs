@@ -86,6 +86,7 @@ impl Hiccup {
                 Unrecorded::Memory => 3,
                 Unrecorded::Disk => 4,
                 Unrecorded::Often => 5,
+                Unrecorded::WokeUp => 6,
             },
             v.took,
             how_no(v.how),
@@ -108,6 +109,7 @@ impl Hiccup {
                 "3" => Unrecorded::Memory,
                 "4" => Unrecorded::Disk,
                 "5" => Unrecorded::Often,
+                "6" => Unrecorded::WokeUp,
                 _ => Unrecorded::Recorded,
             },
             verdict: Verdict {
@@ -183,7 +185,7 @@ mod tests {
         let full = Hiccup { complete: false, unrecorded: Unrecorded::NoRoom, ..nasty() };
         assert_eq!(Hiccup::from_line(&full.to_line()), Some(full));
         use Unrecorded::*;
-        for (n, complete, unrecorded) in [(0, false, Recorded), (1, true, Recorded), (2, false, NoRoom), (3, false, Memory), (4, false, Disk), (5, false, Often)] {
+        for (n, complete, unrecorded) in [(0, false, Recorded), (1, true, Recorded), (2, false, NoRoom), (3, false, Memory), (4, false, Disk), (5, false, Often), (6, false, WokeUp)] {
             let h = Hiccup::from_line(&format!("1\t5\tA.exe\t{n}\t9\t0\t9\tu\t\t\t.")).unwrap();
             assert_eq!((h.complete, h.unrecorded), (complete, unrecorded), "{n}");
             assert_eq!(Hiccup::from_line(&h.to_line()), Some(h), "{n}");

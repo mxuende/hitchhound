@@ -19,7 +19,7 @@ use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Memory::*;
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::ProcessStatus::*;
-use windows_sys::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount, GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows_sys::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount, GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
@@ -57,6 +57,11 @@ pub fn awake_clock_ms() -> u64 {
     let mut n = 0;
     unsafe { QueryUnbiasedInterruptTime(&mut n) };
     n / 10_000
+}
+
+/// How long the computer has slept since boot: `GetTickCount64` goes on while it sleeps.
+pub fn slept_ms() -> u64 {
+    unsafe { GetTickCount64() }.saturating_sub(awake_clock_ms())
 }
 
 /// Milliseconds since the last mouse or keyboard input of this log-on session.

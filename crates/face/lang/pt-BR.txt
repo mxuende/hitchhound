@@ -91,6 +91,7 @@ unsure.no_room = Não conseguimos descobrir quem foi, por isso não apontamos ni
 unsure.spared_memory = Vimos este travamento, mas não o investigamos: quase não havia mais memória, e investigar teria piorado a situação. Por isso não apontamos ninguém.
 unsure.spared_disk = Vimos este travamento, mas não o investigamos: o disco não dava conta, e investigar teria piorado a situação. Por isso não apontamos ninguém.
 unsure.spared_often = Vimos este travamento, mas não o investigamos: foram tantos em uma hora que só investigamos os mais longos. Por isso não apontamos ninguém.
+unsure.spared_woke = Vimos este travamento, mas não o investigamos: o computador tinha acabado de sair da suspensão, e nessa hora ele sempre fica lento. Por isso não apontamos ninguém.
 # "it" is the program that froze.
 clue.processor = o processador não tinha folga
 clue.disk = o disco estava muito ocupado
@@ -104,6 +105,7 @@ clue.no_room = o disco estava cheio demais para gravar
 clue.spared_memory = quase não havia mais memória, por isso não investigamos
 clue.spared_disk = o disco não dava conta, por isso não investigamos
 clue.spared_often = houve travamentos demais em uma hora para investigar todos
+clue.spared_woke = o computador tinha acabado de sair da suspensão, por isso não investigamos
 
 # When the trouble was inside the frozen program. We cannot see whether the program did it or an add-on in it, so please
 # do not blame the program. {what} is one of the four below.
@@ -298,6 +300,7 @@ next.no_room = Libere algumas centenas de MB no disco do Windows (geralmente C:)
 next.spared_memory = Feche os programas ou as abas do navegador de que não precisa agora. Assim que houver memória de novo, voltamos a investigar os travamentos.
 next.spared_disk = Você não precisa fazer nada. Assim que o disco der conta de novo, voltamos a investigar os travamentos.
 next.spared_often = Veja os travamentos anteriores a este: esses foram investigados. Quando houver menos, os curtos também voltam a ser investigados.
+next.spared_woke = Você não precisa fazer nada. Dez segundos depois de sair da suspensão, voltamos a investigar os travamentos.
 
 # The drawing: one bar for each program, with its name above and one of these below. Keep them short.
 bar.stood_still = não avançava

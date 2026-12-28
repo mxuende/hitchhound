@@ -2,7 +2,7 @@
 //! and the text formats of the command line. Tested on any system.
 use lagcam_core::model::{Culprit, How, Link, MemoryUse, Process, Sure, Verdict};
 use lagcam_etl::{Driver, Known};
-use lagcam_face::{Hiccup, NO_MEMORY, SLOW_DISK, TOO_OFTEN};
+use lagcam_face::{Hiccup, NO_MEMORY, SLOW_DISK, TOO_OFTEN, WOKE_UP};
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write;
 
@@ -144,8 +144,20 @@ pub struct Facts {
     pub others: bool,
     /// Last mouse or keyboard input before the end of the freeze.
     pub input_ago_ms: u64,
-    /// Time since the computer woke up from sleep.
+    /// Time from waking up to the end of the freeze. None: it was over before the computer slept, or the computer never did.
     pub awake_ms: Option<u64>,
+}
+
+/// After waking up everything starts at once, and what a window waits for then is mostly that. We cannot make a computer sleep where
+/// we test, so no name given in that time was ever checked: we say that we saw it, and no more.
+pub const WAKING_MS: u64 = 10_000;
+
+/// A freeze that lasted from before the sleep until after it: nobody waited for it while the computer slept.
+pub fn after_sleep(f: &mut Found, awake_ms: Option<u64>, freq: u64) {
+    if let Some(a) = awake_ms.filter(|a| *a < f.ms(freq)) {
+        f.from = f.to.saturating_sub(ms_qpc(a, freq));
+        f.own_ms = f.own_ms.min(a);
+    }
 }
 
 /// No input for this long: nobody is there, or nobody who minds.
@@ -157,14 +169,12 @@ pub fn felt(f: &Found, facts: &Facts, freq: u64) -> Result<(), &'static str> {
     if ms < MIN_MS {
         return Err("shorter than 200 ms");
     }
-    if facts.awake_ms.is_some_and(|a| a < ms + 10_000) {
-        return Err("the computer just woke up");
-    }
+    let woke = facts.awake_ms.is_some_and(|a| a < ms + WAKING_MS);
     if facts.input_ago_ms > ms + AWAY_MS {
         return Err("nobody was using the computer");
     }
     if f.desktop() {
-        return Ok(());
+        return if woke { Err("the computer just woke up") } else { Ok(()) };
     }
     if facts.others {
         return Err("on the screen of another user");
@@ -174,6 +184,9 @@ pub fn felt(f: &Found, facts: &Facts, freq: u64) -> Result<(), &'static str> {
     }
     if facts.debugged {
         return Err("a debugger holds the program");
+    }
+    if woke {
+        return Err(WOKE_UP);
     }
     Ok(())
 }
@@ -224,7 +237,7 @@ pub fn replace(history: &mut [Hiccup], new: &Hiccup) -> bool {
     match history.iter_mut().rev().find(|h| h.victim == new.victim && (from..=new.at).contains(&h.at)) {
         Some(h) if new.verdict.took >= h.verdict.took => {
             // A look that failed or did not reach back to the beginning proves nothing against an earlier one.
-            if new.complete || new.verdict.sure >= h.verdict.sure {
+            if !new.unrecorded.spared() && (new.complete || new.verdict.sure >= h.verdict.sure) {
                 *h = new.clone();
             } else {
                 (h.at, h.verdict.took) = (new.at, new.verdict.took);
@@ -866,7 +879,16 @@ mod tests {
         assert!(felt(&found(1, 0, 300), &Facts { debugged: true, ..front }, F).is_err());
         assert!(felt(&found(1, 0, 300), &Facts { others: true, ..front }, F).is_err());
         assert!(felt(&found(1, 0, 300), &Facts { input_ago_ms: AWAY_MS + 301, ..front }, F).is_err());
-        assert!(felt(&found(1, 0, 300), &Facts { awake_ms: Some(2000), ..front }, F).is_err());
+        assert_eq!(felt(&found(1, 0, 300), &Facts { awake_ms: Some(2_000), ..front }, F), Err(WOKE_UP));
+        assert_eq!(felt(&found(1, 0, 300), &Facts { awake_ms: Some(10_299), ..front }, F), Err(WOKE_UP), "began 9.999 s after waking up");
+        assert_eq!(felt(&found(1, 0, 300), &Facts { awake_ms: Some(10_300), ..front }, F), Ok(()));
+        // An hour of sleep in the middle of it: only what came after waking up was felt.
+        let mut slept = found(1, 1_000, 3_601_000);
+        after_sleep(&mut slept, Some(700), F);
+        assert_eq!((slept.ms(F), slept.to), (700, ms_qpc(3_601_000, F)));
+        let mut later = found(1, 0, 300);
+        after_sleep(&mut later, Some(300), F);
+        assert_eq!(later.ms(F), 300);
         assert!(felt(&found(1, 0, 90_000), &Facts { input_ago_ms: AWAY_MS + 60_000, ..front }, F).is_ok());
     }
 

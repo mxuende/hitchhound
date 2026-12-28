@@ -503,8 +503,22 @@ pub fn squeeze(args: &[String]) -> Result<Vec<String>, String> {
     }
     let s = Session::recorder(&names(false)[0], ring(cpus(), args))?;
     std::thread::sleep(Duration::from_secs(5));
+    // By which sign do we know that memory is short? First as it is with room for all, and while a big program reads its files.
+    let sign = |what: &str| {
+        let a = crate::tables::pressure();
+        std::thread::sleep(Duration::from_secs(10));
+        let b = crate::tables::pressure();
+        tell(format!("{{\"sign\":\"{what}\",\"total_mb\":{total},\"available_mb\":{},\"promised_mb\":{},\"pages_read_per_s\":{},\"pages_written_out_per_s\":{}}}", b[0], b[1], b[2].wrapping_sub(a[2]) / 10, b[3].wrapping_sub(a[3]) / 10));
+    };
+    sign("nothing going on");
+    let mut busy = Command::new("cmd").args(["/c", "dir", "/s", "/b", "C:\\Program Files"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+    let compiler = Command::new("rustc").arg("--version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    sign(if compiler.is_ok() { "files listed, a compiler started" } else { "files listed" });
+    let _ = (busy.kill(), busy.wait());
     let mut hog = part(&["hog", &(total - left).to_string()])?;
-    std::thread::sleep(Duration::from_secs(40)); // until the memory is full
+    sign("memory fills up");
+    std::thread::sleep(Duration::from_secs(30)); // until the memory is full
+    sign("memory is full");
     let look = |saves: &mut Vec<u64>| -> Result<(), String> {
         let folder = crate::setup::Folder::new()?;
         let (file, t) = (folder.file("look.etl"), qpc());
@@ -540,13 +554,15 @@ pub fn squeeze(args: &[String]) -> Result<Vec<String>, String> {
     }
     let _ = (hog.kill(), victim.kill(), hog.wait(), victim.wait());
     drop(s);
+    std::thread::sleep(Duration::from_secs(2));
+    sign("the big one is gone");
     let sum = |v: &[f64]| (v.iter().sum::<f64>() / v.len() as f64, crate::logic::spread(v));
     for (which, blocks) in all.iter().enumerate() {
         let of = |k: usize| blocks.iter().map(|b| b[k]).collect::<Vec<_>>();
         let more = |k: usize| sum(&blocks.iter().zip(&all[0]).map(|(b, none)| b[k] - none[k]).collect::<Vec<_>>());
         tell(format!(
-            "{{\"plan\":\"{}\",\"blocks\":{},\"freezes_from_200_ms\":{:.2},\"late_ms_together\":{:.0},\"longest_ms\":{:.0},\"more_freezes_than_without\":{:.2?},\"more_ms_than_without\":{:.0?}}}",
-            plans[which].0, blocks.len(), sum(&of(0)).0, sum(&of(1)).0, of(2).iter().copied().fold(0.0, f64::max), more(0), more(1)
+            "{{\"plan\":\"{}\",\"blocks\":{},\"freezes_a_minute\":{:.2},\"freezes_in_each_block\":{:?},\"late_ms_together\":{:.0},\"longest_ms\":{:.0},\"more_freezes_than_without\":{:.2?},\"more_ms_than_without\":{:.0?}}}",
+            plans[which].0, blocks.len(), 3.0 * sum(&of(0)).0, of(0), sum(&of(1)).0, of(2).iter().copied().fold(0.0, f64::max), more(0), more(1)
         ));
     }
     saves.sort_unstable();

@@ -91,6 +91,7 @@ unsure.no_room = Nous n'avons pas pu trouver qui c'était, alors nous ne nommons
 unsure.spared_memory = Nous avons vu ce blocage sans l'examiner : il ne restait presque plus de mémoire, et l'examiner aurait aggravé les choses. Nous ne nommons donc personne.
 unsure.spared_disk = Nous avons vu ce blocage sans l'examiner : le disque ne suivait plus, et l'examiner aurait aggravé les choses. Nous ne nommons donc personne.
 unsure.spared_often = Nous avons vu ce blocage sans l'examiner : il y en a eu tant en une heure que nous n'examinons que les plus longs. Nous ne nommons donc personne.
+unsure.spared_woke = Nous avons vu ce blocage sans l'examiner : l'ordinateur sortait tout juste de veille, et il est alors toujours lent. Nous ne nommons donc personne.
 # "it" is the program that froze.
 clue.processor = le processeur était débordé
 clue.disk = le disque était très occupé
@@ -104,6 +105,7 @@ clue.no_room = le disque était trop plein pour un enregistrement
 clue.spared_memory = il ne restait presque plus de mémoire, nous ne l'avons donc pas examiné
 clue.spared_disk = le disque ne suivait plus, nous ne l'avons donc pas examiné
 clue.spared_often = il y a eu trop de blocages en une heure pour les examiner tous
+clue.spared_woke = l'ordinateur sortait tout juste de veille, nous ne l'avons donc pas examiné
 
 # When the trouble was inside the frozen program. We cannot see whether the program did it or an add-on in it, so please
 # do not blame the program. {what} is one of the four below.
@@ -298,6 +300,7 @@ next.no_room = Libérez quelques centaines de Mo sur le disque de Windows (en g�
 next.spared_memory = Fermez les programmes ou les onglets du navigateur dont vous n'avez pas besoin. Dès qu'il y aura de nouveau de la mémoire, nous examinerons les blocages.
 next.spared_disk = Vous n'avez rien à faire. Dès que le disque aura rattrapé son retard, nous examinerons de nouveau les blocages.
 next.spared_often = Regardez les blocages précédents : ceux-là ont été examinés. Quand il y en aura moins, les courts seront de nouveau examinés aussi.
+next.spared_woke = Vous n'avez rien à faire. Dix secondes après la sortie de veille, nous examinons de nouveau les blocages.
 
 # The drawing: one bar for each program, with its name above and one of these below. Keep them short.
 bar.stood_still = à l'arrêt

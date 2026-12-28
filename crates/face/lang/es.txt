@@ -91,6 +91,7 @@ unsure.no_room = No pudimos averiguar quién fue, así que no señalamos a nadie
 unsure.spared_memory = Vimos este bloqueo, pero no lo investigamos: casi no quedaba memoria, e investigarlo lo habría empeorado. Por eso no señalamos a nadie.
 unsure.spared_disk = Vimos este bloqueo, pero no lo investigamos: el disco no daba abasto, e investigarlo lo habría empeorado. Por eso no señalamos a nadie.
 unsure.spared_often = Vimos este bloqueo, pero no lo investigamos: hubo tantos en una hora que solo investigamos los más largos. Por eso no señalamos a nadie.
+unsure.spared_woke = Vimos este bloqueo, pero no lo investigamos: el equipo acababa de salir de la suspensión, y entonces siempre va lento. Por eso no señalamos a nadie.
 # "it" is the program that froze.
 clue.processor = el procesador no daba más de sí
 clue.disk = el disco estaba muy ocupado
@@ -104,6 +105,7 @@ clue.no_room = el disco estaba demasiado lleno para grabar
 clue.spared_memory = casi no quedaba memoria, así que no lo investigamos
 clue.spared_disk = el disco no daba abasto, así que no lo investigamos
 clue.spared_often = hubo demasiados bloqueos en una hora para investigarlos todos
+clue.spared_woke = el equipo acababa de salir de la suspensión, así que no lo investigamos
 
 # When the trouble was inside the frozen program. We cannot see whether the program did it or an add-on in it, so please
 # do not blame the program. {what} is one of the four below.
@@ -298,6 +300,7 @@ next.no_room = Libera unos cientos de MB en el disco de Windows (normalmente C:)
 next.spared_memory = Cierra los programas o las pestañas del navegador que no necesites ahora. En cuanto vuelva a haber memoria, investigaremos los bloqueos de nuevo.
 next.spared_disk = No tienes que hacer nada. En cuanto el disco se ponga al día, investigaremos los bloqueos de nuevo.
 next.spared_often = Mira los bloqueos anteriores a este: esos sí los investigamos. Cuando haya menos, también investigaremos de nuevo los cortos.
+next.spared_woke = No tienes que hacer nada. Diez segundos después de salir de la suspensión, investigaremos los bloqueos de nuevo.
 
 # The drawing: one bar for each program, with its name above and one of these below. Keep them short.
 bar.stood_still = no avanzaba

@@ -65,7 +65,7 @@ pub fn known(until: u64) -> Known {
     let a = alive(&b, b.as_ptr() as u64, until, now_file_time());
     let path = |pid| open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).and_then(|h| process_path(&h));
     let processes = a.processes.into_iter().map(|(pid, name, parent)| (pid, Process { name, path: path(pid), parent })).collect();
-    Known { processes, threads: a.threads, drivers: drivers() }
+    Known { processes, threads: a.threads, drivers: drivers(), ..Known::default() }
 }
 
 /// The memory of all programs now. With names it takes a little longer; they are only needed when we look.
@@ -92,6 +92,14 @@ fn entry(b: &[u8], pid: u32) -> Option<&[u8]> {
             n => i += n as usize,
         }
     }
+}
+
+/// How short memory is: what programs could have at once and what all were promised, in MB; pages read back from the disk so far, and
+/// pages of programs written out to make room. SystemPerformanceInformation: available at 44, promised at 48, read at 80, written at 96.
+pub fn pressure() -> [u64; 4] {
+    let b = system_info(2);
+    let mb = |i| u32_at(&b, i) as u64 * 4096 >> 20;
+    [mb(44), mb(48), u32_at(&b, 80) as u64, u32_at(&b, 96) as u64]
 }
 
 /// How often the threads of a process were put on a processor so far (living threads only).

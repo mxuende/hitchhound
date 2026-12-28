@@ -90,6 +90,7 @@ unsure.no_room = 沒查出是誰造成的，所以不點名。裝 Windows 的硬
 unsure.spared_memory = 看到它卡住了，但沒去查：當時記憶體快用完了，去查只會更卡。所以不點名。
 unsure.spared_disk = 看到它卡住了，但沒去查：當時硬碟忙不過來，去查只會更卡。所以不點名。
 unsure.spared_often = 看到它卡住了，但沒去查：一小時內卡住太多次，只查時間長的。所以不點名。
+unsure.spared_woke = 看到它卡住了，但沒去查：電腦剛從睡眠中醒來，這時候總會慢一點。所以不點名。
 # "it" is the program that froze.
 clue.processor = 當時處理器一直沒空下來
 clue.disk = 當時硬碟特別忙
@@ -103,6 +104,7 @@ clue.no_room = 硬碟太滿，沒地方存記錄
 clue.spared_memory = 當時記憶體快用完了，所以沒去查
 clue.spared_disk = 當時硬碟忙不過來，所以沒去查
 clue.spared_often = 一小時內卡住太多次，沒有每次都查
+clue.spared_woke = 電腦剛從睡眠中醒來，所以沒去查
 
 # When the trouble was inside the frozen program. We cannot see whether the program did it or an add-on in it, so please
 # do not blame the program. {what} is one of the four below.
@@ -297,6 +299,7 @@ next.no_room = 在裝 Windows 的硬碟（通常是 C:）上騰出幾百 MB，�
 next.spared_memory = 先關掉暫時不用的程式或網頁。等記憶體夠用了，再卡住就會繼續查。
 next.spared_disk = 你什麼都不用做。等硬碟緩過來，再卡住就會繼續查。
 next.spared_often = 可以看看前面幾次卡頓，那些查過。等卡得沒那麼頻繁了，短的也會繼續查。
+next.spared_woke = 你什麼都不用做。醒來十秒之後，再卡住就會繼續查。
 
 # The drawing: one bar for each program, with its name above and one of these below. Keep them short.
 bar.stood_still = 停著不動
