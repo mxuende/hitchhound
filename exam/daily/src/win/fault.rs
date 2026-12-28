@@ -1,9 +1,9 @@
 //! A crash of the test itself must say where it happened. `chains` tries out, before anybody plays, whether the way we ask
-//! Windows for wait chains is safe: every way in a process of its own.
-use super::evidence::wait_chain;
+//! Windows for wait chains is safe.
+use super::evidence::Chains;
 use super::sys::*;
 use std::os::windows::process::CommandExt;
-use std::sync::Mutex;
+use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::System::Diagnostics::Debug::*;
 use windows_sys::Win32::System::LibraryLoader::*;
 use windows_sys::Win32::System::Threading::*;
@@ -37,53 +37,54 @@ pub fn guard() {
     unsafe { SetUnhandledExceptionFilter(Some(crashed)) };
 }
 
-/// flags, threads at the same time, one lock around all of them
-const WAYS: &[(&str, u32, usize, bool)] = &[("one thread, all flags", 15, 1, false), ("two threads, all flags", 15, 2, false), ("two threads, all flags, one lock", 15, 2, true), ("two threads, without COM", 13, 2, false), ("two threads, only other processes", 1, 2, false)];
-
-pub fn chains(way: Option<usize>, seconds: u32) -> i32 {
-    let Some(way) = way else {
-        let Ok(me) = std::env::current_exe() else { return 1 };
-        for (i, w) in WAYS.iter().enumerate() {
-            let o = std::process::Command::new(&me).args(["chains", &i.to_string(), &seconds.to_string()]).creation_flags(NORMAL).output();
-            match o {
-                Ok(o) => println!("chains, {}: ended with {:?}\n{}", w.0, o.status.code(), String::from_utf8_lossy(&o.stdout)),
-                Err(e) => println!("chains, {}: {e}", w.0),
+/// Two threads at a time, as in the watcher, open their wait chains and ask about every window, again and again, while programs
+/// come and go. Ends with 6 when that crashes. First it counts how often Windows gives none to one of two who ask at once.
+pub fn chains(seconds: u32) -> i32 {
+    let mut none = [0u32; 2];
+    for _ in 0..50 {
+        let both: Vec<_> = (0..2)
+            .map(|_| {
+                std::thread::spawn(|| unsafe {
+                    let s = OpenThreadWaitChainSession(0, None);
+                    let e = GetLastError();
+                    if !s.is_null() {
+                        CloseThreadWaitChainSession(s);
+                    }
+                    s.is_null().then_some(e)
+                })
+            })
+            .collect();
+        for t in both {
+            if let Ok(Some(e)) = t.join() {
+                none = [none[0] + 1, e];
             }
         }
-        return 0;
-    };
-    let (_, flags, threads, lock) = WAYS[way.min(WAYS.len() - 1)];
-    static LOCK: Mutex<()> = Mutex::new(());
+    }
+    println!("chains: opened 50 times by two at the same moment, {} of 100 got none (error {})", none[0], none[1]);
     let end = qpc() + i64::from(seconds) * freq();
-    let all: Vec<_> = (0..threads)
-        .map(|i| {
-            std::thread::Builder::new().name(format!("asking {i}")).spawn(move || {
-                let session = unsafe { OpenThreadWaitChainSession(0, None) };
-                let (mut n, mut with) = (0u32, 0u32);
-                while qpc() < end {
-                    for w in windows().into_iter().chain([front()]).filter(|w| w.tid != 0) {
-                        let _one = lock.then(|| LOCK.lock());
-                        let c = wait_chain(session, w.tid, flags);
-                        n += 1;
-                        with += u32::from(c.0.contains('>'));
-                    }
-                    sleep(1);
-                }
-                unsafe { CloseThreadWaitChainSession(session) };
-                (n, with)
-            })
-        })
-        .collect();
-    // Programs that come and go at the same time, as on a real desktop.
+    let mut asked = 0;
     while qpc() < end {
-        if let Ok(mut c) = std::process::Command::new("cmd.exe").args(["/c", "exit"]).creation_flags(NORMAL).spawn() {
-            let _ = c.wait();
+        let round = (qpc() + freq()).min(end);
+        let both: Vec<_> = (0..2)
+            .map(|_| {
+                std::thread::spawn(move || {
+                    let c = Chains::open();
+                    let mut n = 0u32;
+                    while qpc() < round {
+                        n += windows().into_iter().chain([front()]).filter(|w| w.tid != 0).map(|w| c.of(w.tid)).filter(|c| !c.0.starts_with("no ")).count() as u32;
+                        sleep(1);
+                    }
+                    n
+                })
+            })
+            .collect();
+        while qpc() < round {
+            if let Ok(mut c) = std::process::Command::new("cmd.exe").args(["/c", "exit"]).creation_flags(NORMAL).spawn() {
+                let _ = c.wait();
+            }
         }
+        asked += both.into_iter().filter_map(|t| t.join().ok()).sum::<u32>();
     }
-    for t in all {
-        if let Some((n, with)) = t.ok().and_then(|t| t.join().ok()) {
-            println!("  {n} questions, {with} with a chain");
-        }
-    }
-    0
+    println!("chains: {asked} answers, no crash");
+    i32::from(asked == 0)
 }

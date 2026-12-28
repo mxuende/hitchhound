@@ -217,11 +217,41 @@ const REASONS: &[&str] = &[
 const EVERYTHING: u32 = 15;
 
 /// Windows' own answer to "who has what this thread waits for": text, and the program at the end.
-pub fn wait_chain(session: *const core::ffi::c_void, tid: u32, flags: u32) -> (String, Option<String>) {
+/// Windows' wait chains. Two threads that open such a session at the same moment: one of them gets none, and asking without one
+/// is a crash inside advapi32.dll (25 of 28 people, run 52169872161). So one after the other, and never without one.
+pub struct Chains(*const core::ffi::c_void);
+static ONE_BY_ONE: Mutex<()> = Mutex::new(());
+impl Chains {
+    pub fn open() -> Chains {
+        let _one = ONE_BY_ONE.lock().unwrap_or_else(|e| e.into_inner());
+        for _ in 0..20 {
+            let s = unsafe { OpenThreadWaitChainSession(0, None) };
+            if !s.is_null() {
+                return Chains(s);
+            }
+            sleep(25);
+        }
+        println!("  # no wait chains: error {}", unsafe { GetLastError() });
+        Chains(std::ptr::null())
+    }
+    pub fn of(&self, tid: u32) -> (String, Option<String>) {
+        if self.0.is_null() { ("no wait chains on this computer".into(), None) } else { wait_chain(self.0, tid) }
+    }
+}
+impl Drop for Chains {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            let _one = ONE_BY_ONE.lock().unwrap_or_else(|e| e.into_inner());
+            unsafe { CloseThreadWaitChainSession(self.0) };
+        }
+    }
+}
+
+fn wait_chain(session: *const core::ffi::c_void, tid: u32) -> (String, Option<String>) {
     let mut n = WCT_MAX_NODE_COUNT;
     let mut nodes: [WAITCHAIN_NODE_INFO; WCT_MAX_NODE_COUNT as usize] = unsafe { std::mem::zeroed() };
     let mut cycle = 0;
-    let ok = unsafe { GetThreadWaitChain(session, 0, flags, tid, &mut n, nodes.as_mut_ptr(), &mut cycle) };
+    let ok = unsafe { GetThreadWaitChain(session, 0, EVERYTHING, tid, &mut n, nodes.as_mut_ptr(), &mut cycle) };
     if ok == 0 {
         return (format!("no chain ({})", unsafe { GetLastError() }), None);
     }
@@ -262,12 +292,12 @@ fn register(s: &Shared, t: &Table) {
 /// else: no key, no click, no picture. Our own question does not find that, Windows' wait chain does.
 fn asker(s: &Shared) {
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
-    let session = unsafe { OpenThreadWaitChainSession(0, None) };
+    let chains = Chains::open();
     let mut since: Option<(i64, Window, String, Option<String>)> = None;
     while !s.stop.load(Relaxed) {
         sleep(50);
         let w = front();
-        let c = if w.tid == 0 || s.open.load(Relaxed) != 0 { Default::default() } else { wait_chain(session, w.tid, EVERYTHING) };
+        let c = if w.tid == 0 || s.open.load(Relaxed) != 0 { Default::default() } else { chains.of(w.tid) };
         let waits = c.0.split(" > ").nth(1) == Some("sendmessage") && !c.0.contains("daily.exe");
         match &since {
             Some(x) if waits && x.1.hwnd == w.hwnd => continue,
@@ -286,12 +316,11 @@ fn asker(s: &Shared) {
             since = Some((qpc(), w, c.0, c.1));
         }
     }
-    unsafe { CloseThreadWaitChainSession(session) };
 }
 
 fn sampler(s: &Shared) {
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
-    let session = unsafe { OpenThreadWaitChainSession(0, None) };
+    let chains = Chains::open();
     let mut buffer = vec![0u64; 262_144];
     let mut before = table(&mut buffer, 0);
     let mut quiet = 0;
@@ -326,7 +355,7 @@ fn sampler(s: &Shared) {
                 }
             }
             if chain.1.is_none() {
-                let c = wait_chain(session, w.tid, EVERYTHING);
+                let c = chains.of(w.tid);
                 if c.1.is_some() || chain.0.is_empty() {
                     chain = c;
                 }
@@ -385,5 +414,4 @@ fn sampler(s: &Shared) {
         before = Some(after);
         quiet = 0;
     }
-    unsafe { CloseThreadWaitChainSession(session) };
 }

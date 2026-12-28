@@ -366,7 +366,7 @@ fn computer(life: &Life, dir: &Path) {
         ps("Set-MpPreference -DisableRealtimeMonitoring $true");
     }
     // What this computer needs to stay in touch with the world must not starve: it is not part of the play.
-    ps("Get-Process Runner.*, hosted-compute-agent, provjobd*, WaAppAgent, WindowsAzureGuestAgent -ErrorAction SilentlyContinue | % { $_.PriorityClass = 'High' }");
+    ps("Get-Process Runner.*, hosted-compute-agent, provjobd*, WaAppAgent, WindowsAzureGuestAgent -ErrorAction SilentlyContinue | % { $_.PriorityClass = 'High'; $_.MaxWorkingSet = 400MB; $_.MinWorkingSet = 120MB }");
     if life.level("printer") > 0 {
         say(&format!("printer: {}", ps("Set-Service Spooler -StartupType Automatic; Start-Service Spooler; Add-PrinterPort -Name off77 -PrinterHostAddress 192.0.2.77 -ErrorAction SilentlyContinue; Add-PrinterDriver -Name 'Generic / Text Only'; Add-Printer -Name 'Kitchen printer' -DriverName 'Generic / Text Only' -PortName off77; Get-CimInstance Win32_Printer -Filter \"Name='Kitchen printer'\" | Invoke-CimMethod -MethodName SetDefaultPrinter | Out-Null; (Get-CimInstance Win32_Printer -Filter 'Default=TRUE').Name")));
     }

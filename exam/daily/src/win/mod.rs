@@ -19,7 +19,7 @@ pub fn run(args: &[String]) -> i32 {
     let word = |i: usize| args.get(i).cloned().unwrap_or_default();
     fault::guard();
     match args.first().map(String::as_str) {
-        Some("chains") => return fault::chains(word(1).parse().ok(), word(2).parse().unwrap_or(10)),
+        Some("chains") => return fault::chains(word(1).parse().unwrap_or(15)),
         Some("act") => act::run(&args[1..]),
         Some("view") => view::run(&args[1..]),
         Some("web") => web::run(),
