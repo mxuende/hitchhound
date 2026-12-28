@@ -94,6 +94,7 @@ function DoubleClick($file) {
   try { $i.GetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView(); Start-Sleep -Milliseconds 300 } catch {}
   $r = $i.Current.BoundingRectangle
   [void][U]::SetCursorPos([int]($r.X + [Math]::Min(60, $r.Width / 2)), [int]($r.Y + $r.Height / 2)); Start-Sleep -Milliseconds 200
+  $script:was = [U]::All() # what comes from now on comes from this double-click
   foreach ($n in 1, 2) { [U]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); [U]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 60 }
 }
 $page = 'Hitchhound.*(Edge|Chrome|Firefox|Internet Explorer|Mozilla)|freezes'
@@ -101,7 +102,7 @@ $page = 'Hitchhound.*(Edge|Chrome|Firefox|Internet Explorer|Mozilla)|freezes'
 # One double-click on a file and all that follows: Windows' own questions, ours, until our page is there.
 function Walk($name, $file, $expect) {
   $script:clicks = 1; $box = $null; $hidden = 0
-  DoubleClick $file; $before = @([U]::All() | Where-Object { $_ -notmatch '#32770|SmartScreen' }); $t = Get-Date
+  $script:was = @(); DoubleClick $file; $before = @($script:was); $t = Get-Date
   while (((Get-Date) - $t).TotalSeconds -lt 60) {
     $w = News $before | Where-Object { $_ -match '\|#32770\||SmartScreen|Windows protected|Security Warning|\|Shell_Dialog' } | Select-Object -First 1
     if ($w) {
