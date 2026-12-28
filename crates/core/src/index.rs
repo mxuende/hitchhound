@@ -137,6 +137,8 @@ pub struct Index<'a> {
     pub drivers: Vec<Vec<(Ns, Ns, Str)>>,
     /// All driver routines by end time.
     pub routines: Vec<(Ns, Ns, Str)>,
+    /// When a disk request ended whose beginning nobody saw.
+    pub strays: Vec<Ns>,
     /// Per processor: stretches where its story does not fit together, because a switch is missing.
     pub holes: Vec<Vec<(Ns, Ns)>>,
     pub faults: usize,
@@ -215,6 +217,7 @@ impl<'a> Index<'a> {
             devs: Map::default(),
             drivers: vec![],
             routines: vec![],
+            strays: vec![],
             holes: vec![],
             faults: 0,
             small_is_important: false,
@@ -301,6 +304,8 @@ impl<'a> Index<'a> {
                     if let Some(n) = open.remove(&(dev, id)) {
                         let io = &mut ix.ios[n as usize];
                         (io.b, io.done) = (t.max(io.a), true);
+                    } else {
+                        ix.strays.push(t);
                     }
                 }
                 Kind::HardFault { tid, took, file } => {
@@ -477,6 +482,10 @@ impl<'a> Index<'a> {
             most = most.max(now);
         }
         most.max(0) as usize
+    }
+    /// Did a disk request end just before `t` whose beginning is not in the recording? Then the one who asked for it is not known.
+    pub fn stray_at(&self, t: Ns) -> bool {
+        self.strays[self.strays.partition_point(|x| x.saturating_add(200_000) < t)..].first().is_some_and(|x| *x <= t)
     }
     /// Driver routines on `cpu` that touch `a..b`, cut to it.
     pub fn driver_on(&self, cpu: usize, a: Ns, b: Ns) -> impl Iterator<Item = (Ns, Ns, Str)> + '_ {

@@ -213,7 +213,7 @@ fn judge(ix: &Index, b: &Blame, victim: Th, nobody: Verdict, stall: &Stall, note
     for s in steps.iter().take(6) {
         let _ = write!(notes, "; {} on {} {:?} {}, guess {} soft {}", label(ix, b.steps[s.up].who), label(ix, s.who), s.how, whole(s.own), whole(s.guess), whole(s.soft));
     }
-    if ix.trace.lost > 0 || torn >= 3 || !covered || ix.sort(victim) != Sort::User || chain.is_empty() {
+    if ix.trace.lost > 0 || torn >= 2 || !covered || ix.sort(victim) != Sort::User || chain.is_empty() {
         sure = Sure::Unsure;
     }
     Verdict { culprit: culprit(ix, b, who, me), how: b.steps[best].how, sure, chain, shares: listed, took: nobody.took }

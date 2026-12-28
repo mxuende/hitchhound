@@ -528,7 +528,7 @@ impl<'a> Blame<'a> {
         let me = &ix.threads[th as usize];
         let run = |k: usize| ix.runs[me.runs[k] as usize];
         let (before, r) = (run(k.checked_sub(1)?), run(k));
-        let same = matches!((before.end, r.end), (End::Wait(x), End::Wait(y)) if x == y && matches!(x, Why::Object | Why::Unknown));
+        let same = matches!((before.end, r.end), (End::Wait(x), End::Wait(y)) if x == y && matches!(x, Why::Object | Why::Queue | Why::Reply | Why::Unknown));
         if !same || r.b.saturating_sub(r.a) > 2 * MS || k + 1 >= me.runs.len() {
             return None;
         }
@@ -619,7 +619,7 @@ impl<'a> Blame<'a> {
         if why == Why::Sleep {
             // only the clock ends a sleep; anything else belongs to a later wait that we did not see begin
             self.guessing |= (SPECIAL..TIMER).contains(&by) && !matches!(kind_of(ix.text(by - SPECIAL)), Module::Clock)
-                || by == INTERRUPT && self.routines_at(tw).0;
+                || by == INTERRUPT && (self.routines_at(tw).0 || ix.stray_at(tw));
             self.sleep(th, g0, tw, a, b, at, q);
             self.guessing = was;
             return;
@@ -2194,7 +2194,7 @@ impl<'a> Blame<'a> {
     /// disk: a virus scanner, a network drive.
     fn really_paging(&self, th: Th, by: Th, why: Why, file: Option<Str>, g0: Ns, tw: Ns) -> bool {
         let ix = self.ix;
-        if !matches!(why, Why::Object | Why::Unknown) || file.is_some_and(|f| is_swap(ix.text(f))) {
+        if !matches!(why, Why::Object | Why::Queue | Why::Reply | Why::Unknown) || file.is_some_and(|f| is_swap(ix.text(f))) {
             return true;
         }
         if by < SPECIAL && by != th && ix.sort(by) == Sort::User && !self.passes_on(by) {

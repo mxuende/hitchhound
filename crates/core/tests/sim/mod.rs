@@ -142,6 +142,8 @@ pub struct Sim {
     pub exact: bool,
     /// Sleeping looks like waiting for something with a time limit (as `thread::sleep` does on Windows).
     pub hazy_sleep: bool,
+    /// The recorder says "waits in a queue" and "waits for a reply" where Windows does. Not everybody uses those calls.
+    pub reasons: bool,
     /// The file pages come from that are not in the swap file.
     pub code: Option<Str>,
     threads: Vec<Thread>,
@@ -168,7 +170,7 @@ impl Sim {
             linux: false,
             vague: false,
             exact: false,
-            code: None, hazy_sleep: false,
+            code: None, hazy_sleep: false, reasons: false,
             threads: vec![],
             cpus: (0..cpus).map(|_| Cpu::default()).collect(),
             ready: VecDeque::new(),
@@ -459,7 +461,8 @@ impl Sim {
                     return None;
                 }
                 self.chans[ch].readers.push_back(i);
-                Some(object)
+                // (a window waits for its messages in another way)
+                Some(if self.reasons && self.threads[i].frame == 0 && ch % 4 != 3 { Off::Wait(Why::Queue) } else { object })
             }
             Op::Answer(to) => {
                 self.threads[to].answers += 1;
@@ -499,7 +502,7 @@ impl Sim {
                     return None;
                 }
                 self.threads[i].awaiting = true;
-                Some(object)
+                Some(if self.reasons && self.threads[i].tid % 3 != 0 { Off::Wait(Why::Reply) } else { object })
             }
             Op::DriverHere(d) => {
                 self.cpus[c].held = self.now + d;
