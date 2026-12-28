@@ -215,7 +215,7 @@ jobs:
           cp target/release/examples/{pages,reasons}.exe waits/
 
       - name: Pages out of the swap file
-        timeout-minutes: 7
+        timeout-minutes: 9
         run: ./pages.exe $ROUNDS 2>&1 | cut -c1-420
 
       - name: Connections given up

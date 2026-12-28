@@ -136,6 +136,38 @@ mod real {
         name.ends_with("\\pagefile.sys") || name.ends_with("\\swapfile.sys")
     }
 
+    /// Reads and writes far more than there is memory, as when somebody copies very large files. Windows keeps what it has read.
+    fn large_files() -> String {
+        let t = Instant::now();
+        let mut b = vec![3u8; 4 << 20];
+        let one = "large.bin";
+        let mut written = 0;
+        if let Ok(mut f) = std::fs::File::create(one) {
+            while written < 6 << 30 && t.elapsed().as_secs() < 30 && f.write_all(&b).is_ok() {
+                written += b.len() as u64;
+            }
+        }
+        let _ = std::fs::remove_file(one);
+        // One without contents: it fills the memory for files just the same, and needs no room on the disk.
+        let all = 3 * free_mb()[0] << 20;
+        let _ = std::fs::write(one, "");
+        let _ = Command::new("fsutil").args(["sparse", "setflag", one]).output();
+        let mut read = 0;
+        if std::fs::OpenOptions::new().write(true).open(one).and_then(|f| f.set_len(all)).is_ok() {
+            if let Ok(mut f) = std::fs::File::open(one) {
+                while t.elapsed().as_secs() < 60 {
+                    match std::io::Read::read(&mut f, &mut b) {
+                        Ok(n) if n > 0 => read += n as u64,
+                        _ => break,
+                    }
+                }
+            }
+        }
+        let note = format!("{} MB written, {} MB read, {} free", written >> 20, read >> 20, free_mb()[1]);
+        let _ = std::fs::remove_file(one);
+        note
+    }
+
     // ---- the programs whose memory is taken away
 
     const MB: usize = 192;
@@ -168,7 +200,7 @@ mod real {
                 let _ = std::io::stdin().read_line(&mut String::new());
                 return;
             }
-            "own" | "own, by eating" => unsafe { VirtualAlloc(0, len, 0x3000, 4) },
+            "own" | "own, by eating" | "own, large files" => unsafe { VirtualAlloc(0, len, 0x3000, 4) },
             _ => {
                 let name = format!("mapped-{}.bin", std::process::id());
                 std::fs::write(&name, vec![7u8; len]).unwrap();
@@ -270,15 +302,16 @@ mod real {
         (faults, reads, young, lost)
     }
 
-    /// [from the swap file, from another file with a name, from a file without a name, without a key]
-    fn count<'a>(faults: impl Iterator<Item = &'a Fault>, names: &HashMap<u64, String>) -> [u32; 4] {
-        let mut n = [0; 4];
+    /// [pagefile.sys, swapfile.sys, another file with a name, a file without a name, without a key]
+    fn count<'a>(faults: impl Iterator<Item = &'a Fault>, names: &HashMap<u64, String>) -> [u32; 5] {
+        let mut n = [0; 5];
         for f in faults {
             n[match names.get(&f.key) {
-                Some(name) if is_swap(name) => 0,
+                Some(name) if !is_swap(name) => 2,
+                Some(name) if name.to_lowercase().ends_with("\\pagefile.sys") => 0,
                 Some(_) => 1,
-                None if f.key == 0 => 3,
-                None => 2,
+                None if f.key == 0 => 4,
+                None => 3,
             }] += 1;
         }
         n
@@ -300,16 +333,17 @@ mod real {
         };
         let before = swap(&first);
         println!("files to swap to: {before:x?}\n");
-        println!("{:<34} page reads: swap file / other file / no name / no key", "");
+        println!("{:<34} page reads: pagefile.sys / swapfile.sys / other file / no name / no key", "");
         let mut wrong = 0;
         for round in 0..rounds {
-            for what in ["own", "mapped", "copied", "own, by eating", "programs start"] {
+            for what in ["own", "mapped", "copied", "own, by eating", "programs start", "own, large files"] {
                 memory_list(3);
                 memory_list(4);
                 let mut victim = (what != "programs start").then(|| Other::new(what));
                 let [tid, base, len] = victim.as_mut().map(|v| v.hears()).unwrap_or_default().map(|w| w.parse::<u64>().unwrap_or(0));
                 let mut eater = None;
                 let away = match &mut victim {
+                    Some(_) if what == "own, large files" => large_files(),
                     Some(v) if what != "own, by eating" => v.does("away").join(" "),
                     Some(_) => {
                         let e = eater.insert(Other::new("eater"));
@@ -335,13 +369,13 @@ mod real {
                 let inside = |f: &&Fault| f.tid as u64 == tid && (base..base + len).contains(&f.address);
                 let even = |f: &&Fault| (f.address - base) & 4096 == 0;
                 let rest = |f: &&Fault| if what == "programs start" { young.contains(&f.tid) } else { false };
-                let mut line = |who: &str, n: [u32; 4], from_swap: Option<bool>| {
-                    let bad = from_swap.map_or(0, |s| if s { n[1] } else { n[0] });
+                let mut line = |who: &str, n: [u32; 5], from_swap: Option<bool>| {
+                    let bad = from_swap.map_or(0, |s| if s { n[2] } else { n[0] + n[1] });
                     wrong += bad;
                     println!("{round} {:<32} {n:?}{}", format!("{what}{who}"), if bad > 0 { "  WRONG" } else { "" });
                 };
                 match what {
-                    "own" | "own, by eating" => line("", count(faults.iter().filter(inside), &now), Some(true)),
+                    "own" | "own, by eating" | "own, large files" => line("", count(faults.iter().filter(inside), &now), Some(true)),
                     "mapped" => line("", count(faults.iter().filter(inside), &now), Some(false)),
                     "copied" => {
                         line(", changed pages", count(faults.iter().filter(inside).filter(even), &now), Some(true));
