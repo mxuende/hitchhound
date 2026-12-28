@@ -450,7 +450,7 @@ pub fn disk(args: &[String]) -> Result<Vec<String>, String> {
     Ok(vec![])
 }
 
-/// The two others of `squeeze`: `hog MB` walks through so much memory for ever, `victim` needs 400 MB for its pictures, 60 a second,
+/// The two others of `squeeze`: `hog MB [SECONDS]` walks through so much memory for ever, or so long and then only keeps it; `victim` needs 400 MB for its pictures, 60 a second,
 /// and tells every one that was late: when it should have come and by how many ms.
 pub fn squeeze_part(args: &[String]) -> Result<Vec<String>, String> {
     let mb: usize = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(400);
@@ -466,10 +466,12 @@ pub fn squeeze_part(args: &[String]) -> Result<Vec<String>, String> {
         }
     };
     if args.first().is_some_and(|a| a == "hog") {
-        loop {
+        let (began, long) = (Instant::now(), args.get(2).and_then(|s| s.parse().ok()).map_or(Duration::MAX, Duration::from_secs));
+        while began.elapsed() < long {
             touch(2_000);
             std::thread::sleep(Duration::from_millis(1));
         }
+        std::thread::sleep(Duration::from_secs(3_600));
     }
     loop {
         let t = qpc();
@@ -595,17 +597,9 @@ pub fn hold(args: &[String]) -> Result<Vec<String>, String> {
     Ok(vec![])
 }
 
-/// Does a look cause the next freeze when memory is short? Blocks of 20 s in turn: no look; looks as they were allowed in a row of
-/// freezes (three close together, then one in 5 s); and one look, as it is now when memory is short. With `--parts`: what of a look
-/// costs most? Every 5 s only the saving, only the helper (it reads one and the same old file), or both.
-pub fn squeeze(args: &[String]) -> Result<Vec<String>, String> {
-    let rounds: usize = option(args, "--rounds").and_then(|s| s.parse().ok()).unwrap_or(12);
-    let left: u64 = option(args, "--left-mb").and_then(|s| s.parse().ok()).unwrap_or(700);
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let total = free_memory().1 >> 20;
-    let part = |a: &[&str]| Command::new(&exe).arg("squeeze-part").args(a).stdin(Stdio::null()).stdout(Stdio::piped()).spawn().map_err(|e| e.to_string());
-    let mut victim = part(&["victim"])?;
-    let late = Arc::new(Mutex::new(Vec::<(u64, u64)>::new()));
+/// What the victim of `squeeze` tells: when a picture should have come, and by how many ms it was late.
+fn lateness(victim: &mut std::process::Child) -> Arc<Mutex<Vec<(u64, u64)>>> {
+    let late = Arc::new(Mutex::new(Vec::new()));
     if let Some(o) = victim.stdout.take() {
         let late = late.clone();
         std::thread::spawn(move || {
@@ -616,6 +610,92 @@ pub fn squeeze(args: &[String]) -> Result<Vec<String>, String> {
             }
         });
     }
+    late
+}
+
+/// Memory was short and is no longer: is it too early to look? A big program fills the memory for 30 s; then it ends, or stops
+/// and keeps what it has. The next 30 s count, in turn without a look, with one as soon as our rule allows it, and with one after 20 s.
+fn squeeze_after(args: &[String], rounds: usize, mb: u64) -> Result<Vec<String>, String> {
+    const FULL_S: u64 = 30;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let part = |a: &[&str]| Command::new(&exe).arg("squeeze-part").args(a).stdin(Stdio::null()).stdout(Stdio::piped()).spawn().map_err(|e| e.to_string());
+    let mut victim = part(&["victim"])?;
+    let late = lateness(&mut victim);
+    let s = Session::recorder(&names(false)[0], ring(cpus(), args))?;
+    let events = s.events().map_err(why)?;
+    let ways = ["no look", "by the rule", "after 20 s"];
+    for round in 0..rounds {
+        for k in 0..6 {
+            let (way, ends) = (ways[(k + round) % 3], k < 3);
+            let mut shortage = crate::logic::Shortage::default();
+            let mut short = |t: Instant| {
+                let (free, total) = free_memory();
+                shortage.add(t.elapsed().as_millis() as u64, crate::tables::written_out(), free, total)
+            };
+            let mut hog = part(&["hog", &mb.to_string(), &FULL_S.to_string()])?;
+            let began = Instant::now();
+            // While it goes on the rule must not say that all is well.
+            let mut said = Vec::new();
+            for n in 1..=FULL_S {
+                std::thread::sleep((began + Duration::from_secs(n)).saturating_duration_since(Instant::now()));
+                said.push(short(began));
+            }
+            let calm = said.iter().skip_while(|s| !**s).filter(|s| !**s).count();
+            let full = free_memory().0 >> 20;
+            s.set_events(&[0; 8]).map_err(why)?;
+            if ends {
+                let _ = (hog.kill(), hog.wait());
+            }
+            let from = qpc();
+            let (mut looked, mut save_ms, mut free) = (None, 0, Vec::new());
+            for n in 0..30 {
+                std::thread::sleep(Duration::from_millis((n * 1_000u64).saturating_sub((qpc() - from) * 1_000 / freq())));
+                let still = short(began);
+                free.push(free_memory().0 >> 20);
+                if looked.is_none() && (way == ways[1] && !still || way == ways[2] && n >= 20) {
+                    looked = Some(n);
+                    let folder = crate::setup::Folder::new()?;
+                    let (file, t) = (folder.file("look.etl"), qpc());
+                    s.save(&file).map_err(|e| e.text)?;
+                    save_ms = (qpc() - t) * 1_000 / freq();
+                    let _ = Command::new(&exe).args(["explain", &file]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+                }
+            }
+            let to = from + 30 * freq();
+            std::thread::sleep(Duration::from_millis(500));
+            let at = |t: u64| t.saturating_sub(from) * 1_000 / freq();
+            let mine: Vec<_> = late.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|l| l.0 >= from && l.0 < to).map(|l| (at(l.0), l.1)).collect();
+            tell(format!(
+                "{{\"after\":\"{way}\",\"it\":\"{}\",\"looked_after_s\":{},\"save_ms\":{save_ms},\"calm_while_full\":{calm},\"free_mb_full_and_after_1_5_29_s\":{:?},\"late_ms\":{},\"freezes_at_and_ms\":{:?}}}",
+                if ends { "ends" } else { "keeps it" },
+                looked.map_or("null".into(), |n| n.to_string()),
+                [full, free[1], free[5], free[29]],
+                mine.iter().map(|l| l.1).sum::<u64>(),
+                mine.iter().filter(|l| l.1 >= 200).collect::<Vec<_>>()
+            ));
+            s.set_events(&events).map_err(why)?;
+            let _ = (hog.kill(), hog.wait());
+            std::thread::sleep(Duration::from_secs(3));
+        }
+    }
+    let _ = (victim.kill(), victim.wait());
+    Ok(vec![])
+}
+
+/// Does a look cause the next freeze when memory is short? Blocks of 20 s in turn: no look; looks as they were allowed in a row of
+/// freezes (three close together, then one in 5 s); and one look, as it is now when memory is short. With `--parts`: what of a look
+/// costs most? Every 5 s only the saving, only the helper (it reads one and the same old file), or both.
+pub fn squeeze(args: &[String]) -> Result<Vec<String>, String> {
+    let rounds: usize = option(args, "--rounds").and_then(|s| s.parse().ok()).unwrap_or(12);
+    let left: u64 = option(args, "--left-mb").and_then(|s| s.parse().ok()).unwrap_or(700);
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let total = free_memory().1 >> 20;
+    let part = |a: &[&str]| Command::new(&exe).arg("squeeze-part").args(a).stdin(Stdio::null()).stdout(Stdio::piped()).spawn().map_err(|e| e.to_string());
+    if args.iter().any(|a| a == "--after") {
+        return squeeze_after(args, rounds, total - left);
+    }
+    let mut victim = part(&["victim"])?;
+    let late = lateness(&mut victim);
     let s = Session::recorder(&names(false)[0], ring(cpus(), args))?;
     std::thread::sleep(Duration::from_secs(5));
     // By which sign do we know that memory is short? First as it is with room for all, and while a big program reads its files.

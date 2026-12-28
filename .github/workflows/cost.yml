@@ -6,10 +6,14 @@ on:
   workflow_dispatch:
     inputs:
       what:
-        description: "all = the pass lines; parts = what real programs lose, and which event costs most; squeeze = what a look does when memory is short; squeeze-parts = which part of it; hold = can a stopped recording be saved a minute later, and how long does reading it back take on a full disk"
+        description: "all = the pass lines; parts = what real programs lose, and which event costs most; squeeze = what a look does when memory is short; squeeze-parts = which part of it; squeeze-after = may we look as soon as memory is back; hold = can a stopped recording be saved a minute later, and how long does reading it back take on a full disk"
         type: choice
-        options: [all, parts, squeeze, squeeze-parts, hold]
+        options: [all, parts, squeeze, squeeze-parts, squeeze-after, hold]
         default: all
+      trial:
+        description: "squeeze only: one machine and one round, to see that it works"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -80,9 +84,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2025]
-        n: [1, 2, 3, 4, 5, 6]
+        n: ${{ fromJSON(inputs.trial && '[1]' || '[1, 2, 3, 4, 5, 6]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,12 +95,16 @@ jobs:
         timeout-minutes: 8
         run: cargo build --release --locked --manifest-path crates/win/Cargo.toml && cp target/release/lagcam.exe .
       - name: Does a look cause the next freeze when memory is short?
-        timeout-minutes: 20
-        run: timeout 1140 ./lagcam.exe squeeze ${{ inputs.what == 'squeeze-parts' && '--parts --rounds 10' || '--rounds 12' }} || echo "ended with $?"
+        timeout-minutes: 42
+        run: timeout 2460 ./lagcam.exe squeeze ${{ inputs.what == 'squeeze-parts' && '--parts --rounds 10' || inputs.what == 'squeeze-after' && (inputs.trial && '--after --rounds 1' || '--after --rounds 5') || '--rounds 12' }} || echo "ended with $?"
 
   cost:
     if: inputs.what == 'all'
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

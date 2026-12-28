@@ -85,6 +85,8 @@ function UseIt {
   [U]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); [U]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 500
   Say "in front: $([U]::All() | Where-Object { ($_ -split '\|')[0] -eq [string][U]::GetForegroundWindow() })"
 }
+# Something on Windows 11 ARM at GitHub opens a console for Linux again and again, on top of everything. As a person would: close it.
+function CloseConsoles { [U]::All() | Where-Object { $_ -match '\\wsl\.exe' } | ForEach-Object { Say "closed: $_"; [void][U]::PostMessageW([IntPtr][int64]($_ -split '\|')[0], 16, [IntPtr]::Zero, [IntPtr]::Zero) }; Start-Sleep 1 }
 function Ours { [U]::FindWindowW($script:class, [NullString]::Value) }
 function Quit { [void][U]::PostMessageW((Ours), 16, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 4 } # as Quit in the menu does
 function Pending { @((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').PendingFileRenameOperations | Where-Object { $_ -match 'hitchhound' }) }
@@ -95,7 +97,7 @@ function DoubleClick($file) {
   Start-Process explorer "/select,`"$file`"" # opens the folder and scrolls to the file
   $w = Await $before "CabinetWClass" 15
   if (!$w) { Say "the folder does not open: $folder"; return }
-  Start-Sleep 2; [void][U]::SetForegroundWindow($w.h); $script:folder = $w.h
+  Start-Sleep 2; CloseConsoles; [void][U]::SetForegroundWindow($w.h); $script:folder = $w.h
   $all = [Windows.Automation.AutomationElement]::FromHandle($w.h)
   $i = $all.FindFirst('Descendants', (New-Object Windows.Automation.OrCondition (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty, $name)), (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty, (Split-Path -Leaf $file)))))
   if (!$i) { Say "not found in the folder: $name"; return }
@@ -103,6 +105,7 @@ function DoubleClick($file) {
   $r = $i.Current.BoundingRectangle
   [void][U]::SetCursorPos([int]($r.X + [Math]::Min(60, $r.Width / 2)), [int]($r.Y + $r.Height / 2)); Start-Sleep -Milliseconds 200
   $script:was = [U]::All() # what comes from now on comes from this double-click
+  Say "in front: $([U]::All() | Where-Object { ($_ -split '\|')[0] -eq [string][U]::GetForegroundWindow() })"
   foreach ($n in 1, 2) { [U]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); [U]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 60 }
 }
 $page = 'Hitchhound.*(Edge|Chrome|Firefox|Internet Explorer|Mozilla)|freezes'
