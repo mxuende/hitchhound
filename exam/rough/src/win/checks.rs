@@ -9,7 +9,7 @@ use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::SystemInformation::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-pub const GROUPS: [&str; 15] = ["basic", "kill", "twins", "sessions", "beside", "disk", "loss", "long", "reuse", "names", "misc", "film", "rows", "guard", "home"];
+pub const GROUPS: [&str; 16] = ["basic", "kill", "twins", "sessions", "beside", "disk", "loss", "long", "reuse", "names", "misc", "film", "rows", "guard", "home", "days"];
 const CAUSES: [&str; 4] = ["sleep", "spin", "held", "hog"];
 
 fn run(program: &str, args: &[&str]) -> (i32, String) {
@@ -55,6 +55,7 @@ pub fn group(name: &str, lagcam: &str) -> bool {
         "rows" => rows(&mut s, &mut r),
         "guard" => guard(&mut s, &mut r),
         "home" => home(&mut s, &mut r),
+        "days" => days(&mut s, &mut r),
         _ => r.check("group", false, format!("there is no group {name}")),
     }
     s.sweep();
@@ -1243,9 +1244,19 @@ fn guard(s: &mut Stage, r: &mut Report) {
         kill(w.p.pid);
         sleep(i * 7 % 60);
         let Some(w) = go(s, r, "killed-and-started-at-once", &[]) else { return };
+        // A recording that was ended and quietly started again has another thread of Windows that writes it.
+        let which = || -> Vec<u64> {
+            let mut x: Vec<_> = sessions().into_iter().filter(|x| ours(&x.name) && !x.name.to_lowercase().ends_with("files")).map(|x| x.writer).collect();
+            x.sort();
+            x
+        };
+        let first = which();
+        let same = first.len() == 2 && (0..40).all(|_| {
+            sleep(50);
+            which() == first
+        });
         v.truth(9000);
-        sleep(1200);
-        lost += (sessions().iter().filter(|x| ours(&x.name)).count() < 2 || w.lines().iter().any(|l| l.contains("somebody ended our recording"))) as u32;
+        lost += !same as u32;
         sum.join(rounds(s, &w, &mut v, &["held"], 1, 700, "started at once"));
         let _ = w.quit();
         s.sweep();
@@ -1355,9 +1366,7 @@ fn home(s: &mut Stage, r: &mut Report) {
     });
 
     // The user is switched away and comes back. GitHub's machines log their user on again at once, so that has to be off.
-    const LOGON: &str = "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon";
-    let auto = |on: &str| run("reg", &["add", LOGON, "/v", "AutoAdminLogon", "/t", "REG_SZ", "/d", on, "/f"]).0;
-    auto("0");
+    auto_logon("0");
     // Last, because the way back needs help from Windows' own account.
     let id = unsafe {
         let mut n = 0;
@@ -1393,6 +1402,176 @@ fn home(s: &mut Stage, r: &mut Report) {
         (session_state() == 0, format!("state {}, {said}", session_state()))
     });
     run("schtasks", &["/delete", "/f", "/tn", "rough-back"]);
-    auto("1");
+    auto_logon("1");
     clean_end(s, r, "home-clean-end", w);
+}
+
+/// What a person does to the computer in the course of days, as far as these machines can do it.
+fn days(s: &mut Stage, r: &mut Report) {
+    let mut v = s.victim("victim.exe");
+    let mut w = match s.program("tray", &[]) {
+        Ok(w) => w,
+        Err(e) => return r.check("days", false, format!("the program did not start: {e}")),
+    };
+    v.grow_up();
+    let recording = || sessions().iter().filter(|x| ours(&x.name)).count();
+    let held = ["held"];
+    rounds(s, &w, &mut v, &held, 3, 700, "at the beginning");
+    let start = usage(w.p.pid).unwrap_or_default();
+    println!("  {}", power());
+
+    // Nothing of ours runs, and the clock has moved on when it wakes up. An imitation: these machines cannot sleep.
+    r.step("asleep and awake, ten times");
+    let (mut done, mut sum) = (0, Sum::default());
+    for i in 0..10 {
+        let h = hub_window(w.p.pid);
+        send(h, WM_POWERBROADCAST, 4, 0, 2000);
+        let still = hold(w.p.pid, true);
+        sleep(3000);
+        let clock = set_clock(if i % 2 == 0 { 1 } else { -1 });
+        let goes = hold(w.p.pid, false);
+        send(h, WM_POWERBROADCAST, 0x12, 0, 2000);
+        send(h, WM_POWERBROADCAST, 7, 0, 2000);
+        done += (still && clock && goes) as u32;
+        sleep(11_000); // the first ten seconds are left alone on purpose
+        sum.join(rounds(s, &w, &mut v, &held, 1, 700, &format!("morning {i}")));
+    }
+    r.check("asleep-ten-times", done == 10 && sum.wrong == 0 && sum.answered() == 10 && w.alive() && recording() >= 2, format!("nights={done} {}", sum.text()));
+
+    r.step("a restart is announced and called off, three times");
+    let (mut done, mut sum) = (0, Sum::default());
+    for i in 0..3 {
+        let h = hub_window(w.p.pid);
+        // the second time Windows says that it wants to replace files, as its update does
+        let why = if i == 1 { 1 } else { 0 };
+        done += (send(h, WM_QUERYENDSESSION, 0, why, 5000) && send(h, WM_ENDSESSION, 0, why, 5000)) as u32;
+        sum.join(rounds(s, &w, &mut v, &held, 1, 700, "called off"));
+    }
+    r.check("restart-called-off", done == 3 && sum.wrong == 0 && sum.answered() == 3 && w.alive() && recording() >= 2, format!("announced={done} {}", sum.text()));
+
+    r.step("screens go dark, come back and change, ten times");
+    println!("  screens Windows knows: {}", screens());
+    let (mut done, mut sum) = (0, Sum::default());
+    let sizes = [(1280u32, 1024u32), (800, 600), (1280, 720), (1024, 768)];
+    for i in 0..10 {
+        let dark = |how: isize| unsafe { PostMessageW(HWND_BROADCAST, WM_SYSCOMMAND, 0xf170, how) };
+        dark(2);
+        sleep(700);
+        let (a, b) = sizes[i % 4];
+        resize_screen(a, b);
+        dark(-1);
+        sleep(700);
+        done += (screen_size().0 == a as i32 && screen_size().1 == b as i32) as u32;
+        sum.join(rounds(s, &w, &mut v, &held, 1, 700, &format!("screen {a}x{b}")));
+    }
+    r.check("screens-ten-times", done == 10 && sum.wrong == 0 && sum.answered() == 10 && w.alive() && recording() >= 2, format!("changed={done} {}", sum.text()));
+
+    r.step("power plans: saving, full power, balanced");
+    let plans = ["a1841308-3541-4fab-bc81-f71556f20b4a", "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c", "381b4222-f694-41f0-9685-ff5bb260df2e"];
+    let (mut done, mut sum) = (0, Sum::default());
+    for plan in plans.iter().chain(&plans) {
+        if run("powercfg", &["/setactive", plan]).0 != 0 {
+            run("powercfg", &["/duplicatescheme", plan, plan]);
+            run("powercfg", &["/setactive", plan]);
+        }
+        done += run("powercfg", &["/getactivescheme"]).1.contains(plan) as u32;
+        sum.join(rounds(s, &w, &mut v, &held, 1, 700, "power plan"));
+    }
+    r.check("power-plans", done == 6 && sum.wrong == 0 && sum.answered() == 6 && w.alive(), format!("switched={done} {}", sum.text()));
+
+    r.step("the user goes and comes back, five times");
+    auto_logon("0");
+    way_back(true);
+    let (mut done, mut sum, mut away) = (0, Sum::default(), Sum::default());
+    for _ in 0..5 {
+        leave_screen();
+        sleep(1500);
+        let gone = session_state() == 4;
+        let t = s.freeze(&mut v, "held", 700, "keeper.exe", 1000);
+        w.said(&t, 3000, &mut away, "nobody at the screen");
+        run("schtasks", &["/run", "/tn", "rough-back"]);
+        for _ in 0..50 {
+            if session_state() == 0 {
+                break;
+            }
+            sleep(200);
+        }
+        sleep(1500);
+        done += (gone && session_state() == 0) as u32;
+        sum.join(rounds(s, &w, &mut v, &held, 1, 700, "back again"));
+    }
+    way_back(false);
+    auto_logon("1");
+    r.check("user-comes-and-goes", done == 5 && sum.wrong + away.wrong == 0 && sum.answered() == 5 && w.alive() && recording() >= 2, format!("switched={done} while away: {} | back: {}", away.text(), sum.text()));
+
+    let end = usage(w.p.pid).unwrap_or_default();
+    r.check("days-nothing-grows", end.private_kb > 0 && end.private_kb <= start.private_kb + 1000 && end.handles <= start.handles + 6 && end.threads <= start.threads + 2, format!("private_kb {} -> {} handles {} -> {} threads {} -> {}", start.private_kb, end.private_kb, start.handles, end.handles, start.threads, end.threads));
+    clean_end(s, r, "days-clean-end", w);
+
+    // Installed as a user does it. A restart is imitated: everything ends at once, recordings too, only files stay.
+    r.step("installed; then the computer restarts, three times");
+    let here = || -> Vec<u32> { processes().iter().filter(|p| p.name.eq_ignore_ascii_case("hitchhound.exe")).map(|p| p.pid).collect() };
+    let ready = || -> u128 {
+        let a = Instant::now();
+        while a.elapsed() < Duration::from_secs(15) && (here().is_empty() || recording() < 2) {
+            sleep(20);
+        }
+        a.elapsed().as_millis()
+    };
+    let history = || -> String {
+        let all = std::fs::read_dir("C:\\Program Files\\Hitchhound\\data").into_iter().flatten().flatten();
+        all.map(|u| std::fs::read_to_string(u.path().join("history.txt")).unwrap_or_default()).collect()
+    };
+    let did = |lagcam: &str, args: &[&str]| Player::start(lagcam, args).ok().and_then(|mut p| p.ended(60_000));
+    let code = did(&s.lagcam, &["install"]);
+    let mut times = vec![ready()];
+    let (mut named, mut files, mut dirty) = (0, 0, 0);
+    for _ in 0..3 {
+        v.ready();
+        v.p.tell("sleep 4500");
+        sleep(2500);
+        let mut all = processes();
+        all.retain(|p| p.name.eq_ignore_ascii_case("hitchhound.exe"));
+        all.sort_by_key(|p| !command_line(p.pid).contains(" guard ")); // the guard first, or it would clean up
+        all.iter().for_each(|p| {
+            kill(p.pid);
+        });
+        for x in sessions().iter().filter(|x| ours(&x.name)) {
+            stop_session(&x.name);
+        }
+        files += !leftovers().is_empty() as u32;
+        v.truth(9000);
+        run("schtasks", &["/run", "/tn", "Hitchhound"]); // what Windows does when the user logs on
+        times.push(ready());
+        sleep(500);
+        dirty += !leftovers().is_empty() as u32;
+        let old = history().lines().count();
+        v.front();
+        s.freeze(&mut v, "held", 900, "keeper.exe", 3000);
+        named += (0..80).any(|_| {
+            sleep(100);
+            history().lines().skip(old).any(|l| l.contains("keeper.exe"))
+        }) as u32;
+    }
+    r.check("restarts", code == Some(0) && files == 3 && dirty == 0 && named == 3 && times.iter().all(|t| *t < 5000), format!("install={code:?} watching_after_ms={times:?} files_left_by_the_restart={files} still_there_after_the_start={dirty} next_freeze_named_in_the_history={named} of 3"));
+    let gone = did(&s.lagcam, &["uninstall"]);
+    sleep(1000);
+    let task = run("schtasks", &["/query", "/tn", "Hitchhound"]).0;
+    r.check("uninstalled", gone == Some(0) && here().is_empty() && s.left().is_empty() && history().is_empty() && task != 0, format!("exit={gone:?} programs={} left=[{}] history={} task_is_there={}", here().len(), s.left(), history().len(), task == 0));
+}
+
+/// GitHub's machines log their user on again at once, unless this is "0".
+fn auto_logon(on: &str) {
+    run("reg", &["add", "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon", "/v", "AutoAdminLogon", "/t", "REG_SZ", "/d", on, "/f"]);
+}
+
+/// Bringing the user back to the screen needs Windows' own account: a task for it, or its end.
+fn way_back(on: bool) {
+    let mut id = 0;
+    unsafe { windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(std::process::id(), &mut id) };
+    if on {
+        run("schtasks", &["/create", "/f", "/ru", "SYSTEM", "/sc", "once", "/st", "00:00", "/tn", "rough-back", "/tr", &format!("tscon {id} /dest:console")]);
+    } else {
+        run("schtasks", &["/delete", "/f", "/tn", "rough-back"]);
+    }
 }

@@ -187,7 +187,7 @@ pub fn holes(worlds: u64, seed: u64, only: Option<&str>) -> bool {
         for w in 0..worlds {
             let id = seed + w * 7919;
             let c = world(id, cause);
-            let truth = |n: &str| n == c.truth;
+            let truth = |n: &str| n == c.truth || *cause == "swarm of children" && n == "child.exe"; // as in the test of the engine
             let mut r = crate::rng::Rng::new(id);
             let (file, known) = to_etl(&c.trace, *r.pick(&[4096usize, 16384, 65536]), &|_| ());
             for s in c.stalls.iter().take(3) {

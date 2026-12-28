@@ -160,6 +160,8 @@ pub struct Sess {
     pub name: String,
     pub lost: u32,
     pub kb: u32,
+    /// The thread of Windows that writes it; a new one after every start.
+    pub writer: u64,
 }
 
 /// Every recording that runs on this computer.
@@ -171,7 +173,7 @@ pub fn sessions() -> Vec<Sess> {
     if rc != 0 && rc != 234 {
         println!("  QueryAllTracesW returned {rc}");
     }
-    all.iter().take(n as usize).map(|x| Sess { name: text(&x.name), lost: x.p.EventsLost, kb: x.p.NumberOfBuffers * x.p.BufferSize }).collect()
+    all.iter().take(n as usize).map(|x| Sess { name: text(&x.name), lost: x.p.EventsLost, kb: x.p.NumberOfBuffers * x.p.BufferSize, writer: x.p.LoggerThreadId as u64 }).collect()
 }
 
 pub fn stop_session(name: &str) -> u32 {
@@ -575,4 +577,31 @@ pub fn own_icon() -> (bool, bool, bool) {
         DestroyWindow(w);
         (added, place, change)
     }
+}
+
+/// Has this computer a battery, and is it in use?
+pub fn power() -> String {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    unsafe {
+        let mut p: SYSTEM_POWER_STATUS = zeroed();
+        GetSystemPowerStatus(&mut p);
+        format!("battery: {}, plugged in: {}, battery saver: {}", if p.BatteryFlag & 128 != 0 { "none" } else { "yes" }, p.ACLineStatus, p.SystemStatusFlag)
+    }
+}
+
+/// The screens and connectors Windows knows; a star = in use.
+pub fn screens() -> String {
+    use windows_sys::Win32::Graphics::Gdi::{EnumDisplayDevicesW, DISPLAY_DEVICEW, DISPLAY_DEVICE_ATTACHED_TO_DESKTOP};
+    let mut out = vec![];
+    unsafe {
+        for i in 0..16 {
+            let mut d: DISPLAY_DEVICEW = zeroed();
+            d.cb = size_of::<DISPLAY_DEVICEW>() as u32;
+            if EnumDisplayDevicesW(null(), i, &mut d, 0) == 0 {
+                break;
+            }
+            out.push(format!("{}{} ({})", if d.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP != 0 { "*" } else { "" }, text(&d.DeviceName), text(&d.DeviceString)));
+        }
+    }
+    out.join(", ")
 }
