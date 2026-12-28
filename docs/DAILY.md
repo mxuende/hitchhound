@@ -23,6 +23,8 @@ They use the real programs: Edge, Chrome, Notepad, Paint, Explorer, the Task Man
 
 **Changed on 2026-12-28.** Until then "itself" needed 70% of the silence, seen by samples ten times a second, and nobody looked at the disk. Now 50% is enough, because the time is counted exactly, and the disk requests and the other threads of the same program count as well. This confirms more answers. So that nobody has to trust it, every freeze that is judged otherwise than before is printed in a list of its own ("judged otherwise by the rules of 2026-12-28"), also those that lost their confirmation. Results from before that day were not counted again.
 
+The disk requests also show us ourselves. When a window waited for the disk and our own program moved most of the data at that moment (it was saving its recording of the freeze before), the freeze is printed in a list of its own: "our own program held up the disk".
+
 A freeze counts when the window in front was silent for 0.2 s or more and somebody was there.
 
 ## What must always hold

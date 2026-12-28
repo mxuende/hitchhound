@@ -130,7 +130,7 @@ impl Player {
             self.think(200, 900);
             return Some(w);
         }
-        step(&format!("opening {key}"), 120);
+        step(&format!("opening {key}"), 300); // a computer that starts and is scanned may need minutes for one window
         let before = windows();
         match start(line, &self.dir, 0) {
             Ok(c) => self.job.take(&c),

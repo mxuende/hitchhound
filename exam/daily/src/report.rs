@@ -167,7 +167,7 @@ impl Day {
             }
         }
         if self.cost.private_kb > 10_240 {
-            out.push(format!("heavy: {} KB of memory", self.cost.private_kb));
+            out.push(format!("heavy: {} KB of memory; every 20 s: {}", self.cost.private_kb, self.weight.iter().map(|w| w.iter().map(|w| w.private_kb.to_string()).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join(" | ")));
         }
         out.extend(self.errors.iter().filter(|e| e.contains("the helper failed") || e.contains("panicked")).map(|e| format!("crash: {e}")));
         out
@@ -204,6 +204,10 @@ impl Day {
             let signs = guess(&x.evidence, &x.name);
             if let Some(why) = a.filter(|_| x.truth.is_none() && matches!(m, Mark::Agrees | Mark::Unexplained)).and_then(|a| changed(&x.evidence, a, &x.name)) {
                 println!("NEWRULE {why}; {} {:.0} ms {}: {}; {}", time(x.from), x.ms(), x.name, a.map_or(String::new(), Said::who), x.evidence.text);
+            }
+            // Did we ourselves hold up the disk it waited for, by saving our recording?
+            if signs.iter().any(|w| self.ours.contains(w)) {
+                println!("OURS {} {:.0} ms {} [{}]: it waited for the disk, and our own program moved most of the data; {}", time(x.from), x.ms(), x.name, x.doing, x.evidence.text);
             }
             if m == Mark::Unexplained && !signs.is_empty() {
                 println!("AGAINST {} {:.0} ms {}: we said {}, the watcher's signs say {}; {}", time(x.from), x.ms(), x.name, a.map_or(String::new(), |a| format!("{} {:?} {:?}", a.who(), a.hiccup.verdict.sure, a.hiccup.verdict.how)), signs.join(" or "), x.evidence.text);

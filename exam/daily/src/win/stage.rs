@@ -600,6 +600,8 @@ impl Day {
             tested.event(what);
         }
         let (log, cost) = tested.stop(start);
+        let own: Vec<String> = log.iter().filter(|j| j.get("t").str() == "own memory").map(|j| format!("{}/{}", j.get("after").arr().iter().map(|n| n.int().to_string()).collect::<Vec<_>>().join("+"), j.get("handles").int())).collect();
+        own.chunks(16).for_each(|c| say(&format!("our memory in KB / handles after each look: {}", c.join(" "))));
         let diary: Vec<(i64, String)> = std::mem::take(&mut p.diary);
         let planted = std::mem::take(&mut p.planted);
         p.side.kill();
