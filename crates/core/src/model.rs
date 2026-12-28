@@ -165,9 +165,24 @@ pub struct Trace {
     /// The least memory that was free around the freeze, and all the computer has, in bytes. `None`: nobody looked, and
     /// then pages read back from ordinary files prove no shortage: every program that starts reads its own files that way.
     pub free: Option<(u64, u64)>,
+    /// When memory was last short, however long ago. A reason for doubt, never one to name somebody.
+    pub last_short: LastShort,
     pub cpus: u16,
     /// Events the system could not record. Above zero the engine must lower its confidence.
     pub lost: u64,
+}
+
+/// When memory was last short, as seen by whoever watched it. An old program can pay for a shortage long after it: its memory
+/// may have been compressed or put on the disk, and getting it back looks like its own work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LastShort {
+    /// Nobody watched.
+    #[default]
+    Unknown,
+    /// Watched for this long before the freeze, and it never was.
+    NotFor(Ns),
+    /// The last shortage ended this long before the freeze began. 0: it was not over yet.
+    Ago(Ns),
 }
 
 /// "This thread should have answered between these two moments and did not."
