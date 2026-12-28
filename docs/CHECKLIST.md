@@ -28,7 +28,7 @@ Every detail that has to be right. Nothing counts as done without a proof: a tes
 | --- | --- |
 | A window that hangs for 0.2 s or more | ✅ under normal load, from 0.4 s on for certain (0.25 and 0.3 s: 8 of 9 each); full processors: in the six hours of the endurance test every freeze that really happened was noticed, the 25 "silent" ones had lasted 0 to 41 ms; ❌ memory full: not repeated yet |
 | A freeze 10 to 30 s after the last touch of mouse or keyboard | ❌ 5 of 18 not noticed ([run](https://github.com/mxuende/hitchhound/actions/runs/52093141060)); the program now rests after 30 s instead of 6, to be repeated |
-| Somebody comes back in the middle of a freeze after nobody was there for 40 s | ✅ noticed 40 of 40 times: 32 right, 8 "not sure", 0 wrong ([run](https://github.com/mxuende/hitchhound/actions/runs/52096858572)) |
+| Somebody comes back in the middle of a freeze after nobody was there for 40 s | ✅ noticed 40 of 40 times: 32 right, 8 "not sure", 0 wrong ([run](https://github.com/mxuende/hitchhound/actions/runs/52096858572)); ❌ on Windows 11 ARM with full processors 10 of 24 later left no trace; 🔧 repaired, to be repeated |
 | Programs that start slowly | 🔧 now judged and logged, no note yet |
 | Freezes in a row, two at once, very long ones | ✅ found on three Windows systems ([run](https://github.com/mxuende/hitchhound/actions/runs/52065748664)); ❌ a first freeze of 3 s stayed without an answer twice; three in a row all within 1.2 s (18 of 18 right); ❌ in a row of ten the later answers come up to 8.2 s late ([run](https://github.com/mxuende/hitchhound/actions/runs/52096817874)) |
 | A late mouse, stutter in full-screen games | ⬜ not noticed today |
