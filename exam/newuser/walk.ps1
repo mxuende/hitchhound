@@ -67,9 +67,9 @@ function Await($before, $match, $seconds) {
 function Parts($h) {
   try { [Windows.Automation.AutomationElement]::FromHandle($h).FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | Select-Object -First 80 } catch {}
 }
-function Words($h) { (@(Parts $h | ForEach-Object { $_.Current.Name }) | Where-Object { $_ } | Select-Object -Unique) -join ' / ' }
+function Words($h) { (@(Parts $h | ForEach-Object { $_.Current.Name }) | Where-Object { $_ } | Select-Object -Unique) -join ' / ' -replace '\s+', ' ' }
 function Click($h, $button) {
-  $p = Parts $h | Where-Object { $_.Current.Name -match $button -and $_.Current.ControlType.ProgrammaticName -match 'Button|Hyperlink' } | Select-Object -First 1
+  $p = Parts $h | Where-Object { $_.Current.Name -match $button } | Select-Object -First 1 # by name only: buttons of old windows do not say here that they are buttons
   if (!$p) { Say "no button '$button'"; return $false }
   $r = $p.Current.BoundingRectangle
   [void][U]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)); Start-Sleep -Milliseconds 150
@@ -105,11 +105,11 @@ function Walk($name, $file, $expect) {
   $s = ((Get-Date) - $t).TotalSeconds
   Say ("STEP {0}: {1} clicks, {2:0.0} s until our page: {3}" -f $name, $script:clicks, $s, $p)
   Start-Sleep 3; Picture "$name-page"
-  if ($p) { Say "the page says: $((Words ([IntPtr][int64]($p -split '\|')[0])).Substring(0, 900))" }
+  if ($p) { $w = Words ([IntPtr][int64]($p -split '\|')[0]); Say "the page says: $($w.Substring(0, [Math]::Min(1500, $w.Length)))" }
   return @{ page = [bool]$p; box = $box; s = $s }
 }
 
-Say "Windows $([Environment]::OSVersion.Version), $([Runtime.InteropServices.RuntimeInformation]::OSArchitecture), asks for administrator rights: $((Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System).EnableLUA)"
+Say "Windows $([Environment]::OSVersion.Version), $([Runtime.InteropServices.RuntimeInformation]::OSArchitecture), $((Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System) | ForEach-Object { "administrators must confirm: EnableLUA=$($_.EnableLUA) ConsentPromptBehaviorAdmin=$($_.ConsentPromptBehaviorAdmin)" })"
 $v = (Get-Item $Exe).VersionInfo
 Check 'file-says-who-it-is' ($v.FileDescription -eq 'Hitchhound' -and $v.ProductVersion -eq '0.1.0' -and $v.OriginalFilename -eq 'hitchhound.exe') "$($v.FileDescription) | $($v.ProductVersion) | $($v.CompanyName) | $($v.LegalCopyright) | $([Math]::Round((Get-Item $Exe).Length / 1MB, 2)) MB"
 $icon = [Drawing.Icon]::ExtractAssociatedIcon($Exe).ToBitmap()

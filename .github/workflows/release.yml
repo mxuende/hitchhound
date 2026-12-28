@@ -41,9 +41,9 @@ jobs:
       - name: Build again from a copy in another folder, with another place for the packages
         timeout-minutes: 11
         run: |
-          mkdir -p "$RUNNER_TEMP/a b" && git archive HEAD | tar -x -C "$RUNNER_TEMP/a b"
-          CARGO_HOME="$RUNNER_TEMP/other home" "$RUNNER_TEMP/a b/crates/win/release.sh" "$RUNNER_TEMP/second" ${{ matrix.kind }}
-          cmp out/hitchhound-${{ matrix.kind }}.exe "$RUNNER_TEMP/second/hitchhound-${{ matrix.kind }}.exe" && echo "CHECK same-file-twice PASS"
+          t=$(cygpath "$RUNNER_TEMP"); mkdir -p "$t/a b" && git archive HEAD | tar -x -C "$t/a b"
+          CARGO_HOME="$t/other home" "$t/a b/crates/win/release.sh" "$t/second" ${{ matrix.kind }}
+          cmp out/hitchhound-${{ matrix.kind }}.exe "$t/second/hitchhound-${{ matrix.kind }}.exe" && echo "CHECK same-file-twice PASS"
       - name: Does it start on a fresh Windows, and what does Windows say about it?
         timeout-minutes: 2
         shell: pwsh
